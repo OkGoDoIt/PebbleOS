@@ -13,7 +13,7 @@
 #include "pbl/analytics/native_heartbeat_stats.h"
 #include "pbl/i18n/i18n.h"
 #include "pbl/kernel/assert.h"
-#include "pbl/services/audio_companion.h"
+#include "pebble/services/audio_companion.h"
 #include "resource/resource_ids.auto.h"
 #include "services/audio_companion/reboot_trace.h"
 #include "window.h"

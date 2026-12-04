@@ -3,7 +3,7 @@
 
 #include <pbl/kernel/compiler.h>
 
-#include <comm/ble/kernel_le_client/ancs/ancs.h>
+#include <pebble/services/notifications/ancs/ancs.h>
 
 PBL_WEAK void ancs_perform_action(uint32_t notification_uid, uint8_t action_id) {
 }

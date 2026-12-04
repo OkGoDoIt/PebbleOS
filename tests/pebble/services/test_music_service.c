@@ -3,8 +3,8 @@
 
 #include "clar.h"
 #include "kernel/events.h"
-#include "pbl/services/music.h"
-#include "pbl/services/music_internal.h"
+#include "pebble/services/music.h"
+#include "pebble/services/music_internal.h"
 
 #include <string.h>
 

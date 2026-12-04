@@ -3,7 +3,7 @@
 The emulator runs PebbleOS on a desktop, without a watch. It is a fork of
 [QEMU](https://www.qemu.org) that ships with the
 [PebbleOS SDK](https://github.com/coredevices/PebbleOS-SDK), and it runs
-the same firmware the watches do, built for an emulator board.
+the same firmware the watches do, built for the emulator board.
 
 ## What is emulated
 
@@ -11,15 +11,20 @@ The emulator does not model a particular watch's hardware. It emulates two
 things:
 
 The platform
-: Each emulator board is a virtual machine for one SDK platform, with that
+: The `qemu_pebble` board runs the firmware of an SDK platform, with that
   platform's display, buttons and, where the platform has them, touch,
   backlight color, heart rate sensor and speaker. Apps see exactly what
   they would on a watch of that platform: the same screen size, color
-  depth, shape and capabilities.
+  depth, shape and capabilities. Each core of the board has a default
+  platform; pick another one with `-DCONFIG_PLATFORM_<NAME>=y`.
 
 The architecture
-: The machine has the same CPU as the watches of its platform, so the
-  firmware is real ARM code, built with the same toolchain. Apps are ARM
+: The board has a core for each CPU of the watches: `m4`, a Cortex-M4
+  with 256 KiB of RAM, and `m33`, a Cortex-M33 with 512 KiB of RAM and
+  16 MiB of PSRAM. The firmware is real ARM code, built with the same
+  toolchain. The QEMU machine, `pebble`, takes its CPU and memory from
+  the build: the memory nodes of the board's devicetree size its SRAM and
+  PSRAM, so an overlay can try the firmware on less memory or more. Apps are ARM
   code too, so the `.pbw` files built with the app SDK, including those
   from the app store, install and run unmodified.
 
@@ -30,11 +35,11 @@ RTC, a watchdog and an external flash, each with its own driver under
 `drivers/*/qemu`. Hardware drivers, power management and radio timing are
 therefore not exercised: use a watch for those.
 
-| Board | Platform | Same platform as | CPU |
+| Platform | Same platform as | Board | Option |
 | --- | --- | --- | --- |
-| `qemu_flint` | Flint | Pebble 2 Duo | Cortex-M4 |
-| `qemu_emery` | Emery | Pebble Time 2 | Cortex-M33 |
-| `qemu_gabbro` | Gabbro | Pebble Round 2 | Cortex-M33 |
+| Flint | Pebble 2 Duo | `qemu_pebble/m4` | `CONFIG_PLATFORM_FLINT`, the default |
+| Emery | Pebble Time 2 | `qemu_pebble/m33` | `CONFIG_PLATFORM_EMERY`, the default |
+| Gabbro | Pebble Round 2 | `qemu_pebble/m33` | `CONFIG_PLATFORM_GABBRO` |
 
 The {doc}`native simulator <native_simulator>` is the other way to run the
 firmware on a desktop: it is faster to build and easier to debug with host
@@ -42,17 +47,19 @@ tools, but it compiles for the host, so it cannot load apps.
 
 ## Building and running
 
-Configure a build for an emulator board, build it and launch it:
+Configure a build for the emulator board, build it and launch it, here for
+Emery:
 
 ```shell
-pbl configure --board qemu_emery
+pbl configure --board qemu_pebble/m33
 pbl build
 pbl run
 ```
 
 A window opens with the watch's screen, drawn inside a bezel of the watch,
-and the firmware boots. Each board offers a few bezels, in different
-colors; `--decoration` picks another, or `none`. The terminal that launched it is the QEMU monitor;
+and the firmware boots. Each platform offers a few bezels, in the
+colors of its watches, listed in `CONFIG_QEMU_DECORATIONS` with the
+default first; `--decoration` picks another, or `none`. The terminal that launched it is the QEMU monitor;
 quit with `quit` there or by closing the window.
 
 `--sunlight` shows the colors as a watch's panel does in sunlight, like
@@ -113,8 +120,9 @@ pbl emulator screenshot   # writes build/screenshot.png
 ### Phone data
 
 There is no phone attached, but {doc}`pbl emulator feed <../../pbl/emulator>`
-writes what the phone app would, such as weather, music, notifications and calendar events, over
-the Pebble protocol port:
+writes what the phone app would, such as weather, music, notifications and calendar events, in a
+Pebble protocol session on the console port. The port serves one client, so it needs
+{doc}`../../pbl/console` detached:
 
 ```shell
 pbl emulator feed weather
@@ -122,11 +130,12 @@ pbl emulator feed weather
 
 ### Apps
 
-Install an app with the [`pebble` tool](https://github.com/coredevices/pebble-tool),
-which finds the running emulator on its own:
+Install an app with the [`pebble` tool](https://github.com/coredevices/pebble-tool)
+and its phone simulator, which talks to the firmware on the console port, with
+{doc}`../../pbl/console` detached:
 
 ```shell
-pebble install /path/to/app.pbw --qemu
+pebble install /path/to/app.pbw --qemu --qemu-console localhost:12345 --pypkjs --platform emery
 ```
 
 Launch with `--keep-flash-image` to keep installed apps across launches.
@@ -161,8 +170,8 @@ session.
 | --- | --- |
 | The launching terminal | Interactive QEMU monitor |
 | `build/qemu-mon.sock` | Socket monitor, used by `pbl emulator screenshot` and scripts |
-| `localhost:12345` | Serial console, used by `pbl console` |
-| `localhost:12344` | Pebble protocol, used by the `pebble` tool and `pbl emulator feed` |
+| `localhost:12345` | Serial console, used by `pbl console`, and by `pbl emulator feed` and the `pebble` tool for the Pebble protocol; one client at a time |
+| `localhost:12344` | QEMU serial protocol, which drives the emulated hardware, used by `pbl emulator mic` and the `pebble` tool |
 | `localhost:1234` | GDB server |
 | `uart1.log` | The first UART's output, in the repository root |
 
@@ -185,7 +194,7 @@ nrfutil dfu usb-serial -pkg hci_uart.zip -p /dev/cu.usbmodemXXXX
 Then build with the UART transport and pass the controller's port:
 
 ```shell
-pbl configure --board qemu_flint -DCONFIG_NIMBLE_HCI_UART=y
+pbl configure --board qemu_pebble/m4 -DCONFIG_NIMBLE_HCI_UART=y
 pbl build
 pbl run --bt-hci /dev/cu.usbmodemXXXX
 ```

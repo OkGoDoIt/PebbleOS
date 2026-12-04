@@ -94,3 +94,6 @@ bool pbl_bt_muse_setup_notify(const uint8_t *data, size_t length);
 
 //! Ends the Muse app's link, leaving the window open so it can connect again. False if no link.
 bool pbl_bt_muse_setup_disconnect_client(void);
+
+//! Whether this connection belongs to the temporary setup window.
+bool pbl_bt_muse_setup_is_private_link(uint16_t conn_handle);

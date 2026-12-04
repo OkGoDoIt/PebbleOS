@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include "pbl/services/audio_companion.h"
+#include "pebble/services/audio_companion.h"
 
-#include <pbl/services/notifications/do_not_disturb.h>
+#include <pebble/services/notifications/do_not_disturb.h>
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MUSE
 #include "muse_setup_relay.h"
@@ -17,7 +17,6 @@
 #endif
 
 #include "applib/event_service_client.h"
-#include "comm/bt_conn_mgr.h"
 #include "kernel/events.h"
 #include "kernel/pebble_tasks.h"
 #include "pbl/board.h"
@@ -26,26 +25,25 @@
 #include "pbl/kernel/mutex.h"
 #include "pbl/kernel/work.h"
 #include "pbl/logging/logging.h"
-#include "pbl/services/battery/battery_state.h"
-#include "pbl/services/mic_manager.h"
-#include "pbl/services/music.h"
-#include "pbl/services/runlevel.h"
-#include "pbl/services/voice/voice_speex.h"
+#include "pebble/services/battery/battery_state.h"
+#include "pebble/services/mic_manager.h"
+#include "pebble/services/music.h"
+#include "pebble/services/runlevel.h"
+#include "pebble/services/voice/voice_speex.h"
 #include "shell/prefs.h"
 #include "system/reboot_reason.h"
 #include "system/version.h"
 
 #include <pbl/bluetooth/audio_companion.h>
-#include <pbl/drivers/watchdog.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/time.h>
+#include <pebble/services/time.h>
 #include <pbl/task_wdt/task_wdt.h>
 #include <pbl/util/rand32.h>
 
 #ifndef UNITTEST
-#include "pbl/services/notifications/notifications.h"
-#include "pbl/services/timeline/attribute.h"
-#include "pbl/services/timeline/item.h"
+#include "pebble/services/notifications/notifications.h"
+#include "pebble/services/timeline/attribute.h"
+#include "pebble/services/timeline/item.h"
 #endif
 
 #include <inttypes.h>
@@ -305,8 +303,6 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! an hour that is 120-400 connection-parameter renegotiations an hour, which costs more radio
 //! time than the payload the short episodes save. Runs shorter than this simply stay at the
 //! streaming interval; the ones long enough to matter still get the relaxed one.
-#define SILENCE_BLE_RELAX_MS     (30 * 1000)
-#define SILENCE_BLE_RELAX_FRAMES (SILENCE_BLE_RELAX_MS / AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS)
 //! Longest arming window any mode asks for, which sizes the ring below (one bit per frame).
 #define SILENCE_MODE_MAX_WINDOW_MS                                            \
   (SILENCE_MODE_LIGHT_WINDOW_MS > SILENCE_MODE_BALANCED_WINDOW_MS             \
@@ -1011,8 +1007,7 @@ static bool prv_maybe_suppress_silence_locked(const int16_t *samples, size_t sam
     if (out_schedule_drain) {
       // The mic path cannot touch the transport itself (it holds the mic driver mutex). Posting a
       // drain hands the bookkeeping -- standing the drain timer down, arming the silence probe --
-      // to the system task. The connection interval deliberately does NOT change here; see
-      // SILENCE_BLE_RELAX_FRAMES below.
+      // to the system task.
       *out_schedule_drain = true;
     }
   }
@@ -1022,13 +1017,6 @@ static bool prv_maybe_suppress_silence_locked(const int16_t *samples, size_t sam
   s_captured_frames++;
   s_suppressed_silence_frames++;
   s_silence_gap_frames++;
-  if (s_silence_gap_frames == SILENCE_BLE_RELAX_FRAMES) {
-    // Long enough to be worth a connection-parameter renegotiation. Short runs never pay for one.
-    prv_update_ble_responsiveness_locked();
-    if (out_schedule_drain) {
-      *out_schedule_drain = true;
-    }
-  }
   return true;
 }
 
@@ -1090,16 +1078,12 @@ static void prv_update_ble_responsiveness_locked(void) {
     // A question is out: its audio should leave at once and its answer arrive without waiting
     // out slave latency (up to ~0.3 s per write on an idle link: 60 ms with latency 4).
     state = PBL_BT_RESPONSE_TIME_MIN;
-    period = MAX_PERIOD_RUN_FOREVER;
+    period = PBL_BT_RESPONSE_TIME_FOREVER;
   } else
 #endif
       if (s_state == AudioCompanionServiceStateStreaming && s_catch_up_burst) {
     state = PBL_BT_RESPONSE_TIME_MIN;
     period = PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS;
-  } else if (s_state == AudioCompanionServiceStateStreaming &&
-             !(s_silence_suppressing && s_silence_gap_frames >= SILENCE_BLE_RELAX_FRAMES)) {
-    state = PBL_BT_RESPONSE_TIME_MIDDLE;
-    period = MAX_PERIOD_RUN_FOREVER;
   }
   if (state != s_response_state_desired || period != s_response_period_desired) {
     s_response_state_desired = state;
@@ -3724,7 +3708,7 @@ static void prv_record_boot_reboot_trace(void) {
   // A hang the task watchdog cannot see (interrupts locked, or a spin it cannot preempt) is reset
   // by the hardware watchdog with no reason recorded. Without this it would read as a benign
   // "unknown" restart, and the fault-loop stand-down would never count it.
-  if ((reason == RebootReasonCode_Unknown) && watchdog_get_reset_flag().window_watchdog_reset) {
+  if (reason == RebootReasonCode_Watchdog && full.code == RebootReasonCode_Unknown) {
     reason = AUDIO_COMPANION_REBOOT_REASON_HW_WATCHDOG;
   }
 

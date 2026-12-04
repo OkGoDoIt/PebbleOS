@@ -3,7 +3,7 @@
 
 #include <errno.h>
 
-#include <pbl/drivers/clk.h>
+#include <pbl/drivers/clk/driver.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/logging/logging.h>
@@ -23,9 +23,7 @@ static bool prv_valid(const struct pbl_clk *clk) {
 
 // A controller uses its own clocks while it comes up, as to apply its assigned clocks
 static bool prv_up(const struct pbl_clk_controller *ctrl) {
-  uint8_t status = ctrl->dev.state->status;
-
-  return status == PBL_DEVICE_READY || status == PBL_DEVICE_INITIALIZING;
+  return pbl_device_is_ready(&ctrl->dev) || pbl_device_is_initializing(&ctrl->dev);
 }
 
 static int prv_parent(const struct pbl_clk *clk, struct pbl_clk *parent) {
@@ -152,6 +150,10 @@ static int prv_get_rate(const struct pbl_clk *clk, uint64_t *rate_mhz, uint8_t d
   }
 
   return ctrl->ops->get_rate(ctrl, clk->id, parent_mhz, rate_mhz);
+}
+
+int pbl_clk_init(const struct pbl_clk *clk) {
+  return pbl_device_init(&clk->ctrl->dev) == 0 ? 0 : -ENODEV;
 }
 
 int pbl_clk_enable(const struct pbl_clk *clk) {

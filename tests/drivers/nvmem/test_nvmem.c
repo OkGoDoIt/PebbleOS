@@ -4,7 +4,7 @@
 #include <errno.h>
 #include <string.h>
 
-#include <pbl/drivers/nvmem.h>
+#include <pbl/drivers/nvmem/driver.h>
 
 #include <clar.h>
 
@@ -110,4 +110,8 @@ void test_nvmem__cell_read_out_of_bounds(void) {
   uint8_t buf[8];
 
   cl_assert_equal_i(pbl_nvmem_cell_read(&s_cell_oob, buf, sizeof(buf)), -EINVAL);
+}
+
+void test_nvmem__cell_get_size(void) {
+  cl_assert_equal_i(pbl_nvmem_cell_get_size(&s_cell), 4);
 }

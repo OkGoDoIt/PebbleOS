@@ -6,22 +6,10 @@
 #include <pbl/kernel/fatal.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
 #include <pbl/pp/session.h>
-#include <pbl/services/blob_db/reminder_db.h>
-#include <pbl/services/event_service.h>
-#include <pbl/services/evented_timer.h>
-#include <pbl/services/notifications/action_chaining_window.h>
-#include <pbl/services/notifications/alerts_preferences.h>
-#include <pbl/services/notifications/alerts_preferences_private.h>
-#include <pbl/services/notifications/ancs/ancs_notifications.h>
-#include <pbl/services/notifications/notification_constants.h>
-#include <pbl/services/notifications/notification_storage.h>
-#include <pbl/services/time.h>
-#include <pbl/services/timeline/timeline.h>
-#include <pbl/services/timeline/timeline_actions.h>
-#include <pbl/services/timeline/timeline_resources.h>
 #include <pbl/util/size.h>
 #include <pbl/util/testing.h>
 #include <pbl/util/units.h>
@@ -40,15 +28,32 @@
 #include <applib/ui/window_manager.h>
 #include <applib/voice/voice_window.h>
 #include <applib/voice/voice_window_private.h>
-#include <comm/ble/kernel_le_client/ancs/ancs.h>
 #include <kernel/event_loop.h>
 #include <kernel/events.h>
 #include <kernel/ui/kernel_ui.h>
 #include <kernel/ui/modals/modal_manager.h>
+#include <pebble/services/blob_db/reminder_db.h>
+#include <pebble/services/event_service.h>
+#include <pebble/services/evented_timer.h>
+#include <pebble/services/notifications/action_chaining_window.h>
+#include <pebble/services/notifications/alerts_preferences.h>
+#include <pebble/services/notifications/alerts_preferences_private.h>
+#include <pebble/services/notifications/ancs/ancs.h>
+#include <pebble/services/notifications/ancs/ancs_notifications.h>
+#include <pebble/services/notifications/notification_constants.h>
+#include <pebble/services/notifications/notification_storage.h>
+#include <pebble/services/time.h>
+#include <pebble/services/timeline/timeline.h>
+#include <pebble/services/timeline/timeline_actions.h>
+#include <pebble/services/timeline/timeline_resources.h>
 #include <popups/notifications/notification_window.h>
 #include <process_state/app_state/app_state.h>
 
 PBL_LOG_MODULE_DECLARE(service_timeline, CONFIG_SERVICE_TIMELINE_LOG_LEVEL);
+
+#define FAST_LINK_TIMEOUT_S 10
+
+static struct pbl_bt_responsiveness_req s_response_time_req;
 
 typedef struct {
   void *action_data;
@@ -102,15 +107,13 @@ static void prv_subscribe_to_action_results_and_timeouts(ActionResultData *data,
 
 static void prv_request_responsive_session(void) {
   // In anticipation of having to communicate with the phone, request the minimum latency for 10s:
-  pbl_pp_session_set_responsiveness(
-      pbl_pp_session_get_system(), PBL_BT_CONSUMER_TIMELINE_ACTION_MENU, PBL_BT_RESPONSE_TIME_MIN,
-      PBL_BT_MIN_LATENCY_MODE_TIMEOUT_TIMELINE_ACTION_MENU_SECS, nullptr);
+  pbl_pp_session_set_responsiveness(pbl_pp_session_get_system(), &s_response_time_req,
+                                    PBL_BT_RESPONSE_TIME_MIN, FAST_LINK_TIMEOUT_S);
 }
 
 static void prv_reset_session_responsiveness(void) {
-  pbl_pp_session_set_responsiveness(pbl_pp_session_get_system(),
-                                    PBL_BT_CONSUMER_TIMELINE_ACTION_MENU, PBL_BT_RESPONSE_TIME_MAX,
-                                    0, nullptr);
+  pbl_pp_session_set_responsiveness(pbl_pp_session_get_system(), &s_response_time_req,
+                                    PBL_BT_RESPONSE_TIME_MAX, 0);
 }
 
 static WindowStack *prv_get_window_stack(ActionResultData *data) {

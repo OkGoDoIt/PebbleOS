@@ -3,8 +3,8 @@
 
 #pragma once
 
-#include <pbl/services/peek_widgets.h>
-#include <pbl/services/timeline/timeline_resources.h>
+#include <pebble/services/peek_widgets.h>
+#include <pebble/services/timeline/timeline_resources.h>
 
 #include <applib/preferred_content_size.h>
 #include <applib/ui/animation.h>

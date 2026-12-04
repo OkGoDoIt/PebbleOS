@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/devicetree.h>
-#include <pbl/drivers/backlight.h>
+#include <pbl/drivers/backlight/driver.h>
 #include <pbl/drivers/backlight/pwm.h>
 #include <pbl/drivers/gpio.h>
 #include <pbl/drivers/pwm.h>
@@ -23,7 +23,7 @@ static int prv_init(const struct pbl_backlight *bl) {
     }
   }
 
-  return pbl_device_init(&dev->pwm.ctrl->dev);
+  return 0;
 }
 
 static int prv_set_brightness(const struct pbl_backlight *bl, uint8_t brightness) {

@@ -12,16 +12,16 @@
 
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_private.h>
-#include <pbl/services/activity/health_util.h>
-#include <pbl/services/activity/workout_service.h>
 
 #include <applib/app.h>
 #include <applib/app_malloc.h>
 #include <applib/ui/dialogs/expandable_dialog.h>
 #include <applib/ui/preferred_durations.h>
 #include <applib/ui/ui.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_private.h>
+#include <pebble/services/activity/health_util.h>
+#include <pebble/services/activity/workout_service.h>
 #include <popups/health_tracking_ui.h>
 #include <process_state/app_state/app_state.h>
 #include <resource/resource_ids.auto.h>
@@ -29,7 +29,8 @@
 // Workout app versions
 // 0: Invalid (app was never opened)
 // 1: Initial version
-#define CURRENT_WORKOUT_APP_VERSION 1
+// 2: Pausing takes a double press
+#define CURRENT_WORKOUT_APP_VERSION 2
 
 typedef struct WorkoutAppData {
   WorkoutSummaryWindow *summary_window;
@@ -204,8 +205,15 @@ static void prv_init(void) {
     return;
   }
 
-  if (activity_is_hrm_present() &&
-      activity_prefs_get_workout_app_opened_version() != CURRENT_WORKOUT_APP_VERSION) {
+  const uint8_t opened_version = activity_prefs_get_workout_app_opened_version();
+  if (opened_version < 2) {
+    /// Workout app tip after pausing changed to a double press
+    static const char *msg = pbl_i18n_noop(
+        "To pause a workout, double-press the pause button. This stops accidental pauses.");
+    health_tracking_ui_show_message(RESOURCE_ID_WORKOUT_APP_RUN_TINY, msg, true);
+  }
+
+  if (activity_is_hrm_present() && opened_version < 1) {
     /// Workout app first use text
     static const char *msg = pbl_i18n_noop(
         "Wear your watch snug and 2 fingers' width above "

@@ -11,7 +11,7 @@ on macOS, with the same steps in other words: see
 Build the firmware for the emulator and start it:
 
 ```shell
-pbl configure --board qemu_emery
+pbl configure --board qemu_pebble/m33
 pbl build
 pbl run
 ```
@@ -200,10 +200,10 @@ only that many breakpoints can be set at a time.
 
 ## In the native simulator
 
-Build a native board and run it under the debugger:
+Build the native board and run it under the debugger:
 
 ```shell
-pbl configure --board native_emery
+pbl configure --board native
 pbl build
 pbl debug
 ```

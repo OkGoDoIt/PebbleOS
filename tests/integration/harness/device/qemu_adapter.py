@@ -115,6 +115,10 @@ class QemuAdapter(DeviceAdapter):
             ]
         else:
             machine_args = ["-machine", machine]
+        if config.get("CONFIG_QEMU_CPU"):
+            machine_args += ["-cpu", config.get("CONFIG_QEMU_CPU")]
+        if config.get("CONFIG_QEMU_RAM_SIZE"):
+            machine_args += ["-m", f"{config.get('CONFIG_QEMU_RAM_SIZE')}B"]
 
         bt_addr = self._bt_addr("CONFIG_NIMBLE_ID_ADDR_QEMU")
         if bt_addr:
@@ -248,14 +252,7 @@ class QemuAdapter(DeviceAdapter):
         )
         from libpebble2.communication.transports.qemu.protocol import QemuBattery
 
-        from harness.connections.qemu import QemuProtocolConnection
-
         packet = QemuBattery(percent=percent, charging=charging)
-        for connection in self.connections:
-            if isinstance(connection, QemuProtocolConnection):
-                connection.send_to_qemu(packet)
-                return
-        # The port serves one client at a time; nothing holds it.
         transport = QemuTransport("127.0.0.1", self.pebble_port)
         transport.connect()
         try:
@@ -275,29 +272,25 @@ class QemuAdapter(DeviceAdapter):
         with Image.open(path) as image:
             return image.convert("RGB")
 
-    def _touch_display(self, qmp):
+    def _has_touch(self, qmp):
         stack = ["/machine"]
         while stack:
             path = stack.pop()
             for entry in qmp.execute("qom-list", path=path).get("return", []):
                 if not entry.get("type", "").startswith("child<"):
                     continue
-                child = f"{path}/{entry['name']}"
                 if "touch" in entry["name"].lower() or "touch" in entry["type"].lower():
-                    return tuple(
-                        qmp.execute("qom-get", path=child, property=prop)["return"]
-                        for prop in ("display-width", "display-height")
-                    )
-                stack.append(child)
-        return None
+                    return True
+                stack.append(f"{path}/{entry['name']}")
+        return False
 
     def tap(self, x, y):
+        # The touchscreen covers the display, of the size in use
+        width, height = self.screenshot().size
         qmp = _Qmp(self.qmp_socket)
         try:
-            size = self._touch_display(qmp)
-            if size is None:
+            if not self._has_touch(qmp):
                 return False
-            width, height = size
             qmp.execute(
                 "input-send-event",
                 events=[

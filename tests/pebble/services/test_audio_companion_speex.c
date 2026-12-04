@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include "clar.h"
-#include "pbl/services/audio_companion_private.h"
+#include "pebble/services/audio_companion_private.h"
 #include "speex/speex.h"
 #include "speex/speex_bits.h"
 #include "stubs_pbl_malloc.h"

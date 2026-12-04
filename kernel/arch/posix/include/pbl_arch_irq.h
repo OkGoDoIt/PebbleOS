@@ -5,6 +5,8 @@
 
 #include <stdbool.h>
 
+#define ARCH_IRQ_PRIO_LOWEST 0U
+
 #define ARCH_IRQ_HANDLER(_n)  ARCH_IRQ_HANDLER_(_n)
 #define ARCH_IRQ_HANDLER_(_n) pbl_isr_##_n
 
@@ -30,12 +32,4 @@ static inline unsigned int arch_irq_disable_all(void) {
 
 static inline void arch_irq_restore_all(unsigned int key) {
   (void)key;
-}
-
-static inline bool arch_irq_window_pending(unsigned int key) {
-  (void)key;
-  return false;
-}
-
-static inline void arch_irq_window(void) {
 }

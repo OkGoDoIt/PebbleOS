@@ -15,6 +15,7 @@ static uint32_t s_next_id;
 static const struct pbl_mpu_region *s_default_regions[PBL_THREAD_MAX_MEM_REGIONS];
 
 static void prv_regions_set(struct pbl_thread *t, const struct pbl_mpu_region *const *regions) {
+#ifdef CONFIG_MPU
   const struct pbl_mpu_region *merged[ARCH_THREAD_MPU_REGIONS] = {};
   for (unsigned int i = 0; i < PBL_THREAD_MAX_MEM_REGIONS; i++) {
     merged[i] = (regions != nullptr && regions[i] != nullptr) ? regions[i] : s_default_regions[i];
@@ -41,6 +42,10 @@ static void prv_regions_set(struct pbl_thread *t, const struct pbl_mpu_region *c
 #endif
 
   arch_thread_regions_set(t, merged);
+#else
+  (void)t;
+  (void)regions;
+#endif
 }
 
 int pbl_thread_create(struct pbl_thread *t, const struct pbl_thread_attr *attr) {
@@ -94,9 +99,11 @@ void pbl_thread_abort(struct pbl_thread *t) {
   unsigned int key = arch_irq_lock();
   bool self = (t == nullptr || t == pbl_cur);
   sched_thread_remove(self ? pbl_cur : t);
+#ifdef CONFIG_ARCH_HAS_THREAD_ABORTED
   if (!self) {
     arch_thread_aborted(t);
   }
+#endif
   arch_irq_unlock(key);
   if (self) {
     // The switch requested above takes over; this never returns.

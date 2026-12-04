@@ -7,20 +7,22 @@
 #include <pbl/pp/endpoint.h>
 #include <pbl/pp/send.h>
 #include <pbl/pp/session.h>
-#include <pbl/services/audio_endpoint.h>
-#include <pbl/services/voice/voice.h>
-#include <pbl/services/voice_endpoint.h>
-#include <pbl/services/voice_endpoint_private.h>
 #include <pbl/util/generic_attr.h>
 #include <pbl/util/uuid.h>
 
+#include <pebble/services/audio_endpoint.h>
+#include <pebble/services/voice/voice.h>
+#include <pebble/services/voice_endpoint.h>
+#include <pebble/services/voice_endpoint_private.h>
 #include <sys/types.h>
 
 #ifdef CONFIG_SERVICE_MIC_STREAM
-#include <pbl/services/mic_stream.h>
+#include <pebble/services/mic_stream.h>
 #endif
 
 PBL_LOG_MODULE_DEFINE(service_voice_endpoint, CONFIG_SERVICE_VOICE_ENDPOINT_LOG_LEVEL);
+
+#define FAST_LINK_TIMEOUT_S 10
 
 #ifdef CONFIG_MIC
 static bool prv_handle_result_common(VoiceEndpointResult result, bool app_initiated,
@@ -222,21 +224,27 @@ void voice_endpoint_protocol_msg_callback(struct pbl_pp_session *session, const 
   }
 }
 
-PBL_PP_ENDPOINT_DEFINE(PBL_PP_ENDPOINT_VOICE, PBL_PP_ACCESS_PRIVATE,
-                       voice_endpoint_protocol_msg_callback);
+PBL_PP_ENDPOINT_DEFINE(PBL_PP_ENDPOINT_VOICE, voice_endpoint_protocol_msg_callback);
 #else
 void voice_endpoint_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t *data,
                                           size_t size) {
 }
 #endif
 
+void voice_endpoint_set_fast_link(bool fast) {
+  static struct pbl_bt_responsiveness_req s_req;
+
+  pbl_pp_session_set_responsiveness(pbl_pp_session_get_system(), &s_req,
+                                    fast ? PBL_BT_RESPONSE_TIME_MIN : PBL_BT_RESPONSE_TIME_MAX,
+                                    FAST_LINK_TIMEOUT_S);
+}
+
 void voice_endpoint_setup_session(VoiceEndpointSessionType session_type,
                                   AudioEndpointSessionId session_id, AudioTransferInfoSpeex *info,
                                   Uuid *app_uuid) {
   struct pbl_pp_session *comm_session = pbl_pp_session_get_system();
-  pbl_pp_session_set_responsiveness(comm_session, PBL_BT_CONSUMER_PP_VOICE_ENDPOINT,
-                                    PBL_BT_RESPONSE_TIME_MIN,
-                                    PBL_BT_MIN_LATENCY_MODE_TIMEOUT_VOICE_SECS, nullptr);
+
+  voice_endpoint_set_fast_link(true);
 
   // We're only sending one attribute now: the speex audio transfer info packet
   size_t size = sizeof(SessionSetupMsg) + sizeof(struct pbl_generic_attr) +

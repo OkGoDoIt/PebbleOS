@@ -43,7 +43,7 @@ jobs:
     if: needs.changes-test.outputs.should-test == 'true'
     runs-on: ubuntu-24.04
     container:
-      image: ghcr.io/coredevices/pebbleos-docker:v16
+      image: ghcr.io/coredevices/pebbleos-docker:v19
     steps:
       - name: Mark Github workspace as safe
         run: git config --system --add safe.directory "${GITHUB_WORKSPACE}" 
@@ -96,6 +96,9 @@ jobs:
 
       - name: Run console host tests
         run: python -m pytest tools/libs/pbl-console/tests
+
+      - name: Run pbl host tests
+        run: python -m pytest tools/libs/pbl-cli/tests
 
       - name: Publish Test Report
         uses: mikepenz/action-junit-report@v6

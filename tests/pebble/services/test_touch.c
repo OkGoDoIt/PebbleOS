@@ -4,12 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <pbl/drivers/touch.h>
+#include <pbl/drivers/input/touch.h>
 #include <pbl/kernel/malloc.h>
-#include <pbl/services/event_service.h>
-#include <pbl/services/touch/touch.h>
-#include <pbl/services/touch/touch_event.h>
-#include <pbl/services/touch/touch_session.h>
 
 #include <applib/platform.h>
 #include <clar.h>
@@ -17,6 +13,10 @@
 #include <kernel/event_loop.h>
 #include <kernel/events.h>
 #include <kernel/pebble_tasks.h>
+#include <pebble/services/event_service.h>
+#include <pebble/services/touch/touch.h>
+#include <pebble/services/touch/touch_event.h>
+#include <pebble/services/touch/touch_session.h>
 
 // Stubs
 
@@ -61,6 +61,12 @@ static int s_touch_sensor_disable_count;
 static bool s_touch_sensor_enabled;
 
 const struct pbl_touch *const TOUCH = nullptr;
+
+const struct pbl_touch_props *pbl_touch_get_props(const struct pbl_touch *touch) {
+  static const struct pbl_touch_props s_props;
+
+  return &s_props;
+}
 
 int pbl_touch_enable(const struct pbl_touch *touch) {
   s_touch_sensor_enable_count++;

@@ -3,7 +3,7 @@
 
 #include <errno.h>
 
-#include <pbl/drivers/uart.h>
+#include <pbl/drivers/uart/driver.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/util/misc.h>
 
@@ -55,6 +55,10 @@ int pbl_uart_early_init(const struct pbl_uart *uart, const struct pbl_uart_confi
 
   if (cfg->baudrate == 0U) {
     return -EINVAL;
+  }
+
+  if (uart->ops->early_init == nullptr) {
+    return -ENOTSUP;
   }
 
   ret = uart->ops->early_init(uart);

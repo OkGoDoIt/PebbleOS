@@ -3,8 +3,8 @@
 
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/time.h>
 
+#include <pebble/services/time.h>
 #include <services/clock/rtc_sync.h>
 #include <services/clock/tz_storage.h>
 
@@ -27,6 +27,10 @@ PBL_WEAK uint64_t pbl_uptime_ticks(void) {
 }
 
 PBL_WEAK uint64_t pbl_uptime_ms(void) {
+  return 0;
+}
+
+PBL_WEAK uint64_t pbl_uptime_us(void) {
   return 0;
 }
 

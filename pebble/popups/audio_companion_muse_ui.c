@@ -14,7 +14,7 @@
 #include "kernel/ui/modals/modal_manager.h"
 #include "pbl/i18n/i18n.h"
 #include "pbl/logging/logging.h"
-#include "pbl/services/audio_companion_private.h"
+#include "pebble/services/audio_companion_private.h"
 #include "resource/resource_ids.auto.h"
 #include "services/audio_companion/muse_setup_relay.h"
 

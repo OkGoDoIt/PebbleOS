@@ -15,6 +15,11 @@ add_custom_command(
 )
 add_custom_target(pbl_timezone_fixture DEPENDS ${timezone_fixture})
 
+pbl_clar_test(test_analytics_data_logging
+  SOURCES
+    pebble/services/data_logging/analytics.c
+)
+
 pbl_clar_test(test_language_pack_protocol
   SOURCES pebble/kernel/language_pack_protocol.c
 )
@@ -68,7 +73,7 @@ pbl_clar_test(test_language_pack_storage
     subsys/fs/pfs/pfs_fs.c
     tests/fakes/fake_pfs.c
     pebble/services/process_management/app_file.c
-    drivers/flash/flash_crc.c
+    drivers/flash/crc.c
     tests/fakes/fake_bootbits.c
     tests/fakes/fake_spi_flash.c
     tests/fakes/fake_rtc.c
@@ -180,6 +185,7 @@ pbl_clar_test(test_debounced_connection_service
     tests/fakes/fake_rtc.c
     tests/fakes/fake_session.c
     pebble/services/debounced_connection_service/service.c
+    kernel/timezone.c
     pebble/services/clock/time.c
 )
 
@@ -315,7 +321,7 @@ pbl_clar_test(test_app_install_manager
     pebble/process_management/pebble_process_md.c
     pebble/services/blob_db/app_db.c
     pebble/process_management/pebble_process_info.c
-    drivers/flash/flash_crc.c
+    drivers/flash/crc.c
     tests/fakes/fake_rtc.c
     tests/fixtures/resources/builtin_resources.auto.c
     tests/fakes/fake_system_app_registry_apps.c
@@ -325,7 +331,7 @@ pbl_clar_test(test_app_install_manager
 pbl_clar_test(test_app_menu_data_source
   MODULES settings rand gtypes
   SOURCES
-    drivers/flash/flash_crc.c
+    drivers/flash/crc.c
     pebble/process_management/app_install_manager.c
     pebble/process_management/app_menu_data_source.c
     pebble/process_management/pebble_process_info.c
@@ -374,13 +380,18 @@ pbl_clar_test(test_accel_manager
   SOURCES
     drivers/base/device.c
     drivers/timer/timer.c
-    drivers/imu/accel.c
+    drivers/sensor/sensor.c
     pebble/services/accel_manager/service.c
+    subsys/sensing/sensing.c
     tests/fakes/fake_events.c
   DEFINES
     CONFIG_DEVICE_LOG_LEVEL=0
-    CONFIG_SERVICE_ACCEL_MANAGER_BATCH_SAMPLES=25
-    CONFIG_DEVICE_LOG_LEVEL=0
+    CONFIG_DRIVER_SENSOR_LOG_LEVEL=0
+    CONFIG_SENSING_LOG_LEVEL=0
+    CONFIG_SENSING_SENSORS=2
+    CONFIG_SENSING_BUFFER_FRAMES=200
+    CONFIG_SERVICE_ACCEL_MANAGER_SHAKE_THRESHOLD_MIN=1000
+    CONFIG_SERVICE_ACCEL_MANAGER_SHAKE_THRESHOLD_MAX=9000
   OVERRIDES dummy_board
 )
 
@@ -500,7 +511,9 @@ pbl_clar_test(test_audio_companion_protocol
 # bytes the firmware actually hands to DLS.
 pbl_clar_test(test_analytics_native_heartbeat
   SOURCES
-    subsys/analytics/native.c
+    kernel/build_id.c
+    subsys/analytics/analytics.c
+    pebble/services/data_logging/analytics.c
     tests/fakes/fake_rtc.c
 )
 
@@ -655,7 +668,36 @@ pbl_clar_test(test_mic_source
     pebble/services/mic_manager/mic_source.c
   DEFINES
     CONFIG_MIC_SF32LB_CAPTURE_DEEP_WFI
+    CONFIG_SERVICE_MIC_MANAGER_QUEUE_MAX_MS=320
+    CONFIG_SERVICE_MIC_MANAGER_QUEUE_MIN_MS=128
     # The watch's scratch heap is the kernel heap, so the Bluetooth reserve applies.
     CONFIG_SCRATCH_HEAP_SHARED
     CONFIG_SERVICE_MIC_MANAGER_LOG_LEVEL=0
+)
+
+pbl_clar_test(test_prf_update
+  SOURCES
+    pebble/services/prf_update/service.c
+    tests/fakes/fake_bootbits.c
+    tests/fakes/fake_spi_flash.c
+  DEFINES CONFIG_SERVICE_PRF_UPDATE_LOG_LEVEL=4
+  OVERRIDES dummy_board
+)
+
+pbl_clar_test(test_ams
+  SOURCES
+    pebble/services/music/ams_util.c
+    pebble/services/music/ams.c
+    subsys/bluetooth/clients/ams/ams.c
+    pebble/services/music/service.c
+    tests/fakes/fake_events.c
+    tests/fakes/fake_gattc_service.c
+    tests/fakes/fake_rtc.c
+  INCLUDES third_party/nimble/mynewt-nimble/nimble/host/include
+  DEFINES CONFIG_MUSIC_ALBUM_ART_RECENTS=0
+)
+
+pbl_clar_test(test_ams_util
+  SOURCES
+    pebble/services/music/ams_util.c
 )

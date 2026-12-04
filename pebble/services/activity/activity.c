@@ -10,22 +10,9 @@
 #include <pbl/kernel/sem.h>
 #include <pbl/kernel/syscall.h>
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_algorithm.h>
-#include <pbl/services/activity/activity_calculators.h>
-#include <pbl/services/activity/activity_insights.h>
-#include <pbl/services/activity/activity_private.h>
-#include <pbl/services/activity/health_permission.h>
-#include <pbl/services/alarms/alarm.h>
-#include <pbl/services/battery/battery_charger.h>
-#include <pbl/services/blob_db/health_db.h>
-#include <pbl/services/hrm/hrm_manager_private.h>
-#include <pbl/services/protobuf_log/protobuf_log.h>
-#include <pbl/services/protobuf_log/protobuf_log_hr.h>
-#include <pbl/services/time.h>
-#include <pbl/services/vibe_pattern.h>
 #include <pbl/util/base64.h>
 #include <pbl/util/math.h>
 #include <pbl/util/testing.h>
@@ -36,6 +23,20 @@
 #include <applib/health_service.h>
 #include <kernel/events.h>
 #include <kernel/pebble_tasks.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_algorithm.h>
+#include <pebble/services/activity/activity_calculators.h>
+#include <pebble/services/activity/activity_insights.h>
+#include <pebble/services/activity/activity_private.h>
+#include <pebble/services/activity/health_permission.h>
+#include <pebble/services/alarms/alarm.h>
+#include <pebble/services/battery/battery_charger.h>
+#include <pebble/services/blob_db/health_db.h>
+#include <pebble/services/hrm/hrm_manager_private.h>
+#include <pebble/services/protobuf_log/protobuf_log.h>
+#include <pebble/services/protobuf_log/protobuf_log_hr.h>
+#include <pebble/services/time.h>
+#include <pebble/services/vibe_pattern.h>
 #include <syscall/syscall.h>
 
 PBL_LOG_MODULE_DEFINE(service_activity, CONFIG_SERVICE_ACTIVITY_LOG_LEVEL);
@@ -818,7 +819,7 @@ static void prv_collect_raw_samples(AccelRawData *accel_data, uint32_t num_sampl
         .version = ACTIVITY_RAW_SAMPLES_VERSION,
         .session_id = s_activity_state.sample_collection_session_id,
         .len = sizeof(ActivityRawSamplesRecord),
-        .time_local = time_utc_to_local(pbl_realtime()),
+        .time_local = pbl_tz_utc_to_local(pbl_realtime()),
         .num_samples = data->run_size,
       };
       if (data->first_record) {

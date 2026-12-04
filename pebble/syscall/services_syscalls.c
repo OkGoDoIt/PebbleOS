@@ -1,17 +1,22 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <errno.h>
 #include <string.h>
 
 #include <pbl/kernel/syscall.h>
-#include <pbl/services/alarms/alarm.h>
-#include <pbl/services/music.h>
-#include <pbl/services/notifications/notification_storage.h>
-#include <pbl/services/peek_widgets.h>
+
+#ifdef CONFIG_SENSOR_PRESSURE
+#include <pbl/drivers/sensor.h>
+#endif
 
 #include <applib/music_service.h>
 #include <applib/peek_widget_private.h>
 #include <kernel/pebble_tasks.h>
+#include <pebble/services/alarms/alarm.h>
+#include <pebble/services/music.h>
+#include <pebble/services/notifications/notification_storage.h>
+#include <pebble/services/peek_widgets.h>
 #include <process_management/app_manager.h>
 #include <process_management/worker_manager.h>
 #include <shell/prefs.h>
@@ -230,5 +235,23 @@ PBL_SYSCALL(uint16_t, sys_notification_service_get_count) {
   return notification_storage_get_count();
 #else
   return 0;
+#endif
+}
+
+PBL_SYSCALL(int, sys_pressure_read, (OUT, uint32_t *, pa)) {
+#ifdef CONFIG_SENSOR_PRESSURE
+  int32_t val;
+  int ret;
+
+  ret = pbl_sensor_read(PRESSURE, PBL_SENSOR_SPEC(PBL_SENSOR_PRESSURE), 1, &val, nullptr);
+  if (ret != 0) {
+    return ret;
+  }
+
+  *pa = (uint32_t)val;
+
+  return 0;
+#else
+  return -ENODEV;
 #endif
 }

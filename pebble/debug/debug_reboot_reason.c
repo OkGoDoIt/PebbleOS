@@ -3,10 +3,10 @@
 
 #include "debug.h"
 
+#include <pbl/analytics/analytics.h>
 #include <pbl/coredump/coredump.h>
 #include <pbl/logging/logging.h>
 
-#include <comm/ble/gatt_service_changed.h>
 #include <kernel/event_loop.h>
 #include <popups/crashed_ui.h>
 #include <system/reboot_reason.h>
@@ -28,11 +28,29 @@ void reboot_reason_get_last_reboot_reason_full(RebootReason *reason_out) {
   }
 }
 
-void debug_reboot_reason_print(struct pbl_mcu_reboot_reason mcu_reboot_reason) {
+static void prv_collect_reboot_reason(void) {
+  static bool s_counted;
+
+  PBL_ANALYTICS_SET_UNSIGNED(last_reboot_reason, s_last_reboot_reason_code);
+
+  if (!s_counted) {
+    s_counted = true;
+    if (s_last_reboot_reason_code >= RebootReasonCode_Watchdog) {
+      PBL_ANALYTICS_ADD(unexpected_reboot_count, 1);
+    }
+  }
+}
+PBL_ANALYTICS_COLLECTOR_DEFINE(prv_collect_reboot_reason);
+
+void debug_reboot_reason_print(pbl_reset_cause_t reset_causes) {
   RebootReason reason;
   reboot_reason_get(&reason);
-  s_last_reboot_reason_code = reason.code;
   s_last_reboot_reason = reason;
+  // The hardware watchdog reset the system before software could record why
+  if (reason.code == RebootReasonCode_Unknown && (reset_causes & PBL_RESET_CAUSE_WATCHDOG) != 0U) {
+    reason = (RebootReason){.code = RebootReasonCode_Watchdog};
+  }
+  s_last_reboot_reason_code = reason.code;
 
   // We're out of flash space, scrape a few bytes back!
   static const char *rebooted_due_to = " rebooted due to ";
@@ -53,7 +71,6 @@ void debug_reboot_reason_print(struct pbl_mcu_reboot_reason mcu_reboot_reason) {
       reason_string = "%s%sLowBattery";
       break;
     case RebootReasonCode_SoftwareUpdate:
-      gatt_service_changed_server_handle_fw_update();
       reason_string = "%s%sSoftwareUpdate";
       break;
     case RebootReasonCode_ResetButtonsHeld:
@@ -160,7 +177,7 @@ void debug_reboot_reason_print(struct pbl_mcu_reboot_reason mcu_reboot_reason) {
   }
 #endif
 
-  PBL_LOG_INFO("MCU reset reason mask: 0x%x", (int)mcu_reboot_reason.reset_mask);
+  PBL_LOG_INFO("Reset causes: 0x%x", (unsigned int)reset_causes);
 
   // Core dumps always get an alert display, since the user asked for it.
   if (reason.code == RebootReasonCode_ForcedCoreDump) {

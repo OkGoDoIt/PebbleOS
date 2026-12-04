@@ -6,26 +6,10 @@
 #include <stdint.h>
 #include <time.h>
 
-#include <pbl/bluetooth/types.h>
-#include <pbl/drivers/battery.h>
+#include <pbl/drivers/power/battery.h>
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/msgq.h>
 #include <pbl/pp/protocol.h>
-#include <pbl/services/battery/battery_monitor.h>
-#include <pbl/services/blob_db/api.h>
-#include <pbl/services/bluetooth/bluetooth_ctl.h>
-#include <pbl/services/hrm/hrm_manager.h>
-#include <pbl/services/imu/units.h>
-#include <pbl/services/music.h>
-#include <pbl/services/notifications/notifications.h>
-#include <pbl/services/put_bytes/put_bytes.h>
-#include <pbl/services/timeline/peek.h>
-#include <pbl/services/timeline/reminders.h>
-#include <pbl/services/touch/gesture_event.h>
-#include <pbl/services/touch/touch_event.h>
-#include <pbl/services/voice/voice.h>
-#include <pbl/services/voice_endpoint.h>
-#include <pbl/services/wakeup.h>
 
 #include <applib/accel_service.h>
 #include <applib/app_launch_button.h>
@@ -37,8 +21,22 @@
 #include <applib/ui/click.h>
 #include <applib/voice/dictation_session.h>
 #include <apps/system/app_fetch_ui.h>
-#include <comm/ble/gatt_client_subscriptions.h>
 #include <kernel/pebble_tasks.h>
+#include <pebble/services/battery/battery_monitor.h>
+#include <pebble/services/blob_db/api.h>
+#include <pebble/services/bluetooth/bluetooth_ctl.h>
+#include <pebble/services/hrm/hrm_manager.h>
+#include <pebble/services/imu/units.h>
+#include <pebble/services/music.h>
+#include <pebble/services/notifications/notifications.h>
+#include <pebble/services/put_bytes/put_bytes.h>
+#include <pebble/services/timeline/peek.h>
+#include <pebble/services/timeline/reminders.h>
+#include <pebble/services/touch/gesture_event.h>
+#include <pebble/services/touch/touch_event.h>
+#include <pebble/services/voice/voice.h>
+#include <pebble/services/voice_endpoint.h>
+#include <pebble/services/wakeup.h>
 #include <process_management/app_install_types.h>
 
 typedef struct PebblePhoneCaller PebblePhoneCaller;
@@ -47,8 +45,8 @@ typedef enum {
   PEBBLE_NULL_EVENT = 0,
   PEBBLE_ACCEL_SHAKE_EVENT,
   PEBBLE_ACCEL_DOUBLE_TAP_EVENT,
-  PBL_BT_PEBBLE_CONNECTION_EVENT,
-  PBL_BT_PEBBLE_CONNECTION_DEBOUNCED_EVENT,
+  PEBBLE_BT_CONNECTION_EVENT,
+  PEBBLE_BT_CONNECTION_DEBOUNCED_EVENT,
   PEBBLE_BUTTON_DOWN_EVENT,
   PEBBLE_BUTTON_UP_EVENT,
   //! From kernel to app, ask the app to render itself
@@ -59,7 +57,7 @@ typedef enum {
   PEBBLE_RENDER_FINISHED_EVENT,
   PEBBLE_BATTERY_CONNECTION_EVENT, // TODO: this has a poor name
   PEBBLE_PUT_BYTES_EVENT,
-  PBL_BT_PEBBLE_PAIRING_EVENT,
+  PEBBLE_BT_PAIRING_EVENT,
   // Emitted when the Pebble mobile app or third party app is (dis)connected
   PEBBLE_COMM_SESSION_EVENT,
   PEBBLE_MEDIA_EVENT,
@@ -73,7 +71,7 @@ typedef enum {
   PEBBLE_ALARM_CLOCK_EVENT,
   PEBBLE_SYSTEM_MESSAGE_EVENT,
   PEBBLE_FIRMWARE_UPDATE_EVENT,
-  PBL_BT_PEBBLE_STATE_EVENT,
+  PEBBLE_BT_STATE_EVENT,
   PEBBLE_BATTERY_STATE_CHANGE_EVENT,
   PEBBLE_CALLBACK_EVENT,
   PEBBLE_NEW_APP_MESSAGE_EVENT,
@@ -86,8 +84,6 @@ typedef enum {
   PEBBLE_COMPASS_DATA_EVENT,
   PEBBLE_PLUGIN_SERVICE_EVENT,
   PEBBLE_WORKER_LAUNCH_EVENT,
-  PEBBLE_BLE_CONNECTION_EVENT,
-  PEBBLE_BLE_GATT_CLIENT_EVENT,
   PEBBLE_BLE_DEVICE_NAME_UPDATED_EVENT,
   PEBBLE_WAKEUP_EVENT,
   PEBBLE_BLOBDB_EVENT,
@@ -229,15 +225,13 @@ typedef enum {
   PebbleBluetoothPairEventTypePairingComplete,
 } PebbleBluetoothPairEventType;
 
-struct pbl_bt_pairing_confirm_ctx;
-
 typedef struct {
   char *device_name;
   char *confirmation_token;
 } PebbleBluetoothPairingConfirmationInfo;
 
 typedef struct PBL_PACKED { // 9 bytes
-  const struct pbl_bt_pairing_confirm_ctx *ctx;
+  uint16_t conn_handle;
   union {
     //! Valid if type is PebbleBluetoothPairEventTypePairingUserConfirmation
     PebbleBluetoothPairingConfirmationInfo *confirmation_info;
@@ -252,104 +246,13 @@ typedef enum {
   PebbleBluetoothConnectionEventStateDisconnected,
 } PebbleBluetoothConnectionEventState;
 
-// FIXME: This event muddles classic + LE connection events for the phone.
-typedef struct PBL_PACKED { // 9 bytes
+typedef struct PBL_PACKED {
   PebbleBluetoothConnectionEventState state : 1;
-  bool is_ble : 1;
-  struct pbl_bt_device_internal device;
 } PebbleBluetoothConnectionEvent;
 
-typedef struct PBL_PACKED { // 8 bytes
-  uint8_t hci_reason;
-  uint64_t bt_device_bits : 50;
-  bool connected : 1;
-} PebbleBLEConnectionEvent;
-
-typedef enum {
-  PebbleBLEGATTClientEventTypeServiceChange,
-  PebbleBLEGATTClientEventTypeCharacteristicRead,
-  PebbleBLEGATTClientEventTypeCharacteristicWrite,
-  PebbleBLEGATTClientEventTypeCharacteristicSubscribe,
-  PebbleBLEGATTClientEventTypeDescriptorRead,
-  PebbleBLEGATTClientEventTypeDescriptorWrite,
-  PebbleBLEGATTClientEventTypeNotification,
-  PebbleBLEGATTClientEventTypeNum,
-} PebbleBLEGATTClientEventType;
-
-typedef struct PBL_PACKED { // 9 bytes
-  uintptr_t object_ref;
-  union {
-    uint16_t value_length;
-    BLESubscription subscription_type : 2;
-  };
-  enum pbl_bt_gatt_error gatt_error : 16;
-
-  //! This is here to make sure we don't accidentally add more fields here without thinking:
-  uint16_t zero : 2;
-  PebbleBLEGATTClientEventType subtype : 6;
-} PebbleBLEGATTClientEvent;
-
-#define BLE_GATT_MAX_SERVICES_CHANGED_BITS (5) // max. 31
-#define BLE_GATT_MAX_SERVICES_CHANGED      ((1 << BLE_GATT_MAX_SERVICES_CHANGED_BITS) - 1)
-
-#define BLE_GATT_CLIENT_EVENT_SUBTYPE_BITS (3)
-
-typedef enum {
-  PebbleServicesRemoved,
-  PebbleServicesAdded,
-  PebbleServicesInvalidateAll
-} PebbleServiceNotificationType;
-
-typedef struct {
-  uint8_t num_services_added;
-  pbl_bt_service_t services[];
-} PebbleBLEGATTClientServicesAdded;
-
-typedef struct {
-  pbl_bt_service_t service;
-  Uuid uuid;
-  uint8_t num_characteristics;
-  uint8_t num_descriptors;
-  uintptr_t char_and_desc_handles[];
-} PebbleBLEGATTClientServiceHandles;
-
-typedef struct {
-  uint8_t num_services_removed;
-  PebbleBLEGATTClientServiceHandles handles[];
-} PebbleBLEGATTClientServicesRemoved;
-
-typedef struct {
-  PebbleServiceNotificationType type;
-  struct pbl_bt_device_internal device;
-  enum pbl_bt_errno status;
-  union {
-    PebbleBLEGATTClientServicesAdded services_added_data;
-    PebbleBLEGATTClientServicesRemoved services_removed_data;
-  };
-} PebbleBLEGATTClientServiceEventInfo;
-
-typedef struct PBL_PACKED { // 9 bytes
-  PebbleBLEGATTClientServiceEventInfo *info;
-  uint64_t rsvd : 34;
-
-  uint8_t subtype : BLE_GATT_CLIENT_EVENT_SUBTYPE_BITS;
-} PebbleBLEGATTClientServiceEvent;
-
-static_assert((1 << BLE_GATT_CLIENT_EVENT_SUBTYPE_BITS) >= PebbleBLEGATTClientEventTypeNum,
-              "Not enough bits to represent all PebbleBLEGATTClientEventTypes");
-
-#ifdef __arm__
-static_assert(sizeof(PebbleBLEGATTClientServiceEvent) == sizeof(PebbleBLEGATTClientServiceEvent),
-              "PebbleBLEGATTClientEvent and PebbleBLEGATTClientServiceEvent must be the same size");
-#endif
-
-#define PebbleEventToBTDeviceInternal(e) \
-  ((const struct pbl_bt_device_internal){.opaque = {.opaque_64 = (e)->bt_device_bits}})
-
-typedef struct PBL_PACKED { // 3 byte?
+typedef struct PBL_PACKED {
   bool airplane;
   bool enabled;
-  BtCtlModeOverride override;
 } PebbleBluetoothStateEvent;
 
 typedef enum {
@@ -793,11 +696,6 @@ typedef struct PBL_PACKED PBL_ALIGNED(sizeof(void *)) {
       PebbleCommSessionEvent comm_session_event;
       PebbleBluetoothStateEvent state;
       PebbleRemoteAppInfoEvent app_info_event;
-      union {
-        PebbleBLEConnectionEvent connection;
-        PebbleBLEGATTClientEvent gatt_client;
-        PebbleBLEGATTClientServiceEvent gatt_client_service;
-      } le;
     } bluetooth;
     PebbleAncsChangedEvent ancs_changed;
     PebbleDoNotDisturbEvent do_not_disturb;

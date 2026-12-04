@@ -6,7 +6,7 @@
 //! wearer. Registers with the audio companion service; a no-op without push-to-talk.
 void audio_companion_actions_ui_init(void);
 
-#include "pbl/services/timeline/item.h"
+#include "pebble/services/timeline/item.h"
 #include "pbl/util/uuid.h"
 
 #include <stdbool.h>

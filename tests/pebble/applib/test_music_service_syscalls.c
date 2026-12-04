@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include "clar.h"
-#include "pbl/services/music.h"
+#include "pebble/services/music.h"
 #include "pbl/util/size.h"
 #include "syscall/syscall.h"
 

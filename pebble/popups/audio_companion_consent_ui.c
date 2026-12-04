@@ -12,7 +12,7 @@
 #include "kernel/ui/modals/modal_manager.h"
 #include "pbl/i18n/i18n.h"
 #include "pbl/logging/logging.h"
-#include "pbl/services/audio_companion.h"
+#include "pebble/services/audio_companion.h"
 #include "pbl/util/string.h"
 #include "resource/resource_ids.auto.h"
 

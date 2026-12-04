@@ -9,8 +9,6 @@
 #include <pbl/kernel/time.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/compositor/compositor.h>
-#include <pbl/services/time.h>
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
@@ -23,13 +21,15 @@
 #include <kernel/event_loop.h>
 #include <kernel/ui/kernel_ui.h>
 #include <kernel/ui/modals/modal_manager.h>
+#include <pebble/services/compositor/compositor.h>
+#include <pebble/services/time.h>
 #include <popups/system_obstruction.h>
 #include <process_management/app_manager.h>
 #include <shell/prefs.h>
 
 #if defined(CONFIG_SERVICE_PEEK_WIDGETS) && defined(CONFIG_SERVICE_MUSIC)
 #define PEEK_MUSIC_WIDGET_SUPPORTED 1
-#include <pbl/services/music.h>
+#include <pebble/services/music.h>
 #else
 #define PEEK_MUSIC_WIDGET_SUPPORTED 0
 #endif

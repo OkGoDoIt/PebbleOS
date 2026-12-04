@@ -10,7 +10,8 @@
 #include <pbl/device.h>
 #include <pbl/drivers/clk.h>
 #include <pbl/drivers/mbox.h>
-#include <pbl/drivers/remoteproc.h>
+#include <pbl/drivers/nvmem.h>
+#include <pbl/drivers/remoteproc/driver.h>
 
 /**
  * @defgroup drivers_remoteproc_sf32lb SF32LB LCPU
@@ -69,9 +70,9 @@ struct pbl_rproc_sf32lb {
     uintptr_t capture;
     /** Bluetooth controller (@c sifli,bt-mac). */
     uintptr_t mac;
-    /** ADC (@c sifli,gpadc). */
+    /** ADC (@c io-channels). */
     uintptr_t gpadc;
-    /** DMA controller (@c sifli,dmac). */
+    /** DMA controller (@c dmas). */
     uintptr_t dmac;
     /** LPSYS clock and reset controller (@c sifli,lpsys-rcc). */
     uintptr_t lpsys_rcc;
@@ -79,6 +80,8 @@ struct pbl_rproc_sf32lb {
     uintptr_t hpsys_cfg;
     /** Power management unit (@c sifli,pmuc). */
     uintptr_t pmuc;
+    /** Factory calibration record (@c nvmem-cells). */
+    struct pbl_nvmem_cell cal;
   } rf;
 };
 
@@ -106,6 +109,23 @@ const struct pbl_mem_region *pbl_rproc_sf32lb_get_ipc_mem(const struct pbl_rproc
  * @return The region (@c sram).
  */
 const struct pbl_mem_region *pbl_rproc_sf32lb_get_sram(const struct pbl_rproc *rproc);
+
+/**
+ * @brief Make the LPSYS SRAM reachable while the LCPU is not running.
+ *
+ * LPSYS sleeps while its CPU runs nothing, and its SRAM does not answer then. Balance each call
+ * with pbl_rproc_sf32lb_sram_put().
+ *
+ * @param rproc LCPU.
+ */
+void pbl_rproc_sf32lb_sram_get(const struct pbl_rproc *rproc);
+
+/**
+ * @brief Let LPSYS sleep again after pbl_rproc_sf32lb_sram_get().
+ *
+ * @param rproc LCPU.
+ */
+void pbl_rproc_sf32lb_sram_put(const struct pbl_rproc *rproc);
 
 /**
  * @brief Get the doorbell to the LCPU.
@@ -162,7 +182,7 @@ void pbl_rproc_sf32lb_coredump_prepare(void);
 #define PBL_RPROC_SF32LB_DEFINE(sym, _name, _patch_base, _tx_chan, _rx_chan, _mem_base, _mem_size, \
                                 _sram_base, _sram_size, _r0_da, _r0_pa, _r0_size, _r1_da, _r1_pa,  \
                                 _r1_size, _hclk, _pclk, _pclk2, _lpclk, _rfc, _phy, _capture,      \
-                                _mac, _gpadc, _dmac, _lpsys_rcc, _hpsys_cfg, _pmuc)                \
+                                _mac, _gpadc, _dmac, _lpsys_rcc, _hpsys_cfg, _pmuc, _cal)          \
   PBL_RPROC_SF32LB_COREDUMP_DEFINE(sym, _sram_base, _sram_size);                                   \
   PBL_RPROC_STATE_DEFINE(sym);                                                                     \
   PBL_DEVICE_INSTANCE(sym, struct pbl_rproc_sf32lb, struct pbl_rproc, rproc) {                     \
@@ -180,7 +200,8 @@ void pbl_rproc_sf32lb_coredump_prepare(void);
       .dmac = _dmac,                                                                               \
       .lpsys_rcc = _lpsys_rcc,                                                                     \
       .hpsys_cfg = _hpsys_cfg,                                                                     \
-      .pmuc = _pmuc                                                                                \
+      .pmuc = _pmuc,                                                                               \
+      .cal = _cal,                                                                                 \
     },                                                                                             \
   }
 

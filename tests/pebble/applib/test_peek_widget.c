@@ -4,7 +4,7 @@
 #include "applib/peek_widget_private.h"
 #include "clar.h"
 #include "kernel/pebble_tasks.h"
-#include "pbl/services/peek_widgets.h"
+#include "pebble/services/peek_widgets.h"
 #include "pbl/util/size.h"
 #include "process_management/pebble_process_md.h"
 #include "syscall/syscall.h"

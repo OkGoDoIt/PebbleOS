@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "pbl/services/audio_companion.h"
+#include "pebble/services/audio_companion.h"
 
 #include <stdbool.h>
 #include <stddef.h>

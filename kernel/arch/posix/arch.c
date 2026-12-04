@@ -7,6 +7,8 @@
 
 #include <string.h>
 
+#include <pbl/kernel/time.h>
+
 #include <kernel.h>
 #include <pthread.h>
 
@@ -69,10 +71,9 @@ static void *prv_thread_main(void *arg) {
   return nullptr;
 }
 
+// The cycle counter counts nanoseconds of the host's monotonic clock
 void arch_early_init(void) {
-}
-
-void arch_init(void) {
+  pbl_cycles_per_sec_set(1000000000U);
 }
 
 void arch_thread_init(struct pbl_thread *t, void (*entry)(void *), void *arg) {
@@ -83,11 +84,6 @@ void arch_thread_init(struct pbl_thread *t, void (*entry)(void *), void *arg) {
   pt->arg = arg;
   strncpy(pt->name, t->name, sizeof(pt->name) - 1);
   t->backend.arch.pt = pt;
-}
-
-void arch_thread_regions_set(struct pbl_thread *t, const struct pbl_mpu_region *const *regions) {
-  (void)t;
-  (void)regions;
 }
 
 void posix_run(struct pbl_thread *t) {
@@ -147,10 +143,6 @@ bool arch_in_isr(void) {
   return posix_in_isr;
 }
 
-uint32_t arch_cycles_per_sec(void) {
-  return 1000000000U;
-}
-
 // Threads only yield the CPU when they block, which no heap operation does.
 void arch_heap_lock(void) {
 }
@@ -188,9 +180,4 @@ void arch_irq_unlock(unsigned int key) {
 void arch_thread_saved_regs(const struct pbl_thread *t, struct pbl_thread_saved_regs *regs) {
   (void)t;
   *regs = (struct pbl_thread_saved_regs){};
-}
-
-void arch_thread_info_regs(const struct pbl_thread *t, uint32_t regs[PBL_THREAD_REG_COUNT]) {
-  (void)t;
-  memset(regs, 0, sizeof(uint32_t) * PBL_THREAD_REG_COUNT);
 }

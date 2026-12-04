@@ -4,15 +4,15 @@
 #include <pbl/kernel/malloc.h>
 #include <pbl/pp/protocol.h>
 #include <pbl/pp/session.h>
-#include <pbl/services/music.h>
-#include <pbl/services/music_endpoint.h>
-#include <pbl/services/music_endpoint_types.h>
-#include <pbl/services/music_internal.h>
 #include <pbl/util/size.h>
 
 #include <applib/graphics/gtypes.h>
 #include <clar.h>
 #include <kernel/events.h>
+#include <pebble/services/music.h>
+#include <pebble/services/music_endpoint.h>
+#include <pebble/services/music_endpoint_types.h>
+#include <pebble/services/music_internal.h>
 #include <stubs_imaging.h>
 
 // Stubs & Fakes
@@ -211,7 +211,7 @@ void test_music_endpoint__initialize(void) {
   music_init();
   music_album_art_retain();
 
-  s_transport = fake_transport_create(PBL_PP_DESTINATION_SYSTEM, nullptr, nullptr);
+  s_transport = fake_transport_create(PBL_PP_DESTINATION_SYSTEM, nullptr);
   fake_transport_set_connected(s_transport, true /* connected */);
 
   // Simulate connecting Pebble mobile app:
@@ -305,6 +305,20 @@ void test_music_endpoint__no_art_response_latches_generation(void) {
   cl_assert(music_album_art_is_current());
   const PebbleEvent event = fake_event_get_last();
   cl_assert_equal_i(event.media.type, PebbleMediaEventTypeAlbumArtUpdated);
+}
+
+void test_music_endpoint__per_field_track_change_bumps_generation(void) {
+  music_update_now_playing("one", 3, "artist", 6, "album", 5);
+  music_set_album_art(nullptr, music_get_now_playing_generation());
+  const uint8_t generation = music_get_now_playing_generation();
+
+  music_update_track_title("one", 3);
+  cl_assert_equal_i(music_get_now_playing_generation(), generation);
+  cl_assert(music_album_art_is_current());
+
+  music_update_track_title("two", 3);
+  cl_assert(music_get_now_playing_generation() != generation);
+  cl_assert(!music_album_art_is_current());
 }
 
 void test_music_endpoint__held_art_is_released_when_transfer_starts(void) {
@@ -533,17 +547,6 @@ void test_music_endpoint__skip_seeks_within_track(void) {
   // Back to a player that changes track.
   prv_receive_pp_data(no_flags, sizeof(no_flags));
   cl_assert_equal_b(music_skip_seeks_within_track(), false);
-}
-
-void test_music_endpoint__reduced_latency(void) {
-  // Android app connects:
-  prv_receive_app_info_event(true /* is_android */);
-
-  cl_assert_equal_b(fake_comm_session_is_latency_reduced(), false);
-  music_request_reduced_latency(true);
-  cl_assert_equal_b(fake_comm_session_is_latency_reduced(), true);
-  music_request_reduced_latency(false);
-  cl_assert_equal_b(fake_comm_session_is_latency_reduced(), false);
 }
 
 void test_music_endpoint__low_latency_for_period(void) {

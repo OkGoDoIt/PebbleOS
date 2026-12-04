@@ -5,20 +5,21 @@
 #include <pbl/kernel/fatal.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/syscall.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_algorithm.h>
-#include <pbl/services/activity/activity_insights.h>
-#include <pbl/services/activity/activity_private.h>
-#include <pbl/services/activity/health_permission.h>
-#include <pbl/services/alarms/alarm.h>
-#include <pbl/services/time.h>
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
 
 #include <applib/data_logging.h>
 #include <applib/health_service.h>
 #include <kernel/events.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_algorithm.h>
+#include <pebble/services/activity/activity_insights.h>
+#include <pebble/services/activity/activity_private.h>
+#include <pebble/services/activity/health_permission.h>
+#include <pebble/services/alarms/alarm.h>
+#include <pebble/services/time.h>
 #include <syscall/syscall.h>
 
 PBL_LOG_MODULE_DECLARE(service_activity, CONFIG_SERVICE_ACTIVITY_LOG_LEVEL);
@@ -239,7 +240,7 @@ unlock:
 // Send an activity session (including sleep sessions) to data logging
 void activity_sessions_prv_send_activity_session_to_data_logging(ActivitySession *session) {
   ActivityState *state = activity_private_state();
-  time_t start_local = time_utc_to_local(session->start_utc);
+  time_t start_local = pbl_tz_utc_to_local(session->start_utc);
   ActivitySessionDataLoggingRecord dls_record = {
     .version = ACTIVITY_SESSION_LOGGING_VERSION,
     .size = sizeof(ActivitySessionDataLoggingRecord),

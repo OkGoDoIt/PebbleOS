@@ -2,23 +2,23 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/kernel/work.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/workout_service.h>
-#include <pbl/services/app_inbox_service.h>
-#include <pbl/services/app_outbox_service.h>
-#include <pbl/services/blob_db/api.h>
-#include <pbl/services/imaging.h>
-#include <pbl/services/music.h>
-#include <pbl/services/music_endpoint.h>
-#include <pbl/services/notifications/do_not_disturb.h>
-#include <pbl/services/peek_widgets.h>
-#include <pbl/services/stationary.h>
-#include <pbl/services/timeline/event.h>
+#include <pebble/services/peek_widgets.h>
 
 #include <apps/system/timeline/timeline.h>
 #include <apps/system_app_ids.h>
 #include <kernel/events.h>
 #include <kernel/ui/modals/modal_manager.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/workout_service.h>
+#include <pebble/services/app_inbox_service.h>
+#include <pebble/services/app_outbox_service.h>
+#include <pebble/services/blob_db/api.h>
+#include <pebble/services/imaging.h>
+#include <pebble/services/music.h>
+#include <pebble/services/music_endpoint.h>
+#include <pebble/services/notifications/do_not_disturb.h>
+#include <pebble/services/stationary.h>
+#include <pebble/services/timeline/event.h>
 #include <popups/alarm_popup.h>
 #include <popups/bluetooth_pairing_ui.h>
 #include <popups/mic_banner.h>
@@ -81,7 +81,7 @@ void shell_event_loop_handle_event(PebbleEvent *e) {
       alarm_popup_push_window(&e->alarm_clock);
       return;
 
-    case PBL_BT_PEBBLE_PAIRING_EVENT:
+    case PEBBLE_BT_PAIRING_EVENT:
       bluetooth_pairing_ui_handle_event(&e->bluetooth.pair);
       return;
 

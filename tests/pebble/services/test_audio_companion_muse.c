@@ -5,7 +5,7 @@
 #include "fake_mutex.h"
 #include "pbl/bluetooth/audio_companion.h"
 #include "pbl/bluetooth/muse_setup.h"
-#include "pbl/services/audio_companion_private.h"
+#include "pebble/services/audio_companion_private.h"
 #include "services/audio_companion/muse_setup_relay.h"
 #include "stubs_logging.h"
 

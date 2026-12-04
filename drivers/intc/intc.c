@@ -3,7 +3,7 @@
 
 #include <errno.h>
 
-#include <pbl/drivers/intc.h>
+#include <pbl/drivers/intc/driver.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/util/bits.h>
@@ -93,6 +93,10 @@ int pbl_intc_free(const struct pbl_irq_spec *spec) {
     }
   }
 
+  if (spec->intc->ops->free != nullptr) {
+    spec->intc->ops->free(spec->intc, spec->hwirq);
+  }
+
   line->handler = nullptr;
   line->arg = nullptr;
   prv_mark_enabled(spec->intc, spec->hwirq, false);
@@ -133,9 +137,36 @@ int pbl_intc_disable(const struct pbl_irq_spec *spec) {
   return prv_set_enabled(spec, false);
 }
 
-int pbl_intc_set_wake(const struct pbl_irq_spec *spec, bool on) {
+int pbl_intc_trigger(const struct pbl_irq_spec *spec) {
   const struct pbl_intc *intc = spec->intc;
   int ret;
+
+  if (intc->ops->trigger == nullptr) {
+    return -ENOTSUP;
+  }
+
+  pbl_irq_lock();
+
+  if (prv_requested_line(spec) == nullptr) {
+    pbl_irq_unlock();
+    return -EINVAL;
+  }
+
+  ret = intc->ops->trigger(intc, spec->hwirq);
+
+  pbl_irq_unlock();
+
+  return ret;
+}
+
+int pbl_intc_set_wake(const struct pbl_irq_spec *spec, uint32_t type) {
+  const struct pbl_intc *intc = spec->intc;
+  int ret;
+
+  if (type != 0U && type != PBL_IRQ_TYPE_LEVEL_HIGH && type != PBL_IRQ_TYPE_LEVEL_LOW &&
+      type != PBL_IRQ_TYPE_EDGE_BOTH) {
+    return -EINVAL;
+  }
 
   if (intc->ops->set_wake == nullptr) {
     return -ENOTSUP;
@@ -148,7 +179,7 @@ int pbl_intc_set_wake(const struct pbl_irq_spec *spec, bool on) {
     return -EINVAL;
   }
 
-  ret = intc->ops->set_wake(intc, spec->hwirq, on);
+  ret = intc->ops->set_wake(intc, spec->hwirq, type);
 
   pbl_irq_unlock();
 

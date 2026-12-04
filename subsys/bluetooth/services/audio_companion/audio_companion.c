@@ -1,15 +1,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include <bluetooth/nimble_type_conversions.h>
-#include <bluetooth/services/services.h>
 
 #include <pbl/bluetooth/audio_companion.h>
+#include <pbl/bluetooth/gatts.h>
+#include <pebble/services/bluetooth/link.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/audio_companion_private.h>
+#include <pebble/services/audio_companion_private.h>
 
-#include <comm/ble/gap_le_connection.h>
-#include <comm/bt_conn_mgr.h>
-#include <comm/bt_lock.h>
 #include <host/ble_att.h>
 #include <host/ble_gap.h>
 #include <host/ble_gatt.h>
@@ -49,7 +46,7 @@ static bool s_data_subscribed;
 
 static int prv_access_info(uint16_t conn_handle, uint16_t attr_handle,
                            struct ble_gatt_access_ctxt *ctxt, void *arg) {
-  if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) {
+  if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR || conn_handle != bt_link_get_conn_handle()) {
     return BLE_ATT_ERR_UNLIKELY;
   }
 
@@ -64,7 +61,7 @@ static int prv_access_info(uint16_t conn_handle, uint16_t attr_handle,
 
 static int prv_access_control(uint16_t conn_handle, uint16_t attr_handle,
                               struct ble_gatt_access_ctxt *ctxt, void *arg) {
-  if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) {
+  if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR || conn_handle != bt_link_get_conn_handle()) {
     return BLE_ATT_ERR_UNLIKELY;
   }
 
@@ -154,22 +151,7 @@ static bool prv_notify(uint16_t attr_handle, bool subscribed, const uint8_t *dat
     return false;
   }
 
-  struct os_mbuf *om = ble_hs_mbuf_from_flat(data, length);
-  if (!om) {
-    return false;
-  }
-
-  // ble_gatts_notify_custom() CONSUMES `om` on every path: ble_att_clt_tx_notify() frees it on
-  // its own error paths and hands it to ble_att_tx() otherwise, and the caller nulls its copy
-  // before its `done:` free. Freeing it here again on failure was a double free into the msys
-  // mempool -- one corrupted free-list node per refused notification, which is exactly the
-  // backpressure this counter (send_backpressure_events) counts, so it clustered on reconnects
-  // and catch-up bursts. The corruption surfaced later as os_memblock_get() walking a cyclic
-  // free list inside a critical section (KernelBG "stuck" in the drain callback, the 2026-09-09
-  // watchdog loop that stood the feature down) and as a hard fault in os_memblock_get()
-  // (2026-09-10 14:28, pc symbolized against the slot-0 image). The mbuf is not ours after the
-  // call, whatever it returned.
-  const int rc = ble_gatts_notify_custom(s_conn_handle, attr_handle, om);
+  const int rc = pbl_bt_gatts_notify(s_conn_handle, attr_handle, data, length);
   if (rc != 0) {
     PBL_LOG_DBG("Audio companion notify failed attr=%u rc=0x%04x", attr_handle, (uint16_t)rc);
     return false;
@@ -199,25 +181,21 @@ static int prv_handle_gap_event(struct ble_gap_event *event, void *arg) {
 
 static struct ble_gap_event_listener s_gap_event_listener;
 
-void pbl_bt__audio_companion_init(void) {
-  int rc = ble_gatts_count_cfg(s_audio_companion_svcs);
-  if (rc != 0) {
-    PBL_LOG_ERR("Audio companion GATT count failed: 0x%04x", (uint16_t)rc);
-    return;
-  }
-
-  rc = ble_gatts_add_svcs(s_audio_companion_svcs);
-  if (rc != 0) {
-    PBL_LOG_ERR("Audio companion GATT add failed: 0x%04x", (uint16_t)rc);
-    return;
-  }
-
-  // Called on every pbl_bt_start, but the listener list is only cleared on nimble_port_init.
-  rc = ble_gap_event_listener_register(&s_gap_event_listener, prv_handle_gap_event, NULL);
+static int prv_add_service(void) {
+  int rc = ble_gap_event_listener_register(&s_gap_event_listener, prv_handle_gap_event, nullptr);
   if (rc != 0 && rc != BLE_HS_EALREADY) {
     PBL_LOG_ERR("Audio companion GAP listener failed: 0x%04x", (uint16_t)rc);
+    return 0;
   }
+
+  const int add_rc = pbl_bt_gatts_add(s_audio_companion_svcs);
+  if (add_rc != 0) {
+    PBL_LOG_ERR("Could not add audio companion service (%d)", add_rc);
+  }
+  /* The phone's stock services still run if this optional service cannot be added. */
+  return 0;
 }
+PBL_BT_GATTS_SERVICE_DEFINE(audio_companion, 90, prv_add_service);
 
 bool pbl_bt_audio_companion_notify_data(const uint8_t *data, size_t length) {
   return prv_notify(s_data_attr_handle, s_data_subscribed, data, length,
@@ -248,24 +226,14 @@ void pbl_bt_audio_companion_set_response_time(enum pbl_bt_response_time_state st
     return;
   }
 
-  struct ble_gap_conn_desc desc;
-  if (ble_gap_conn_find(s_conn_handle, &desc) != 0) {
-    return;
-  }
-
-  struct pbl_bt_device_internal device;
-  nimble_addr_to_pebble_device(&desc.peer_id_addr, &device);
-
-  bt_lock();
-  GAPLEConnection *connection = gap_le_connection_by_device(&device);
-  if (connection) {
-    conn_mgr_set_ble_conn_response_time(connection, PBL_BT_CONSUMER_AUDIO_COMPANION, state,
-                                        max_period_secs);
-  }
-  bt_unlock();
+  static struct pbl_bt_responsiveness_req req;
+  pbl_bt_responsiveness_request(s_conn_handle, &req, state, max_period_secs);
 }
 
 static void prv_handle_subscribe(uint16_t conn_handle, uint16_t attr_handle, bool notify_enabled) {
+  if (conn_handle != bt_link_get_conn_handle() && conn_handle != s_conn_handle) {
+    return;
+  }
   bool changed = false;
   if (attr_handle == s_data_attr_handle) {
     s_data_subscribed = notify_enabled;

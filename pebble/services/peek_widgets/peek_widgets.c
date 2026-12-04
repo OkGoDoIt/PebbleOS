@@ -1,13 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include "pbl/services/peek_widgets.h"
+#include "pebble/services/peek_widgets.h"
 
 #include "apps/system_app_ids.h"
 #include "kernel/event_loop.h"
 #include "kernel/ui/modals/modal_manager.h"
 #include "pbl/kernel/mutex.h"
-#include "pbl/services/music.h"
+#include "pebble/services/music.h"
 #include "popups/timeline/peek.h"
 #include "process_management/app_install_manager.h"
 #include "process_management/app_manager.h"
@@ -16,20 +16,20 @@
 
 #include <pbl/kernel/time.h>
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION
-#include "pbl/services/audio_companion.h"
+#include "pebble/services/audio_companion.h"
 #endif
 #include "kernel/pebble_tasks.h"
 #include "pbl/kernel/work.h"
-#include "pbl/services/blob_db/pin_db.h"
-#include "pbl/services/notifications/alerts.h"
-#include "pbl/services/notifications/alerts_preferences.h"
-#include "pbl/services/notifications/alerts_preferences_private.h"
-#include "pbl/services/notifications/do_not_disturb.h"
-#include "pbl/services/notifications/notification_storage.h"
-#include "pbl/services/timeline/attribute.h"
-#include "pbl/services/timeline/item.h"
-#include "pbl/services/timeline/notification_layout.h"
-#include "pbl/services/timeline/timeline_resources.h"
+#include "pebble/services/blob_db/pin_db.h"
+#include "pebble/services/notifications/alerts.h"
+#include "pebble/services/notifications/alerts_preferences.h"
+#include "pebble/services/notifications/alerts_preferences_private.h"
+#include "pebble/services/notifications/do_not_disturb.h"
+#include "pebble/services/notifications/notification_storage.h"
+#include "pebble/services/timeline/attribute.h"
+#include "pebble/services/timeline/item.h"
+#include "pebble/services/timeline/notification_layout.h"
+#include "pebble/services/timeline/timeline_resources.h"
 #include "pbl/util/hash.h"
 #include "pbl/util/math.h"
 #include "shell/normal/watchface.h"

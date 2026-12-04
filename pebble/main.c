@@ -8,8 +8,8 @@
 #include <pbl/board/partitions.h>
 #include <pbl/drivers/flash.h>
 #include <pbl/drivers/hrm.h>
+#include <pbl/drivers/reset_cause.h>
 #include <pbl/drivers/vibe.h>
-#include <pbl/drivers/watchdog.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/mpu.h>
 #include <pbl/kernel/thread.h>
@@ -17,11 +17,6 @@
 #include <pbl/logging/backend.h>
 #include <pbl/logging/backend_flash.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/boot_splash.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/compositor/compositor.h>
-#include <pbl/services/prf_update.h>
-#include <pbl/services/services.h>
 #include <pbl/task_wdt/task_wdt.h>
 
 #include <debug/debug.h>
@@ -34,15 +29,21 @@
 #include <kernel/util/task_init.h>
 #include <mfg/mfg_info.h>
 #include <nimble/nimble_port_pebble.h>
+#include <pebble/services/boot_splash.h>
+#include <pebble/services/clock.h>
+#include <pebble/services/compositor/compositor.h>
+#include <pebble/services/prf_update.h>
+#include <pebble/services/services.h>
 #include <process_management/app_throttle.h>
 #include <process_management/process_regions.h>
 #include <resource/resource.h>
 #include <resource/system_resource.h>
 #include <system/bootbits.h>
 #include <system/firmware_storage.h>
+#include <system/task_wdt.h>
 #include <system/version.h>
 #ifdef CONFIG_QEMU_SERIAL
-#include <comm/qemu/serial.h>
+#include <debug/qemu/serial.h>
 #endif
 
 #if defined(CONFIG_MFG)
@@ -88,16 +89,22 @@ static PBL_DELAYED_WORK_DEFINE(s_uptime_timer, uptime_callback);
 #endif
 
 static void prv_resource_banks_region_add(void) {
-#ifdef CONFIG_MMAP_RESOURCES
+#if defined(CONFIG_MMAP_RESOURCES) && defined(CONFIG_MPU)
+#ifdef PART_SYSTEM_RESOURCES_BANK_1_OFFSET
   static_assert(PART_SYSTEM_RESOURCES_BANK_0_OFFSET + PART_SYSTEM_RESOURCES_BANK_0_SIZE ==
                     PART_SYSTEM_RESOURCES_BANK_1_OFFSET,
                 "resource banks must be contiguous");
+#endif
 
   // System resources are served as pointers into the memory mapped banks.
   static const struct pbl_mpu_region s_region = {
     .name = "resource banks",
     .base = CONFIG_FLASH_BASE + PART_SYSTEM_RESOURCES_BANK_0_OFFSET,
+#ifdef PART_SYSTEM_RESOURCES_BANK_1_OFFSET
     .size = PART_SYSTEM_RESOURCES_BANK_0_SIZE + PART_SYSTEM_RESOURCES_BANK_1_SIZE,
+#else
+    .size = PART_SYSTEM_RESOURCES_BANK_0_SIZE,
+#endif
     .attr = PBL_MPU_P_RO_U_RO | PBL_MPU_NORMAL_WT | PBL_MPU_SHAREABLE,
   };
   PBL_ASSERTN(pbl_mpu_region_add(&s_region) == 0);
@@ -132,8 +139,15 @@ int main(void) {
   boot_bit_clear(BOOT_BIT_RECOVERY_START_IN_PROGRESS);
 #endif
 
-  static struct pbl_mcu_reboot_reason s_mcu_reboot_reason;
-  s_mcu_reboot_reason = watchdog_clear_reset_flag();
+  static pbl_reset_cause_t s_reset_causes;
+#ifdef CONFIG_RESET_CAUSE
+  if (pbl_reset_cause_get(RESET_CAUSE, &s_reset_causes) == 0) {
+    (void)pbl_reset_cause_clear(RESET_CAUSE);
+  }
+#endif
+#ifdef CONFIG_WATCHDOG_CALLBACK
+  task_wdt_watch_hw_expiry();
+#endif
 
   task_init();
 
@@ -151,10 +165,6 @@ int main(void) {
   // Suspend the task watchdog while the rest of the system comes up.
   pbl_task_wdt_suspend(30 * 1000);
 
-#ifdef CONFIG_ANALYTICS
-  pbl_analytics_init();
-#endif
-
   init_drivers();
 
   clock_init();
@@ -167,7 +177,7 @@ int main(void) {
   pbl_log_flash_init();
 #endif
 
-  debug_init(s_mcu_reboot_reason);
+  debug_init(s_reset_causes);
 
   services_early_init();
 
@@ -211,6 +221,11 @@ int main(void) {
 #endif
 
   services_init();
+
+#ifdef CONFIG_ANALYTICS
+  // After the services its storages use
+  pbl_analytics_init();
+#endif
 
   clear_reset_loop_detection_bits();
 

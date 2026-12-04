@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <pbl/drivers/audio.h>
+#include <pbl/drivers/audio/driver.h>
 #include <pbl/kernel/heap.h>
 #include <pbl/kernel/scratch.h>
 #include <pbl/kernel/work.h>
@@ -75,18 +75,18 @@ void pbl_audio_buf_free(void *ptr) {
   pbl_free(ptr);
 }
 
-int pbl_audio_start(const struct pbl_audio *audio, const struct pbl_audio_stream *stream) {
+int pbl_audio_start(const struct pbl_audio *audio, enum pbl_audio_dir dir, const struct pbl_audio_stream *stream) {
   s_stream = *stream;
   s_running = s_start_result == 0;
   return s_start_result;
 }
 
-int pbl_audio_stop(const struct pbl_audio *audio) {
+int pbl_audio_stop(const struct pbl_audio *audio, enum pbl_audio_dir dir) {
   s_running = false;
   return 0;
 }
 
-int pbl_audio_period_ready(const struct pbl_audio *audio, void *period) {
+int pbl_audio_period_ready(const struct pbl_audio *audio, enum pbl_audio_dir dir, void *period) {
   cl_assert(s_running);
   s_released++;
   return 0;
@@ -122,7 +122,7 @@ static void prv_period(int16_t value) {
     period[i] = value;
   }
   const struct pbl_audio_pos pos = {};
-  s_stream.period_done(MIC, period, &pos, s_stream.arg);
+  s_stream.period_done(MIC, PBL_AUDIO_CAPTURE, period, &pos, s_stream.arg);
 }
 
 void test_mic_source__initialize(void) {

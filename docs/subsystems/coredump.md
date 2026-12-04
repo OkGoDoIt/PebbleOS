@@ -27,7 +27,7 @@ and `tools/readcore.py` converts an image to an ELF core file:
 
 ```shell
 tools/readcore.py coredump.bin coredump.elf
-arm-none-eabi-gdb build/pebbleos.elf -ex "core-file coredump.elf"
+<gdb> build/pebbleos.elf -ex "core-file coredump.elf"
 ```
 
 ## Backends
@@ -41,7 +41,8 @@ services while a dump is being written.
 `CONFIG_COREDUMP_BACKEND_FLASH` keeps dumps in flash, in the `cd` partition or,
 without one, in the `scratch` partition. A dump replaces an older
 one, but not one less than a day old that has not been read, unless it is
-forced. `CONFIG_COREDUMP_BACKEND_FLASH_IMAGES` sets how many dumps fit.
+forced or `CONFIG_COREDUMP_BACKEND_FLASH_OVERWRITE_UNREAD` is set.
+`CONFIG_COREDUMP_BACKEND_FLASH_IMAGES` sets how many dumps fit.
 
 A backend that keeps dumps implements the `stored_*` operations, and
 `pbl_coredump_stored_find()` and friends read them back. That is how the
@@ -59,6 +60,10 @@ saves what their C code would overwrite, so a thread that faulted appears in the
 dump with its registers at the fault. Values that cannot be recovered read
 `0xa5a5a5a5`: the frame of a fault that could not be stacked, and r4-r11 of a
 thread interrupted by an ISR.
+
+The dump runs on a stack of its own, of `CONFIG_COREDUMP_STACK_SIZE` bytes, so
+it neither depends on what is left of the stack it preempted nor overwrites it.
+The backends and the drivers they write through run on that stack.
 
 The platform implements `pbl_coredump_platform_prepare()`, which runs after the
 backends' `init` and before their `start`, so the drivers they use already work

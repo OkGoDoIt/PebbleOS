@@ -5,27 +5,26 @@
 #include <string.h>
 
 #include <pbl/bluetooth/bond.h>
+#include <pbl/bluetooth/gap.h>
 #include <pbl/bluetooth/prf_store.h>
-#include <pbl/btutil/bt_device.h>
 #include <pbl/drivers/rng.h>
-#include <pbl/services/bluetooth/bonding.h>
-#include <pbl/services/bluetooth/bt_settings.h>
 #include <pbl/util/size.h>
 
 #include <clar.h>
-#include <comm/ble/gap_le_connection.h>
-#include <comm/ble/kernel_le_client/kernel_le_client.h>
 #include <fake_spi_flash.h>
+#include <pebble/services/bluetooth/bonding.h>
+#include <pebble/services/bluetooth/gateway.h>
 
 #define MAX_BONDS 4
 
+PBL_ITERABLE_SECTION_DECLARE(const struct pbl_bt_bond_listener, bt_bond);
+
 static struct pbl_bt_bond_keys s_bonds[MAX_BONDS];
 static size_t s_num_bonds;
-static int s_unfaithful_count;
 
-static int prv_find(const struct pbl_bt_device_internal *addr) {
+static int prv_find(const ble_addr_t *addr) {
   for (size_t i = 0; i < s_num_bonds; i++) {
-    if (bt_device_internal_equal(&s_bonds[i].info.identity, addr)) {
+    if (ble_addr_cmp(&s_bonds[i].peer.peer_addr, addr) == 0) {
       return (int)i;
     }
   }
@@ -36,7 +35,7 @@ static int prv_find(const struct pbl_bt_device_internal *addr) {
 void pbl_bt_foreach_bond(pbl_bt_bond_cb_t func, void *user_data) {
   for (size_t i = 0; i < s_num_bonds; i++) {
     const struct pbl_bt_bond_info info = {
-      .addr = s_bonds[i].info.identity,
+      .addr = s_bonds[i].peer.peer_addr,
     };
 
     func(&info, user_data);
@@ -47,11 +46,11 @@ size_t pbl_bt_bond_count(void) {
   return s_num_bonds;
 }
 
-int pbl_bt_bond_get(const struct pbl_bt_device_internal *addr, struct pbl_bt_bond_info *info) {
+int pbl_bt_bond_get(const ble_addr_t *addr, struct pbl_bt_bond_info *info) {
   return prv_find(addr) < 0 ? -ENOENT : 0;
 }
 
-int pbl_bt_bond_get_keys(const struct pbl_bt_device_internal *addr, struct pbl_bt_bond_keys *keys) {
+int pbl_bt_bond_get_keys(const ble_addr_t *addr, struct pbl_bt_bond_keys *keys) {
   const int idx = prv_find(addr);
 
   if (idx < 0) {
@@ -64,7 +63,7 @@ int pbl_bt_bond_get_keys(const struct pbl_bt_device_internal *addr, struct pbl_b
 }
 
 int pbl_bt_bond_set_keys(const struct pbl_bt_bond_keys *keys) {
-  int idx = prv_find(&keys->info.identity);
+  int idx = prv_find(&keys->peer.peer_addr);
 
   if (idx < 0) {
     cl_assert(s_num_bonds < MAX_BONDS);
@@ -76,7 +75,7 @@ int pbl_bt_bond_set_keys(const struct pbl_bt_bond_keys *keys) {
   return 0;
 }
 
-int pbl_bt_unpair(const struct pbl_bt_device_internal *addr) {
+int pbl_bt_unpair(const ble_addr_t *addr) {
   const int idx = prv_find(addr);
 
   if (idx < 0) {
@@ -88,36 +87,29 @@ int pbl_bt_unpair(const struct pbl_bt_device_internal *addr) {
   return 0;
 }
 
-int rng_rand(uint32_t *rand_out) {
-  static uint32_t s_next = 0x1234;
+const struct pbl_rng *const RNG = nullptr;
 
-  *rand_out = s_next++;
+int pbl_rng_read(const struct pbl_rng *rng, void *buf, size_t len) {
+  static uint32_t s_next = 0x1234;
+  uint8_t *out = buf;
+
+  for (size_t i = 0U; i < len; i += sizeof(s_next)) {
+    uint32_t word = s_next++;
+
+    memcpy(&out[i], &word, len - i < sizeof(word) ? len - i : sizeof(word));
+  }
 
   return 0;
-}
-
-void bt_settings_set_unfaithful(bool is_unfaithful) {
-  cl_assert(is_unfaithful);
-  s_unfaithful_count++;
 }
 
 bool bt_ctl_is_bluetooth_running(void) {
   return false;
 }
 
-void bt_lock(void) {
+void bt_link_handle_bond_deleted(void) {
 }
 
-void bt_unlock(void) {
-}
-
-void gap_le_connection_handle_bond_deleted(const struct pbl_bt_device_internal *addr) {
-}
-
-void gap_le_connect_handle_bond_deleted(const struct pbl_bt_device_internal *addr) {
-}
-
-void gap_le_connect_handle_bond_added(const struct pbl_bt_bond_info *info) {
+void bt_link_handle_bond_added(void) {
 }
 
 void bt_advertising_set_reconnectable(bool reconnectable) {
@@ -128,95 +120,83 @@ void bt_pairability_update_due_to_bonding_change(void) {
 
 static struct pbl_bt_bond_keys prv_keys(uint8_t id) {
   struct pbl_bt_bond_keys keys = {
-    .info =
+    .peer =
         {
-          .identity.address.octets = {id, 2, 3, 4, 5, 6},
-          .is_remote_encryption_info_valid = true,
-          .remote_encryption_info =
-              {
-                .ediv = id,
-                .rand = 0x1000U + id,
-              },
-          .is_local_encryption_info_valid = true,
-          .local_encryption_info =
-              {
-                .ediv = (uint16_t)(id + 1U),
-                .rand = 0x2000U + id,
-              },
-          .is_remote_identity_info_valid = true,
+          .peer_addr.val = {id, 2, 3, 4, 5, 6},
+          .key_size = 16,
+          .ediv = id,
+          .rand_num = 0x1000U + id,
+          .ltk_present = 1,
+          .irk_present = 1,
+          .sc = 1,
         },
-    .flags = PBL_BT_BOND_FLAG_SECURE_CONNECTIONS,
+    .our = {
+      .peer_addr.val = {id, 2, 3, 4, 5, 6},
+      .key_size = 16,
+      .ediv = (uint16_t)(id + 1U),
+      .rand_num = 0x2000U + id,
+      .ltk_present = 1,
+      .sc = 1,
+    },
   };
 
-  memset(keys.info.remote_encryption_info.ltk.data, id, sizeof(struct pbl_bt_sm_key));
-  memset(keys.info.local_encryption_info.ltk.data, id + 1, sizeof(struct pbl_bt_sm_key));
-  memset(keys.info.irk.data, id + 2, sizeof(struct pbl_bt_sm_key));
+  memset(keys.peer.ltk, id, sizeof(keys.peer.ltk));
+  memset(keys.our.ltk, id + 1, sizeof(keys.our.ltk));
+  memset(keys.peer.irk, id + 2, sizeof(keys.peer.irk));
 
   return keys;
 }
 
+/* What the stack does: its store shares the bond with the PRF store, and tells the listeners. */
 static void prv_add(const struct pbl_bt_bond_keys *keys) {
   const struct pbl_bt_bond_info info = {
-    .addr = keys->info.identity,
+    .addr = keys->peer.peer_addr,
   };
 
   pbl_bt_bond_set_keys(keys);
-  pbl_bt_cb_bond_added(&info);
-}
-
-static void prv_assert_prf_pairing(const struct pbl_bt_bond_keys *keys) {
-  struct pbl_bt_sm_pairing_info info;
-  uint8_t flags;
-
-  cl_assert(pbl_bt_prf_store_get_pairing(&info, nullptr, &flags));
-  cl_assert(bt_device_internal_equal(&info.identity, &keys->info.identity));
-  cl_assert_equal_m(&info.remote_encryption_info.ltk, &keys->info.remote_encryption_info.ltk,
-                    sizeof(struct pbl_bt_sm_key));
-  cl_assert_equal_m(&info.local_encryption_info.ltk, &keys->info.local_encryption_info.ltk,
-                    sizeof(struct pbl_bt_sm_key));
-  cl_assert_equal_i(flags, keys->flags);
+  pbl_bt_prf_store_set_pairing(&keys->peer, &keys->our, nullptr);
+  PBL_ITERABLE_SECTION_FOREACH(const struct pbl_bt_bond_listener, bt_bond, listener) {
+    listener->added(&info);
+  }
 }
 
 void test_bonding__initialize(void) {
   fake_spi_flash_init(0, 0x1000000);
   pbl_bt_prf_store_init();
   s_num_bonds = 0;
-  s_unfaithful_count = 0;
 }
 
 void test_bonding__init_without_bonds(void) {
   bt_bonding_init();
 
   cl_assert_equal_i(s_num_bonds, 0);
-  cl_assert(!pbl_bt_prf_store_get_pairing(nullptr, nullptr, nullptr));
 }
 
-void test_bonding__init_takes_the_prf_pairing(void) {
+void test_bonding__init_keeps_the_bond_of_the_prf_store(void) {
   const struct pbl_bt_bond_keys other = prv_keys(1);
   const struct pbl_bt_bond_keys prf = prv_keys(2);
-  struct pbl_bt_bond_keys keys;
 
   pbl_bt_bond_set_keys(&other);
-  pbl_bt_prf_store_set_pairing(&prf.info, "Phone", prf.flags);
+  pbl_bt_bond_set_keys(&prf);
+  pbl_bt_prf_store_set_pairing(&prf.peer, &prf.our, "Phone");
 
   bt_bonding_init();
 
   cl_assert_equal_i(s_num_bonds, 1);
-  cl_assert_equal_i(pbl_bt_bond_get_keys(&prf.info.identity, &keys), 0);
-  cl_assert_equal_m(&keys.info.remote_encryption_info.ltk, &prf.info.remote_encryption_info.ltk,
-                    sizeof(struct pbl_bt_sm_key));
-  cl_assert_equal_i(keys.flags, prf.flags);
+  cl_assert_equal_i(pbl_bt_bond_get(&prf.peer.peer_addr, nullptr), 0);
 }
 
-void test_bonding__init_copies_the_bond_to_the_prf_store(void) {
-  const struct pbl_bt_bond_keys bond = prv_keys(1);
+void test_bonding__init_keeps_one_bond(void) {
+  const struct pbl_bt_bond_keys first = prv_keys(1);
+  const struct pbl_bt_bond_keys second = prv_keys(2);
 
-  pbl_bt_bond_set_keys(&bond);
+  pbl_bt_bond_set_keys(&first);
+  pbl_bt_bond_set_keys(&second);
 
   bt_bonding_init();
 
   cl_assert_equal_i(s_num_bonds, 1);
-  prv_assert_prf_pairing(&bond);
+  cl_assert_equal_i(pbl_bt_bond_get(&first.peer.peer_addr, nullptr), 0);
 }
 
 void test_bonding__new_bond_replaces_the_others(void) {
@@ -225,74 +205,26 @@ void test_bonding__new_bond_replaces_the_others(void) {
   char name[PBL_BT_DEVICE_NAME_BUFFER_SIZE];
 
   prv_add(&first);
-  prv_assert_prf_pairing(&first);
-  cl_assert_equal_i(s_unfaithful_count, 1);
 
-  bt_bonding_set_peer_name(&first.info.identity, "First");
-  cl_assert(bt_bonding_get_peer_name(&first.info.identity, name));
+  bt_bonding_set_peer_name(&first.peer.peer_addr, "First");
+  cl_assert(bt_bonding_get_peer_name(&first.peer.peer_addr, name));
   cl_assert_equal_s(name, "First");
 
   prv_add(&second);
 
   cl_assert_equal_i(s_num_bonds, 1);
-  cl_assert_equal_i(pbl_bt_bond_get(&second.info.identity, nullptr), 0);
-  prv_assert_prf_pairing(&second);
-  cl_assert_equal_i(s_unfaithful_count, 2);
-  cl_assert(!bt_bonding_get_peer_name(&second.info.identity, name));
-  cl_assert(!bt_bonding_get_peer_name(&first.info.identity, name));
-
-  // The first bond's deletion is reported after the second is there.
-  pbl_bt_cb_bond_deleted(&first.info.identity);
-  prv_assert_prf_pairing(&second);
-}
-
-void test_bonding__changed_keys_are_copied(void) {
-  struct pbl_bt_bond_keys bond = prv_keys(1);
-  const struct pbl_bt_bond_info info = {
-    .addr = bond.info.identity,
-  };
-  char name[PBL_BT_DEVICE_NAME_BUFFER_SIZE];
-
-  prv_add(&bond);
-  bt_bonding_set_peer_name(&bond.info.identity, "Phone");
-
-  memset(bond.info.remote_encryption_info.ltk.data, 0x55, sizeof(struct pbl_bt_sm_key));
-  pbl_bt_bond_set_keys(&bond);
-  pbl_bt_cb_bond_changed(&info);
-
-  prv_assert_prf_pairing(&bond);
-  cl_assert(bt_bonding_get_peer_name(&bond.info.identity, name));
-  cl_assert_equal_s(name, "Phone");
-}
-
-void test_bonding__deleted_bond_leaves_the_prf_store(void) {
-  const struct pbl_bt_bond_keys bond = prv_keys(1);
-
-  prv_add(&bond);
-  pbl_bt_unpair(&bond.info.identity);
-  pbl_bt_cb_bond_deleted(&bond.info.identity);
-
-  cl_assert(!pbl_bt_prf_store_get_pairing(nullptr, nullptr, nullptr));
-}
-
-void test_bonding__peer_paired_again_keeps_the_prf_pairing(void) {
-  const struct pbl_bt_bond_keys bond = prv_keys(1);
-
-  prv_add(&bond);
-
-  // Deleted and added again before the deletion is reported.
-  pbl_bt_cb_bond_deleted(&bond.info.identity);
-
-  prv_assert_prf_pairing(&bond);
+  cl_assert_equal_i(pbl_bt_bond_get(&second.peer.peer_addr, nullptr), 0);
+  cl_assert(!bt_bonding_get_peer_name(&second.peer.peer_addr, name));
+  cl_assert(!bt_bonding_get_peer_name(&first.peer.peer_addr, name));
 }
 
 void test_bonding__root_keys_are_generated_once(void) {
-  struct pbl_bt_sm_key keys[PBL_BT_SM_ROOT_KEY_TYPE_NUM];
-  struct pbl_bt_sm_key again[PBL_BT_SM_ROOT_KEY_TYPE_NUM];
-  const struct pbl_bt_sm_key none = {};
+  uint8_t keys[PBL_BT_PRF_STORE_ROOT_KEY_NUM][PBL_BT_PRF_STORE_KEY_SIZE];
+  uint8_t again[PBL_BT_PRF_STORE_ROOT_KEY_NUM][PBL_BT_PRF_STORE_KEY_SIZE];
+  const uint8_t none[PBL_BT_PRF_STORE_KEY_SIZE] = {};
 
   bt_bonding_get_root_keys(keys);
-  cl_assert(memcmp(&keys[PBL_BT_SM_ROOT_KEY_TYPE_IDENTITY], &none, sizeof(none)) != 0);
+  cl_assert(memcmp(&keys[PBL_BT_PRF_STORE_ROOT_KEY_IR], &none, sizeof(none)) != 0);
 
   bt_bonding_get_root_keys(again);
   cl_assert_equal_m(keys, again, sizeof(keys));

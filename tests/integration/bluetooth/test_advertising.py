@@ -17,7 +17,7 @@ from harness.ble.scanner import Scanner
 from harness.errors import WatchTimeout
 from harness.helpers.ui import TRANSITION_S, Button
 
-pytestmark = pytest.mark.integration_boards("qemu_emery", "getafix@dvt2")
+pytestmark = pytest.mark.integration_boards("qemu_pebble/m33", "getafix@dvt2")
 
 VENDOR_ID = 0x0EEA
 FLAGS = 0x06
@@ -61,7 +61,7 @@ class PebbleData:
 
 
 def local_address(dut):
-    """The watch's address, as ``bt mac`` prints it."""
+    """The watch's address, as ``pebble bt mac`` prints it."""
     (line,) = dut.prompt(dut.command("bt_mac"))
     octets = line.strip().removeprefix("0x")
     return ":".join(octets[i : i + 2] for i in range(0, 12, 2)).upper()

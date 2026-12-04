@@ -1,0 +1,181 @@
+/* SPDX-FileCopyrightText: 2026 Core Devices LLC */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#include <errno.h>
+
+#include <pbl/devicetree.h>
+#include <pbl/drivers/gpio/stm32.h>
+#include <pbl/kernel/mmio.h>
+#include <pbl/soc/st/pwr.h>
+#include <pbl/util/bits.h>
+#include <pbl/util/misc.h>
+
+#include <hardware/stm32_gpio.h>
+#include <hardware/stm32h7_exti.h>
+
+// The ports follow each other at 1 KiB steps from port A
+#define PORT_INDEX(base) (((base) / STM32_GPIO_PORT_SIZE) % 16U)
+
+static const struct pbl_gpio_stm32 *prv_port(const struct pbl_gpio_port *port) {
+  return PBL_CONTAINER_OF(port, const struct pbl_gpio_stm32, port);
+}
+
+static const struct pbl_gpio_stm32 *prv_intc_port(const struct pbl_intc *intc) {
+  return PBL_CONTAINER_OF(intc, const struct pbl_gpio_stm32_intc, intc)->port;
+}
+
+static void prv_field(const struct pbl_gpio_stm32 *gpio, uint32_t offset, uint32_t mask,
+                      uint32_t value) {
+  pbl_modifyl(mask, PBL_FIELD_PREP(mask, value), gpio->base + offset);
+}
+
+static int prv_configure(const struct pbl_gpio_port *port, uint8_t pin, uint32_t flags) {
+  const struct pbl_gpio_stm32 *gpio = prv_port(port);
+  uint32_t pupd = GPIO_PUPDR_NONE;
+  int ret;
+
+  if ((flags & (PBL_GPIO_INPUT | PBL_GPIO_OUTPUT)) == 0U) {
+    return -ENOTSUP;
+  }
+
+  if ((flags & PBL_GPIO_PULL_UP) != 0U) {
+    pupd = GPIO_PUPDR_UP;
+  } else if ((flags & PBL_GPIO_PULL_DOWN) != 0U) {
+    pupd = GPIO_PUPDR_DOWN;
+  }
+
+  ret = pbl_hwspinlock_lock(&gpio->hwlock);
+  if (ret != 0) {
+    return ret;
+  }
+
+  prv_field(gpio, STM32_GPIO_PUPDR_OFFSET, GPIO_PUPDR_MASK(pin), pupd);
+  if ((flags & PBL_GPIO_OUTPUT) != 0U) {
+    if ((flags & PBL_GPIO_OUTPUT_INIT_HIGH) != 0U) {
+      pbl_writel(GPIO_BSRR_SET(pin), gpio->base + STM32_GPIO_BSRR_OFFSET);
+    } else if ((flags & PBL_GPIO_OUTPUT_INIT_LOW) != 0U) {
+      pbl_writel(GPIO_BSRR_RESET(pin), gpio->base + STM32_GPIO_BSRR_OFFSET);
+    }
+    prv_field(gpio, STM32_GPIO_OTYPER_OFFSET, PBL_BIT(pin),
+              (flags & PBL_GPIO_OPEN_DRAIN) != 0U ? 1U : 0U);
+    prv_field(gpio, STM32_GPIO_MODER_OFFSET, GPIO_MODER_MASK(pin), GPIO_MODER_OUTPUT);
+  } else {
+    prv_field(gpio, STM32_GPIO_MODER_OFFSET, GPIO_MODER_MASK(pin), GPIO_MODER_INPUT);
+  }
+  pbl_hwspinlock_unlock(&gpio->hwlock);
+
+  return 0;
+}
+
+static int prv_get(const struct pbl_gpio_port *port, uint8_t pin) {
+  return (pbl_readl(prv_port(port)->base + STM32_GPIO_IDR_OFFSET) & PBL_BIT(pin)) != 0U;
+}
+
+static int prv_set(const struct pbl_gpio_port *port, uint8_t pin, bool level) {
+  pbl_writel(level ? GPIO_BSRR_SET(pin) : GPIO_BSRR_RESET(pin),
+             prv_port(port)->base + STM32_GPIO_BSRR_OFFSET);
+
+  return 0;
+}
+
+const struct pbl_gpio_port_ops pbl_gpio_stm32_ops = {
+  .configure = prv_configure,
+  .get = prv_get,
+  .set = prv_set,
+};
+
+static bool prv_routed(const struct pbl_gpio_stm32 *gpio, uint32_t hwirq) {
+  uint32_t exticr = pbl_readl(gpio->syscfg + STM32H7_SYSCFG_EXTICR_OFFSET(hwirq));
+
+  return PBL_FIELD_GET(SYSCFG_EXTICR_MASK(hwirq), exticr) == PORT_INDEX(gpio->base);
+}
+
+static struct pbl_irq_spec prv_line(const struct pbl_gpio_stm32 *gpio, uint32_t hwirq,
+                                    uint32_t type) {
+  return (struct pbl_irq_spec)PBL_IRQ_SPEC(gpio->exti, (uint16_t)hwirq, (uint8_t)type);
+}
+
+static void prv_line_isr(void *arg) {
+  const struct pbl_gpio_stm32_line *line = arg;
+
+  pbl_intc_dispatch(line->port->port.intc, line->pin);
+}
+
+// Line n of the EXTI serves pin n of the port taking it, which SYSCFG then routes to it
+static int prv_intc_configure(const struct pbl_intc *intc, uint32_t hwirq, uint32_t type) {
+  const struct pbl_gpio_stm32 *gpio = prv_intc_port(intc);
+  struct pbl_irq_spec line = prv_line(gpio, hwirq, type);
+  int ret;
+
+  if ((type & (PBL_IRQ_TYPE_LEVEL_HIGH | PBL_IRQ_TYPE_LEVEL_LOW)) != 0U) {
+    return -ENOTSUP;
+  }
+
+  ret = pbl_intc_request(&line, prv_line_isr, (void *)&gpio->lines[hwirq]);
+  if (ret != 0) {
+    return ret;
+  }
+
+  ret = pbl_hwspinlock_lock(&gpio->hwlock);
+  if (ret != 0) {
+    (void)pbl_intc_free(&line);
+    return ret;
+  }
+  pbl_modifyl(SYSCFG_EXTICR_MASK(hwirq),
+              PBL_FIELD_PREP(SYSCFG_EXTICR_MASK(hwirq), PORT_INDEX(gpio->base)),
+              gpio->syscfg + STM32H7_SYSCFG_EXTICR_OFFSET(hwirq));
+  pbl_hwspinlock_unlock(&gpio->hwlock);
+
+  return 0;
+}
+
+// The other core may have routed the line to another port since
+static int prv_intc_enable(const struct pbl_intc *intc, uint32_t hwirq) {
+  const struct pbl_gpio_stm32 *gpio = prv_intc_port(intc);
+  struct pbl_irq_spec line = prv_line(gpio, hwirq, 0U);
+
+  if (!prv_routed(gpio, hwirq)) {
+    return -EBUSY;
+  }
+
+  return pbl_intc_enable(&line);
+}
+
+static int prv_intc_disable(const struct pbl_intc *intc, uint32_t hwirq) {
+  struct pbl_irq_spec line = prv_line(prv_intc_port(intc), hwirq, 0U);
+
+  return pbl_intc_disable(&line);
+}
+
+static void prv_intc_free(const struct pbl_intc *intc, uint32_t hwirq) {
+  struct pbl_irq_spec line = prv_line(prv_intc_port(intc), hwirq, 0U);
+
+  (void)pbl_intc_free(&line);
+}
+
+// Only the lines on a wakeup pin wake the SoC from Standby
+static int prv_intc_set_wake(const struct pbl_intc *intc, uint32_t hwirq, uint32_t type) {
+  return pbl_soc_stm32h7_wakeup_pin_set(prv_intc_port(intc)->base, hwirq, type);
+}
+
+const struct pbl_intc_ops pbl_gpio_stm32_intc_ops = {
+  .configure = prv_intc_configure,
+  .enable = prv_intc_enable,
+  .disable = prv_intc_disable,
+  .set_wake = prv_intc_set_wake,
+  .free = prv_intc_free,
+};
+
+int pbl_gpio_stm32_init(const struct pbl_device *dev) {
+  const struct pbl_gpio_stm32 *gpio = PBL_CONTAINER_OF(dev, const struct pbl_gpio_stm32, port.dev);
+  int ret;
+
+  ret = pbl_clk_enable(&gpio->clk);
+  if (ret != 0) {
+    return ret;
+  }
+
+  return pbl_clk_enable(&gpio->syscfg_clk);
+}
+
+#include PBL_DT_INSTANCES(st_stm32h743_pinctrl_gpio)

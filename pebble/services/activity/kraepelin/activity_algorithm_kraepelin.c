@@ -9,18 +9,10 @@
 #include <pbl/kernel/fatal.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/kernel/work.h>
 #include <pbl/kraepelin/kraepelin.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/activity/activity_algorithm.h>
-#include <pbl/services/activity/activity_private.h>
-#include <pbl/services/activity/kraepelin/activity_algorithm_kraepelin.h>
-#include <pbl/services/battery/battery_state.h>
-#include <pbl/services/data_logging/data_logging_service.h>
-#include <pbl/services/hrm/hrm_manager_private.h>
-#include <pbl/services/light.h>
-#include <pbl/services/light_level.h>
-#include <pbl/services/time.h>
 #include <pbl/settings/settings.h>
 #include <pbl/task_wdt/task_wdt.h>
 #include <pbl/util/base64.h>
@@ -32,6 +24,15 @@
 
 #include <applib/accel_service.h>
 #include <applib/data_logging.h>
+#include <pebble/services/activity/activity_algorithm.h>
+#include <pebble/services/activity/activity_private.h>
+#include <pebble/services/activity/kraepelin/activity_algorithm_kraepelin.h>
+#include <pebble/services/battery/battery_state.h>
+#include <pebble/services/data_logging/data_logging_service.h>
+#include <pebble/services/hrm/hrm_manager_private.h>
+#include <pebble/services/light.h>
+#include <pebble/services/light_level.h>
+#include <pebble/services/time.h>
 
 PBL_LOG_MODULE_DECLARE(service_activity, CONFIG_SERVICE_ACTIVITY_LOG_LEVEL);
 
@@ -483,7 +484,7 @@ exit:
 
 // -------------------------------------------------------------------------------------
 static void prv_init_minute_record(AlgMinuteRecordHdr *hdr, time_t utc_sec, bool for_file) {
-  time_t local_time = time_utc_to_local(utc_sec);
+  time_t local_time = pbl_tz_utc_to_local(utc_sec);
   int16_t local_time_offset_15_min = (local_time - utc_sec) / (15 * PBL_SEC_PER_MIN);
 
   *hdr = (AlgMinuteRecordHdr){

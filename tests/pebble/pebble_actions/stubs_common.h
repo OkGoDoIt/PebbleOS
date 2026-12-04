@@ -8,16 +8,16 @@
 // a large portion of action logic, which will hopefully be fixed eventually
 
 #include <pbl/fs/fs.h>
-#include <pbl/services/blob_db/ios_notif_pref_db.h>
-#include <pbl/services/blob_db/sync.h>
-#include <pbl/services/phone_call_util.h>
-#include <pbl/services/timeline/actions_endpoint.h>
-#include <pbl/services/timeline/timeline.h>
-#include <pbl/services/timeline/timeline_actions.h>
-#include <pbl/services/timeline/timeline_resources.h>
 #include <pbl/util/size.h>
 
 #include <applib/ui/action_menu_window_private.h>
+#include <pebble/services/blob_db/ios_notif_pref_db.h>
+#include <pebble/services/blob_db/sync.h>
+#include <pebble/services/phone_call_util.h>
+#include <pebble/services/timeline/actions_endpoint.h>
+#include <pebble/services/timeline/timeline.h>
+#include <pebble/services/timeline/timeline_actions.h>
+#include <pebble/services/timeline/timeline_resources.h>
 
 PebblePhoneCaller *phone_call_util_create_caller(const char *number, const char *name) {
   return nullptr;
@@ -39,10 +39,9 @@ struct pbl_pp_session *pbl_pp_session_get_system(void) {
 }
 
 void pbl_pp_session_set_responsiveness(struct pbl_pp_session *session,
-                                       enum pbl_bt_consumer consumer,
+                                       struct pbl_bt_responsiveness_req *req,
                                        enum pbl_bt_response_time_state state,
-                                       uint16_t max_period_secs,
-                                       pbl_bt_responsiveness_granted_cb_t granted) {
+                                       uint16_t max_period_secs) {
   return;
 }
 

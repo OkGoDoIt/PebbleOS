@@ -22,12 +22,12 @@
 #include <time.h>
 
 #include <pbl/i18n/i18n.h>
-#include <pbl/services/time.h>
 #include <pbl/util/math.h>
 #include <pbl/util/time.h>
 #include <pbl/util/units.h>
 
 #include <applib/i18n.h>
+#include <pebble/services/time.h>
 #include <syscall/syscall.h>
 
 #define INTFMT_PADSPACE (0)
@@ -130,7 +130,7 @@ size_t localized_strftime(char *restrict dest_str, size_t maxsize, const char *r
 
   while (left) {
     // Copy up to the next '%'
-    char *ptr = strchr(fmt, '%');
+    const char *ptr = strchr(fmt, '%');
     if (ptr == nullptr) {
       // Get the ending \0 of the string
       // Equivalent to ptr = fmt + strlen(fmt), but a bit faster/smaller
@@ -163,8 +163,9 @@ size_t localized_strftime(char *restrict dest_str, size_t maxsize, const char *r
 
     // Process field width
     if (*fmt >= '1' && *fmt <= '9') {
-      width = strtol(fmt, &ptr, 10);
-      fmt = ptr;
+      char *width_end;
+      width = strtol(fmt, &width_end, 10);
+      fmt = width_end;
     }
 
     // Process modifiers (SU)
@@ -272,22 +273,24 @@ size_t localized_strftime(char *restrict dest_str, size_t maxsize, const char *r
         break;
       case 'C': // SU
         FMT_INTCOPY(year / 100, 2, INTFMT_PADZERO);
-      _fmt_intcopy: {
-        const char *intfmt;
-        if (pad != '\0' || cpyint_flag == INTFMT_PADZERO) {
-          intfmt = "%0*d";
-        } else {
-          intfmt = "%*d";
+      _fmt_intcopy:
+        {
+          const char *intfmt;
+          if (pad != '\0' || cpyint_flag == INTFMT_PADZERO) {
+            intfmt = "%0*d";
+          } else {
+            intfmt = "%*d";
+          }
+          width = PBL_MAX(width, cpyint_len);
+          length = snprintf(nullptr, 0, intfmt, width, cpyint_val);
+          if (left <= length) {
+            goto _out_of_size;
+          }
+          sprintf(dest_str, intfmt, width, cpyint_val);
+          dest_str += length;
+          left -= length;
         }
-        width = PBL_MAX(width, cpyint_len);
-        length = snprintf(nullptr, 0, intfmt, width, cpyint_val);
-        if (left <= length) {
-          goto _out_of_size;
-        }
-        sprintf(dest_str, intfmt, width, cpyint_val);
-        dest_str += length;
-        left -= length;
-      } break;
+        break;
       case 'd':
         FMT_INTCOPY(t->tm_mday, 2, INTFMT_PADZERO);
         break;

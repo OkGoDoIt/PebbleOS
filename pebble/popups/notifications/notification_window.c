@@ -14,40 +14,9 @@
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/logging/logging.h>
 #include <pbl/pp/session.h>
-#include <pbl/services/blob_db/ios_notif_pref_db.h>
-#include <pbl/services/blob_db/pin_db.h>
-#include <pbl/services/blob_db/reminder_db.h>
-#include <pbl/services/bluetooth/bt_settings.h>
-#include <pbl/services/evented_timer.h>
-#include <pbl/services/imaging.h>
-#include <pbl/services/light.h>
-#include <pbl/services/notifications/alerts.h>
-#include <pbl/services/notifications/alerts_preferences.h>
-#include <pbl/services/notifications/alerts_preferences_private.h>
-#include <pbl/services/notifications/alerts_private.h>
-#include <pbl/services/notifications/ancs/ancs_filtering.h>
-#include <pbl/services/notifications/do_not_disturb.h>
-#include <pbl/services/notifications/notification_image.h>
-#include <pbl/services/notifications/notification_storage.h>
-#include <pbl/services/notifications/notification_types.h>
-#include <pbl/services/notifications/notifications.h>
-#ifdef CONFIG_SERVICE_PEEK_WIDGETS
-#include <pbl/services/peek_widgets.h>
-#endif
-#include "popups/audio_companion_actions_ui.h"
-
-#include <pbl/services/time.h>
-#include <pbl/services/timeline/actions_endpoint.h>
-#include <pbl/services/timeline/attribute.h>
-#include <pbl/services/timeline/notification_layout.h>
-#include <pbl/services/timeline/swap_layer.h>
-#include <pbl/services/timeline/timeline.h>
-#include <pbl/services/timeline/timeline_actions.h>
-#include <pbl/services/timeline/timeline_resources.h>
-#include <pbl/services/vibes/vibe_client.h>
-#include <pbl/services/vibes/vibe_score.h>
 #include <pbl/util/math.h>
 #include <pbl/util/misc.h>
 #include <pbl/util/testing.h>
@@ -69,6 +38,37 @@
 #include <apps/system/timeline/peek_layer.h>
 #include <kernel/event_loop.h>
 #include <kernel/ui/modals/modal_manager.h>
+#include <pebble/services/app_session.h>
+#include <pebble/services/blob_db/ios_notif_pref_db.h>
+#include <pebble/services/blob_db/pin_db.h>
+#include <pebble/services/blob_db/reminder_db.h>
+#include <pebble/services/evented_timer.h>
+#include <pebble/services/imaging.h>
+#include <pebble/services/light.h>
+#include <pebble/services/notifications/alerts.h>
+#include <pebble/services/notifications/alerts_preferences.h>
+#include <pebble/services/notifications/alerts_preferences_private.h>
+#include <pebble/services/notifications/alerts_private.h>
+#include <pebble/services/notifications/ancs/ancs_filtering.h>
+#include <pebble/services/notifications/do_not_disturb.h>
+#include <pebble/services/notifications/notification_image.h>
+#include <pebble/services/notifications/notification_storage.h>
+#include <pebble/services/notifications/notification_types.h>
+#include <pebble/services/notifications/notifications.h>
+#ifdef CONFIG_SERVICE_PEEK_WIDGETS
+#include <pebble/services/peek_widgets.h>
+#endif
+#include <pebble/services/time.h>
+#include <pebble/services/timeline/actions_endpoint.h>
+#include <pebble/services/timeline/attribute.h>
+#include <pebble/services/timeline/notification_layout.h>
+#include <pebble/services/timeline/swap_layer.h>
+#include <pebble/services/timeline/timeline.h>
+#include <pebble/services/timeline/timeline_actions.h>
+#include <pebble/services/timeline/timeline_resources.h>
+#include <pebble/services/vibes/vibe_client.h>
+#include <pebble/services/vibes/vibe_score.h>
+#include <popups/audio_companion_actions_ui.h>
 #include <process_management/process_manager.h>
 #include <process_state/app_state/app_state.h>
 #include <resource/resource_ids.auto.h>
@@ -79,8 +79,14 @@ PBL_LOG_MODULE_DECLARE(service_alerts, CONFIG_SERVICE_ALERTS_LOG_LEVEL);
 #define NOTIFICATION_PRIORITY (ModalPriorityNotification)
 
 #define NUM_MOOOK_SOFT_MID_FRAMES PBL_IF_RECT_ELSE(6, 4)
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+#define NUM_MOOOK_TITLE_IN_MID_FRAMES 2
+#endif
 
 #define FIRST_PEEK_DELAY PBL_IF_RECT_ELSE(500, 200)
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+#define PEEK_LAYER_HOLD_MS 250
+#endif
 
 // pop timer for window. Refreshed during any point of activity (button clicks)
 static const unsigned int QUICK_DND_HOLD_MS = 800;
@@ -291,6 +297,12 @@ static int64_t prv_interpolate_moook_peek_animation(int32_t normalized, int64_t 
   return interpolate_moook_soft(normalized, from, to, NUM_MOOOK_SOFT_MID_FRAMES);
 }
 
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+static int64_t prv_interpolate_moook_title_in(int32_t normalized, int64_t from, int64_t to) {
+  return interpolate_moook_soft(normalized, from, to, NUM_MOOOK_TITLE_IN_MID_FRAMES);
+}
+#endif
+
 // scroll = true, then scroll the layer up dy
 // scroll = false, then shrink the layer's size by dy
 static Animation *prv_create_anim_frame(Layer *layer, int16_t dy, bool scroll) {
@@ -312,21 +324,67 @@ static Animation *prv_create_anim_frame(Layer *layer, int16_t dy, bool scroll) {
 /////////////////////
 // Peek Layer
 /////////////////////
-static void prv_peek_anim_stopped(Animation *animation, bool finished, void *context) {
-  NotificationWindowData *data = context;
-  data->first_notif_loaded = true;
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+//! Draws the banner title inside peek_banner_title_layer, which animates from centered below the
+//! large peek icon up into the card's 40 px banner.
+static void prv_peek_banner_title_update_proc(Layer *layer, GContext *ctx) {
+  NotificationWindowData *data = &s_notification_window_data;
+  LayoutLayer *layout = swap_layer_get_current_layout(&data->swap_layer);
+  if (!layout || (layout != data->peek_banner_layout) || !layer->parent) {
+    return;
+  }
+  notification_layout_draw_banner_title_in_box(layout, ctx);
+}
+
+//! Splash-centered and final banner frames for peek_banner_title_layer.
+static bool prv_get_peek_banner_title_frames(const NotificationWindowData *data,
+                                             const LayoutLayer *layout, GRect *splash_frame_out,
+                                             GRect *banner_frame_out) {
+  GRect banner_frame;
+  int16_t splash_x = 0;
+  if (!notification_layout_get_banner_title_frame(layout, &banner_frame, &splash_x)) {
+    return false;
+  }
+  const int16_t status_bar_height = data->status_layer.layer.frame.size.h;
+  banner_frame.origin.y = status_bar_height;
+  if (banner_frame_out) {
+    *banner_frame_out = banner_frame;
+  }
+  if (splash_frame_out) {
+    const int16_t window_h = data->window.layer.bounds.size.h;
+    const int16_t splash_y = (window_h / 2) + PEEK_LAYER_ICON_OFFSET_Y + 44;
+    *splash_frame_out = (GRect){
+      .origin = {splash_x, splash_y},
+      .size = banner_frame.size,
+    };
+  }
+  return true;
+}
+#endif
+
+static void prv_destroy_peek_layer(NotificationWindowData *data) {
+  if (!data->peek_layer) {
+    return;
+  }
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  data->peek_banner_layout = nullptr;
+  layer_deinit(&data->peek_banner_title_layer);
+#endif
   peek_layer_destroy(data->peek_layer);
   data->peek_layer = nullptr;
-  TimelineItem *item = prv_get_current_notification(data);
-  layer_set_hidden((Layer *)&data->action_button_layer,
-                   !prv_should_provide_action_menu_for_item(data, item));
+}
 
-  // Fallback: if a pending vibe/backlight wasn't triggered in prv_hide_peek_layer (e.g., a new
-  // notification arrived after prv_hide_peek_layer ran but before this callback),
-  // trigger it now
+static void prv_start_banner_marquee(NotificationWindowData *data) {
+  LayoutLayer *layout = swap_layer_get_current_layout(&data->swap_layer);
+  if (layout) {
+    notification_layout_start_banner_marquee(layout);
+  }
+}
+
+static void prv_trigger_pending_vibe_and_backlight(NotificationWindowData *data,
+                                                   const char *event) {
   if (data->pending_vibe) {
-    prv_log_notification_vibe(finished ? "peek finished" : "peek interrupted",
-                              &data->pending_vibe_id);
+    prv_log_notification_vibe(event, &data->pending_vibe_id);
     data->pending_vibe = false;
     prv_do_notification_vibe(data, &data->pending_vibe_id);
   }
@@ -340,24 +398,32 @@ static void prv_peek_anim_stopped(Animation *animation, bool finished, void *con
   }
 }
 
-static void prv_hide_peek_layer(void *context) {
+PBL_T_STATIC void prv_peek_anim_stopped(Animation *animation, bool finished, void *context) {
+  NotificationWindowData *data = context;
+  data->first_notif_loaded = true;
+  data->peek_animation = nullptr;
+  prv_destroy_peek_layer(data);
+  if (finished) {
+    // The card now shows its own banner title at the same pixels the peek layer drew it
+    prv_start_banner_marquee(data);
+  }
+  TimelineItem *item = prv_get_current_notification(data);
+  layer_set_hidden((Layer *)&data->action_button_layer,
+                   !prv_should_provide_action_menu_for_item(data, item));
+
+  // Fallback: if a pending vibe/backlight wasn't triggered earlier (e.g., a new
+  // notification arrived before this callback), trigger it now
+  prv_trigger_pending_vibe_and_backlight(data, finished ? "peek finished" : "peek interrupted");
+}
+
+PBL_T_STATIC void prv_hide_peek_layer(void *context) {
   NotificationWindowData *data = context;
 
-  // Execute pending vibration and backlight if delayed vibe was requested - do it as the
-  // notification starts sliding up to reveal the text
-  if (data->pending_vibe) {
-    prv_log_notification_vibe("peek reveal", &data->pending_vibe_id);
-    data->pending_vibe = false;
-    prv_do_notification_vibe(data, &data->pending_vibe_id);
-  }
-  if (data->pending_backlight) {
-    data->pending_backlight = false;
-    if (!data->color_preempted) {
-      data->color_preempted = true;
-      light_system_color_request();
-    }
-    light_enable_interaction();
-  }
+  // Execute pending vibration and backlight if not already fired at unfold completion
+  prv_trigger_pending_vibe_and_backlight(data, "peek reveal");
+
+  animation_unschedule(data->peek_animation);
+  data->peek_animation = nullptr;
 
   // get the frame of the swap_layer and set its destination
   const GRect *swap_frame = &data->swap_layer.layer.frame;
@@ -376,7 +442,27 @@ static void prv_hide_peek_layer(void *context) {
       prv_create_anim_frame((Layer *)data->peek_layer, peek_frame_animation_dy, false /* scroll */);
   Animation *swap_up =
       prv_create_anim_frame((Layer *)&data->swap_layer, swap_frame_animation_dy, true /* scroll */);
-  Animation *spawn = animation_spawn_create(peek_up, swap_up, nullptr);
+  Animation *title_up = nullptr;
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  LayoutLayer *current_layout = swap_layer_get_current_layout(&data->swap_layer);
+  GRect title_banner_frame;
+  const bool has_banner_title =
+      current_layout && (current_layout == data->peek_banner_layout) &&
+      prv_get_peek_banner_title_frames(data, current_layout, nullptr, &title_banner_frame);
+  if (has_banner_title) {
+    // Ensure the title is at its splash frame if collapse started early, then glide into banner
+    GRect splash_frame;
+    prv_get_peek_banner_title_frames(data, current_layout, &splash_frame, nullptr);
+    layer_set_frame(&data->peek_banner_title_layer, &splash_frame);
+    layer_set_hidden(&data->peek_banner_title_layer, false);
+    PropertyAnimation *title_prop = property_animation_create_layer_frame(
+        &data->peek_banner_title_layer, &data->peek_banner_title_layer.frame, &title_banner_frame);
+    title_up = property_animation_get_animation(title_prop);
+    animation_set_duration(title_up, interpolate_moook_soft_duration(NUM_MOOOK_SOFT_MID_FRAMES));
+    animation_set_custom_interpolation(title_up, prv_interpolate_moook_peek_animation);
+  }
+#endif
+  Animation *spawn = animation_spawn_create(peek_up, swap_up, title_up, nullptr);
   AnimationHandlers anim_handlers = {
     .started = nullptr,
     .stopped = prv_peek_anim_stopped,
@@ -386,13 +472,34 @@ static void prv_hide_peek_layer(void *context) {
   // move the icon to where it should be in the swap_layer's notification_layout
   PeekLayer *peek_layer = data->peek_layer;
   GRect frame = peek_layer->layer.frame;
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  frame.origin.x = has_banner_title
+                       ? CARD_ICON_LEFT_PADDING
+                       : ((frame.size.w / 2) - (NOTIFICATION_TINY_RESOURCE_SIZE.w / 2));
+#else
   frame.origin.x = (frame.size.w / 2) - (NOTIFICATION_TINY_RESOURCE_SIZE.w / 2);
+#endif
   frame.origin.y = CARD_ICON_UPPER_PADDING + status_bar_height;
   frame.size = NOTIFICATION_TINY_RESOURCE_SIZE;
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  // The card left-aligns its icon when a banner title is present, so land on the icon's width
+  // while keeping the full banner icon height so shorter icons stay vertically centered.
+  if (has_banner_title) {
+    NotificationLayout *notif_layout = (NotificationLayout *)current_layout;
+    KinoReel *icon_reel = kino_layer_get_reel(&notif_layout->icon_layer);
+    if (icon_reel) {
+      frame.size.w = kino_reel_get_size(icon_reel).w;
+    }
+  }
+#endif
 
   const bool align_in_frame = true;
   peek_layer_set_scale_to_image(peek_layer, &data->peek_icon_info, TimelineResourceSizeTiny, frame,
                                 align_in_frame);
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  // Settle the icon together with the collapsing banner
+  peek_layer_set_duration(peek_layer, interpolate_moook_soft_duration(NUM_MOOOK_SOFT_MID_FRAMES));
+#endif
 
   // set peek_layer clips to true so I can resize the peek_layer's background
   layer_set_clips(&peek_layer->layer, true);
@@ -402,26 +509,70 @@ static void prv_hide_peek_layer(void *context) {
   animation_schedule(spawn);
 }
 
-static void prv_play_peek_layer(void *context) {
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+PBL_T_STATIC void prv_peek_unfold_complete(void *context) {
+  NotificationWindowData *data = context;
+  data->peek_layer_timer = EVENTED_TIMER_INVALID_ID;
+  animation_unschedule(data->peek_animation);
+  data->peek_animation = nullptr;
+
+  LayoutLayer *current_layout = swap_layer_get_current_layout(&data->swap_layer);
+  GRect splash_frame;
+  const bool has_banner_title =
+      current_layout && (current_layout == data->peek_banner_layout) &&
+      prv_get_peek_banner_title_frames(data, current_layout, &splash_frame, nullptr);
+  if (has_banner_title) {
+    layer_set_frame(&data->peek_banner_title_layer, &splash_frame);
+    layer_set_hidden(&data->peek_banner_title_layer, false);
+  }
+
+  // Fire delayed vibe/backlight right as the full icon and name land on screen
+  prv_trigger_pending_vibe_and_backlight(data, "peek unfolded");
+
+  if (has_banner_title) {
+    // Hold the full-screen icon + name briefly so the user can read who it's from
+    data->peek_layer_timer = evented_timer_register_or_reschedule(
+        data->peek_layer_timer, PEEK_LAYER_HOLD_MS, prv_hide_peek_layer, data);
+  } else {
+    prv_hide_peek_layer(data);
+  }
+}
+#endif
+
+PBL_T_STATIC void prv_play_peek_layer(void *context) {
   NotificationWindowData *data = context;
   // play the peek layer unfold sequence
   peek_layer_play(data->peek_layer);
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  LayoutLayer *current_layout = swap_layer_get_current_layout(&data->swap_layer);
+  GRect splash_frame;
+  const bool has_banner_title =
+      current_layout && (current_layout == data->peek_banner_layout) &&
+      prv_get_peek_banner_title_frames(data, current_layout, &splash_frame, nullptr);
+  if (has_banner_title) {
+    // Rise from the bottom edge in sync with the unfolding icon with a crisp moook_soft bounce
+    layer_set_hidden(&data->peek_banner_title_layer, false);
+    PropertyAnimation *prop_anim = property_animation_create_layer_frame(
+        &data->peek_banner_title_layer, &data->peek_banner_title_layer.frame, &splash_frame);
+    Animation *title_anim = property_animation_get_animation(prop_anim);
+    animation_set_duration(title_anim,
+                           interpolate_moook_soft_duration(NUM_MOOOK_TITLE_IN_MID_FRAMES));
+    animation_set_custom_interpolation(title_anim, prv_interpolate_moook_title_in);
+    data->peek_animation = title_anim;
+    animation_schedule(title_anim);
+  }
+  data->peek_layer_timer = evented_timer_register_or_reschedule(
+      data->peek_layer_timer, PEEK_LAYER_UNFOLD_DURATION, prv_peek_unfold_complete, data);
+#else
   const uint16_t PEEK_LAYER_HIDE_DELAY = PBL_IF_RECT_ELSE(500, 400);
   data->peek_layer_timer = evented_timer_register_or_reschedule(
       data->peek_layer_timer, PEEK_LAYER_HIDE_DELAY, prv_hide_peek_layer, data);
+#endif
 }
 
-static void prv_show_peek_for_notification(NotificationWindowData *data, Uuid *id,
-                                           bool is_first_notification) {
-  // reload everything, doesn't matter since it will be covered by the peek layer
-  notification_window_focus_notification(id, false);
-
-  // if the peek animation is already in progress, we've done all we need
-  // data->peek_layer is only ever not null between the start and end of the peek
-  // animation; it's cleaned up by prv_peek_anim_stopped, and initialized here
-  if (data->peek_layer) {
-    return;
-  }
+//! Covers the current notification with a peek layer that unfolds its icon, then collapses into
+//! its banner.
+PBL_T_STATIC void prv_start_peek(NotificationWindowData *data, bool is_first_notification) {
   // get root layer of window and make the peek layer the full size
   const GRect *peek_layer_frame = &window_get_root_layer(&data->window)->frame;
   data->peek_layer = peek_layer_create(*peek_layer_frame);
@@ -442,10 +593,12 @@ static void prv_show_peek_for_notification(NotificationWindowData *data, Uuid *i
     data->peek_layer = nullptr;
     return;
   }
+  // Focusing the notification started it, but the peek covers the banner until it is gone
+  notification_layout_stop_banner_marquee(layout);
 
   // Get color and icon
   const LayoutColors *colors = layout_get_notification_colors(layout);
-  TimelineItem *item = prv_get_current_notification(data);
+  TimelineItem *item = layout_get_context(layout);
   TimelineResourceId timeline_res_id;
   const TimelineResourceId fallback_icon_id =
       notification_layout_get_fallback_icon_id(item->header.type);
@@ -456,7 +609,10 @@ static void prv_show_peek_for_notification(NotificationWindowData *data, Uuid *i
     .app_id = &data->notification_app_id, // This is set earlier when we reload the layout
     .fallback_id = fallback_icon_id,
   };
-#if PBL_BW
+#if PBL_BW && NOTIFICATION_LAYOUT_BANNER_TITLE
+  // Inverted to match the black banner
+  peek_layer_set_icon_with_invert(data->peek_layer, &data->peek_icon_info, true /* invert */);
+#elif PBL_BW
   const bool use_alternative_design = alerts_preferences_get_notification_alternative_design();
   peek_layer_set_icon_with_invert(data->peek_layer, &data->peek_icon_info, use_alternative_design);
 #else
@@ -466,8 +622,14 @@ static void prv_show_peek_for_notification(NotificationWindowData *data, Uuid *i
 
   // This is so that only the banner of the swap_layer is sticking out from the bottom
   GRect swap_frame = ((Layer *)&data->swap_layer)->frame;
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  // Measured from the window bottom: the swap layer overhangs it under a taller status bar, and
+  // the peek layer must end exactly on top of the banner as both move up.
+  swap_frame.origin.y = peek_layer_frame->size.h - LAYOUT_BANNER_HEIGHT_RECT;
+#else
   swap_frame.origin.y = swap_frame.origin.y + swap_frame.size.h -
                         PBL_IF_RECT_ELSE(LAYOUT_BANNER_HEIGHT_RECT, LAYOUT_TOP_BANNER_HEIGHT_ROUND);
+#endif
   layer_set_frame((Layer *)&data->swap_layer, &swap_frame);
 
   // play the peek layer after the delay, more delay for the first notification
@@ -480,6 +642,35 @@ static void prv_show_peek_for_notification(NotificationWindowData *data, Uuid *i
   Window *window = &data->window;
   layer_add_child(window_get_root_layer(window), (Layer *)data->peek_layer);
   layer_insert_below_sibling((Layer *)data->peek_layer, (Layer *)&data->status_layer);
+
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  // Starts off the bottom edge and moook-bounces into the centered splash position as the icon
+  // opens; below the icon so it never covers it
+  data->peek_banner_layout = layout;
+  GRect title_frame = GRectZero;
+  prv_get_peek_banner_title_frames(data, layout, &title_frame, nullptr);
+  title_frame.origin.y = peek_layer_frame->size.h;
+  layer_init(&data->peek_banner_title_layer, &title_frame);
+  layer_set_update_proc(&data->peek_banner_title_layer, prv_peek_banner_title_update_proc);
+  layer_set_hidden(&data->peek_banner_title_layer, true);
+  layer_add_child((Layer *)data->peek_layer, &data->peek_banner_title_layer);
+  layer_insert_below_sibling(&data->peek_banner_title_layer,
+                             (Layer *)&data->peek_layer->kino_layer);
+#endif
+}
+
+static void prv_show_peek_for_notification(NotificationWindowData *data, Uuid *id,
+                                           bool is_first_notification) {
+  // reload everything, doesn't matter since it will be covered by the peek layer
+  notification_window_focus_notification(id, false);
+
+  // if the peek animation is already in progress, we've done all we need
+  // data->peek_layer is only ever not null between the start and end of the peek
+  // animation; it's cleaned up by prv_peek_anim_stopped, and initialized here
+  if (data->peek_layer) {
+    return;
+  }
+  prv_start_peek(data, is_first_notification);
 }
 
 ///////////////////////
@@ -510,6 +701,12 @@ static void prv_remove_notification(NotificationWindowData *data, Uuid *notif_id
 }
 
 static void prv_layout_removed_handler(SwapLayer *swap_layer, LayoutLayer *layout, void *context) {
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  NotificationWindowData *data = context;
+  if (layout == data->peek_banner_layout) {
+    data->peek_banner_layout = nullptr;
+  }
+#endif
   TimelineItem *item = layout_get_context(layout);
   timeline_item_destroy(item);
   layout_destroy(layout);
@@ -887,7 +1084,7 @@ static void prv_mute_notification_today(ActionMenu *action_menu,
 
 static bool prv_has_mute_action(TimelineItem *item) {
   struct pbl_pp_capabilities capabilities;
-  bt_settings_get_capabilities(&capabilities);
+  app_session_get_system_capabilities(&capabilities);
 
   return timeline_item_is_ancs_notif(item) && capabilities.notification_filtering_support;
 }
@@ -1133,6 +1330,10 @@ static void prv_window_appear(Window *window) {
 static void prv_window_disappear(Window *window) {
   NotificationWindowData *data = window_get_user_data(window);
   prv_cleanup_timer(&data->pop_timer_id);
+  LayoutLayer *layout = swap_layer_get_current_layout(&data->swap_layer);
+  if (layout) {
+    notification_layout_stop_banner_marquee(layout);
+  }
 #ifdef CONFIG_TOUCH
   // A higher modal (e.g. the action menu opened via SELECT) has covered this window. Release the
   // swap layer's touch participation so the now-focused modal owns touch and events cannot leak
@@ -1167,12 +1368,10 @@ static void prv_window_unload(Window *window) {
   }
   prv_cleanup_timers(data);
 
-  // clean up peek layer
-  if (data->peek_layer) {
-    peek_layer_destroy(data->peek_layer);
-    data->peek_layer = nullptr;
-  }
+  // clean up peek layer (unschedule animations before tearing down their target layers)
   animation_unschedule(data->peek_animation);
+  data->peek_animation = nullptr;
+  prv_destroy_peek_layer(data);
 
   swap_layer_deinit(&data->swap_layer);
   notification_image_clear();
@@ -1251,6 +1450,10 @@ static void prv_layout_did_appear_handler(SwapLayer *swap_layer, LayoutLayer *la
   // update status bar to the current info
   prv_update_status_layer(data);
   kino_layer_play(&((NotificationLayout *)layout)->icon_layer);
+  if (!data->peek_layer) {
+    // Under a peek, the title scrolls once the peek is gone
+    notification_layout_start_banner_marquee(layout);
+  }
 }
 
 #if PBL_COLOR
@@ -1315,18 +1518,6 @@ static void prv_dnd_status_changed(bool dnd_is_active) {
 // Notification Window API
 ///////////////////////////
 
-static StatusBarLayerMode prv_status_bar_mode_for_style(NotificationStatusBarStyle style) {
-  switch (style) {
-    case NotificationStatusBarStyle_Bold:
-      return StatusBarLayerModeClockBold;
-    case NotificationStatusBarStyle_LargeBold:
-      return StatusBarLayerModeClockLargeBold;
-    case NotificationStatusBarStyle_Default:
-    default:
-      return StatusBarLayerModeClock;
-  }
-}
-
 #ifdef CONFIG_TOUCH
 // The action button layer spans the full window for drawing purposes only; it is decorative and
 // owns no touch region. Report that it contains no point so touch hit-testing falls through to the
@@ -1357,6 +1548,9 @@ static void prv_init_notification_window(bool is_modal, bool allow_dismiss_all) 
   data->peek_layer_timer = EVENTED_TIMER_INVALID_ID;
   data->peek_animation = nullptr;
   data->peek_layer = nullptr;
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+  data->peek_banner_layout = nullptr;
+#endif
   data->peek_icon_info = (TimelineResourceInfo){
     .res_id = TIMELINE_RESOURCE_INVALID,
     .app_id = nullptr,
@@ -1397,14 +1591,12 @@ static void prv_init_notification_window(bool is_modal, bool allow_dismiss_all) 
   status_bar_layer_set_colors(status_layer, PBL_IF_RECT_ELSE(GColorBlack, GColorClear),
                               PBL_IF_RECT_ELSE(GColorWhite, GColorBlack));
   status_bar_layer_set_separator_mode(status_layer, StatusBarLayerSeparatorModeNone);
-  status_bar_layer_set_mode(
-      status_layer,
-      prv_status_bar_mode_for_style(alerts_preferences_get_notification_status_bar_style()));
+  status_bar_layer_set_mode(status_layer, notification_layout_get_status_bar_mode());
   const int16_t status_bar_height = status_layer->layer.frame.size.h;
 
   // prepare the swap layer frame using notification_layout values including the status bar
   const GRect swap_frame =
-      GRect(0, status_bar_height, window_frame->size.w, LAYOUT_HEIGHT + LAYOUT_ARROW_HEIGHT);
+      GRect(0, status_bar_height, window_frame->size.w, PBL_DISPLAY_HEIGHT - status_bar_height);
 
   SwapLayer *swap_layer = &data->swap_layer;
   swap_layer_init(swap_layer, &swap_frame);

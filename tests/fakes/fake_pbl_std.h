@@ -4,7 +4,9 @@
 #pragma once
 #include <time.h>
 
-#include <pbl/services/time.h>
+#include <pbl/kernel/timezone.h>
+
+#include <pebble/services/time.h>
 
 struct pbl_tm *pbl_override_localtime(const time_t *timep) {
   static struct pbl_tm local_tm;

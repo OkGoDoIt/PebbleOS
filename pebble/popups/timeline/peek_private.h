@@ -5,11 +5,10 @@
 
 #include "peek.h"
 
-#include <pbl/services/peek_widgets.h>
-#include <pbl/services/timeline/timeline_layout.h>
-
+#include <pebble/services/peek_widgets.h>
 #include <applib/ui/animation.h>
 #include <applib/ui/window.h>
+#include <pebble/services/timeline/timeline_layout.h>
 
 typedef struct PeekLayout {
   TimelineLayoutInfo info;

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "clar.h"
-#include "pbl/services/alarms/alarm.h"
+#include "pebble/services/alarms/alarm.h"
 #include "services/audio_companion/watch_actions.h"
 
 #include <string.h>

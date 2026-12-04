@@ -6,13 +6,14 @@
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/notifications/ancs/ancs_item.h>
-#include <pbl/services/notifications/ancs/ancs_notifications.h>
-#include <pbl/services/notifications/ancs/ancs_notifications_util.h>
-#include <pbl/services/timeline/timeline_resources.h>
 #include <pbl/util/string.h>
 
 #include <applib/graphics/utf8.h>
+#include <pebble/services/notifications/ancs/ancs_item.h>
+#include <pebble/services/notifications/ancs/ancs_notifications.h>
+#include <pebble/services/notifications/ancs/ancs_notifications_util.h>
+#include <pebble/services/timeline/notification_layout.h>
+#include <pebble/services/timeline/timeline_resources.h>
 #include <resource/resource_storage_impl.h>
 
 PBL_LOG_MODULE_DECLARE(service_notifications, CONFIG_SERVICE_NOTIFICATIONS_LOG_LEVEL);
@@ -355,11 +356,14 @@ TimelineItem *ancs_item_create_and_populate(const struct pbl_bt_ancs_attr *const
       title = nullptr;
     }
 
+    // The banner title shows the display name, so it is kept on displays that have one
+#if !NOTIFICATION_LAYOUT_BANNER_TITLE
     // Hide display name if we have custom app metadata for this app.
     // If the app_metadata, not not have a name, then we have the generic app metadata.
     if (app_metadata->app_id) {
       display_name = nullptr;
     }
+#endif
   }
 
   const struct pbl_bt_ancs_attr *subtitle = notif_attributes[ANCS_NOTIF_ATTR_SUBTITLE];

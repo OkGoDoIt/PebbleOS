@@ -3,14 +3,12 @@
 
 #include "watchface.h"
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
-#include <pbl/services/audio_companion.h>
+#include <pebble/services/audio_companion.h>
 #endif
 
 #include <pbl/kernel/fatal.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/compositor/compositor_transitions.h>
-#include <pbl/services/notifications/do_not_disturb.h>
-#include <pbl/services/peek_widgets.h>
+#include <pebble/services/peek_widgets.h>
 
 #include <applib/app_launch_reason.h>
 #include <applib/app_timer.h>
@@ -22,6 +20,8 @@
 #include <apps/system_app_ids.h>
 #include <kernel/event_loop.h>
 #include <kernel/low_power.h>
+#include <pebble/services/compositor/compositor_transitions.h>
+#include <pebble/services/notifications/do_not_disturb.h>
 #include <popups/timeline/peek.h>
 #include <process_management/app_manager.h>
 #include <process_management/pebble_process_md.h>

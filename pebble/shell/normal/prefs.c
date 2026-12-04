@@ -8,21 +8,22 @@
 #include <pbl/drivers/als.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/accel_manager.h>
-#include <pbl/services/hrm/hrm_manager.h>
-#include <pbl/services/language_pack.h>
-#include <pbl/services/light.h>
-#include <pbl/services/peek_widgets.h>
-#include <pbl/services/touch/touch.h>
-#include <pbl/services/touch/touch_nav_service.h>
+#include <pbl/kernel/work.h>
+#include <pebble/services/peek_widgets.h>
 #include <pbl/util/units.h>
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION
-#include <pbl/services/audio_companion.h>
+#include <pebble/services/audio_companion.h>
 #endif
 
 #include <applib/graphics/gtypes.h>
 #include <apps/system/timeline/timeline.h>
 #include <apps/system/toggle/quiet_time.h>
+#include <pebble/services/accel_manager.h>
+#include <pebble/services/hrm/hrm_manager.h>
+#include <pebble/services/language_pack.h>
+#include <pebble/services/light.h>
+#include <pebble/services/touch/touch.h>
+#include <pebble/services/touch/touch_nav_service.h>
 #include <popups/timeline/peek.h>
 #include <process_management/app_install_manager.h>
 #include <resource/language_pack.h>
@@ -36,22 +37,22 @@
 #include <shell/prefs_private.h>
 #include <shell/system_theme.h>
 #ifdef CONFIG_ORIENTATION_MANAGER
-#include <pbl/services/orientation_manager.h>
+#include <pebble/services/orientation_manager.h>
 #endif
 
 #include <pbl/analytics/analytics.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_insights.h>
-#include <pbl/services/stationary.h>
-#include <pbl/services/timeline/peek.h>
 #include <pbl/settings/settings.h>
 #include <pbl/util/size.h>
 #include <pbl/util/uuid.h>
 
 #include <kernel/event_loop.h>
 #include <kernel/events.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_insights.h>
+#include <pebble/services/stationary.h>
+#include <pebble/services/timeline/peek.h>
 
 static PBL_MUTEX_DEFINE(s_mutex);
 
@@ -297,6 +298,12 @@ static uint8_t s_activity_prefs_workout_app_opened = 0;
 
 #define PREF_KEY_ACTIVITY_SLEEP_ALGORITHM "activitySleepAlgorithm"
 static uint8_t s_activity_sleep_algorithm = ActivitySleepAlgorithm_VanHees;
+
+#define PREF_KEY_ACTIVITY_INSIGHTS_STYLE "activityInsightsStyle"
+static uint8_t s_activity_insights_style = ActivityInsightsStyle_Standard;
+
+#define PREF_KEY_ACTIVITY_SUMMARY_MINUTE "activitySummaryMinute"
+static uint16_t s_activity_summary_minute = ACTIVITY_DEFAULT_SUMMARY_MINUTE;
 
 #define PREF_KEY_ALARMS_APP_OPENED "alarmsAppOpened"
 static uint8_t s_alarms_app_opened = 0;
@@ -857,6 +864,18 @@ static bool prv_set_s_activity_sleep_algorithm(uint8_t *algorithm) {
   return true;
 }
 
+// Unknown styles, e.g. synced from a newer phone app, are kept and read as the standard one
+static bool prv_set_s_activity_insights_style(uint8_t *style) {
+  s_activity_insights_style = *style;
+  return true;
+}
+
+static bool prv_set_s_activity_summary_minute(uint16_t *minute) {
+  const bool valid = *minute < PBL_MIN_PER_DAY;
+  s_activity_summary_minute = valid ? *minute : ACTIVITY_DEFAULT_SUMMARY_MINUTE;
+  return valid;
+}
+
 static bool prv_set_s_alarms_app_opened(uint8_t *version) {
   s_alarms_app_opened = *version;
   return true;
@@ -1181,7 +1200,7 @@ typedef struct {
 
 // Every preference must fit at once; otherwise later settings silently stop saving.
 #define PREFS_MACRO(key, var) \
-  +sizeof(key) - 1 + sizeof(var) + sizeof(struct pbl_settings_record_hdr)
+  +sizeof(key) + sizeof(var) + sizeof(struct pbl_settings_record_hdr)
 enum {
   PREFS_REQUIRED_BYTES = 0
 #include "prefs_values.h.inc"
@@ -1190,7 +1209,7 @@ enum {
 // The store checks capacity before replacing the old record; leave room for each update too.
 #define PREFS_MACRO(key, var)                                                          \
   static_assert(PREFS_REQUIRED_BYTES + sizeof(struct pbl_settings_file_hdr) +          \
-                        2 * sizeof(struct pbl_settings_record_hdr) + sizeof(key) - 1 + \
+                        2 * sizeof(struct pbl_settings_record_hdr) + sizeof(key) + \
                         sizeof(var) <=                                                 \
                     SHELL_PREFS_FILE_LEN,                                              \
                 "shell preference store needs room for every record and a replacement");
@@ -1572,6 +1591,15 @@ void prefs_private_unlock(void) {
   pbl_mutex_unlock(&s_mutex);
 }
 
+// A preset synced from the phone only stores the preset key; apply its settings
+// like the watch UI does. Deferred so the applied values sync back to the phone.
+static void prv_apply_synced_backlight_preset(void *unused) {
+  const BacklightPreset preset = (BacklightPreset)s_backlight_preset;
+  if (preset < BacklightPreset_Advanced && backlight_get_preset() != preset) {
+    backlight_set_preset(preset);
+  }
+}
+
 // ------------------------------------------------------------------------------------
 // Called from KernelMain when we get a blob DB event. We take this opportunity to update the state
 // of the given pref
@@ -1595,6 +1623,10 @@ void prefs_private_handle_blob_db_event(PebbleBlobDBEvent *event) {
       // If the handler returns false, that means it reset the global back to the default,
       // so we should write the new value to the backing
       prefs_private_write_backing(event->key, event->key_len, entry->value, entry->value_len);
+    }
+
+    if (entry->value == &s_backlight_preset) {
+      pbl_sys_work_call(prv_apply_synced_backlight_preset, nullptr);
     }
 
     // Notify UI that a preference changed so it can refresh
@@ -2330,6 +2362,33 @@ void activity_prefs_set_sleep_algorithm(ActivitySleepAlgorithm algorithm) {
       (s_activity_sleep_algorithm != (uint8_t)algorithm)) {
     uint8_t value = algorithm;
     prv_pref_set(PREF_KEY_ACTIVITY_SLEEP_ALGORITHM, &value, sizeof(value));
+  }
+}
+
+ActivityInsightsStyle activity_prefs_get_insights_style(void) {
+  if (s_activity_insights_style >= ActivityInsightsStyleCount) {
+    return ActivityInsightsStyle_Standard;
+  }
+  return (ActivityInsightsStyle)s_activity_insights_style;
+}
+
+void activity_prefs_set_insights_style(ActivityInsightsStyle style) {
+  if ((style < ActivityInsightsStyleCount) && (s_activity_insights_style != (uint8_t)style)) {
+    uint8_t value = style;
+    prv_pref_set(PREF_KEY_ACTIVITY_INSIGHTS_STYLE, &value, sizeof(value));
+  }
+}
+
+uint16_t activity_prefs_get_activity_summary_minute(void) {
+  if (s_activity_summary_minute >= PBL_MIN_PER_DAY) {
+    return ACTIVITY_DEFAULT_SUMMARY_MINUTE;
+  }
+  return s_activity_summary_minute;
+}
+
+void activity_prefs_set_activity_summary_minute(uint16_t minute) {
+  if ((minute < PBL_MIN_PER_DAY) && (s_activity_summary_minute != minute)) {
+    prv_pref_set(PREF_KEY_ACTIVITY_SUMMARY_MINUTE, &minute, sizeof(minute));
   }
 }
 

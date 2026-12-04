@@ -10,8 +10,6 @@
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/fatal.h>
-#include <pbl/services/notifications/alerts_preferences_private.h>
-#include <pbl/services/notifications/alerts_private.h>
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
 
@@ -21,6 +19,8 @@
 #include <applib/ui/app_window_stack.h>
 #include <applib/ui/option_menu_window.h>
 #include <applib/ui/ui.h>
+#include <pebble/services/notifications/alerts_preferences_private.h>
+#include <pebble/services/notifications/alerts_private.h>
 #include <shell/prefs.h>
 
 // Offset between vibe intensity menu item index and vibe intensity enum values
@@ -334,6 +334,8 @@ static const char *s_status_bar_style_labels[] = {
   [NotificationStatusBarStyle_Default] = pbl_i18n_ctx_noop("StatusBar", "Default"),
   [NotificationStatusBarStyle_Bold] = pbl_i18n_noop("Bold"),
   [NotificationStatusBarStyle_LargeBold] = pbl_i18n_noop("Big & Bold"),
+  [NotificationStatusBarStyle_ExtraLargeBold] = pbl_i18n_noop("Bigger & Bolder"),
+  [NotificationStatusBarStyle_Huge] = pbl_i18n_noop("Huge"),
 };
 
 static_assert(PBL_ARRAY_SIZE(s_status_bar_style_labels) == NotificationStatusBarStyleCount, "");

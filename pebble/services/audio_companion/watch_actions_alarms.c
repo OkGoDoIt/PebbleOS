@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include "pbl/services/alarms/alarm.h"
+#include "pebble/services/alarms/alarm.h"
 #include "watch_actions.h"
 
 #include <stdio.h>

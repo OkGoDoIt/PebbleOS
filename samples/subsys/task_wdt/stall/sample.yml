@@ -10,3 +10,5 @@ expect:
   - 'task_wdt: recovered'
   - 'Sample done'
 timeout: 15
+integration:
+  - qemu_pebble/m33

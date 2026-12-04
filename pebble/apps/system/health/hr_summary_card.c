@@ -8,8 +8,6 @@
 #include "progress.h"
 
 #include <pbl/i18n/i18n.h>
-#include <pbl/services/activity/health_util.h>
-#include <pbl/services/clock.h>
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
 
@@ -18,6 +16,8 @@
 #include <applib/platform.h>
 #include <applib/ui/kino/kino_reel.h>
 #include <apps/system/timeline/text_node.h>
+#include <pebble/services/activity/health_util.h>
+#include <pebble/services/clock.h>
 #include <resource/resource_ids.auto.h>
 #include <shell/system_theme.h>
 
@@ -45,7 +45,9 @@ typedef struct HealthHrSummaryCardData {
 #define PROGRESS_BACKGROUND_COLOR (PBL_IF_COLOR_ELSE(GColorDarkCandyAppleRed, GColorBlack))
 #define PROGRESS_OUTLINE_COLOR    (PBL_IF_COLOR_ELSE(GColorClear, GColorBlack))
 
-#define TEXT_COLOR            (PBL_IF_COLOR_ELSE(GColorBulgarianRose, system_theme_get_fg_color()))
+#define TEXT_COLOR                                                                    \
+  (PBL_IF_COLOR_ELSE(system_theme_is_dark_mode() ? GColorWhite : GColorBulgarianRose, \
+                     system_theme_get_fg_color()))
 #define CARD_BACKGROUND_COLOR (system_theme_get_bg_color())
 
 static void prv_pulsing_heart_timer_cb(void *context) {

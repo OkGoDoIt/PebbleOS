@@ -18,8 +18,9 @@ from analytics_heartbeat_schema import parse_heartbeat_dls_create_item_size
 
 
 ANALYTICS_DEF = os.path.join(repo_dir, "include", "pbl", "analytics", "analytics.def")
-NATIVE_C = os.path.join(repo_dir, "subsys", "analytics", "native.c")
-DLS_PRIVATE_H = os.path.join(repo_dir, "include", "pbl", "services", "data_logging",
+HEARTBEAT_H = os.path.join(repo_dir, "include", "pbl", "analytics", "heartbeat.h")
+DLS_ANALYTICS_C = os.path.join(repo_dir, "pebble", "services", "data_logging", "analytics.c")
+DLS_PRIVATE_H = os.path.join(repo_dir, "pebble", "include", "pebble", "services", "data_logging",
                              "dls_private.h")
 COMM_PROTOCOL_H = os.path.join(repo_dir, "include", "pbl", "pp", "protocol.h")
 
@@ -68,11 +69,11 @@ class TestAnalyticsHeartbeatSchema(unittest.TestCase):
     def test_dls_session_item_size_is_the_transmitted_prefix(self):
         """dls_create's item size is what goes on the wire: it must be the transmit constant.
 
-        Upstream's native.c passes sizeof(struct native_heartbeat_record), which grows with every
+        Upstream passes the full record size, which grows with every
         appended metric while the version byte stays 3. Taking that line on a merge ships the
         whole struct as "version 3" -- the Battery-screen bug -- with every other check here green.
         """
-        self.assertEqual(parse_heartbeat_dls_create_item_size(NATIVE_C),
+        self.assertEqual(parse_heartbeat_dls_create_item_size(DLS_ANALYTICS_C),
                          "NATIVE_HEARTBEAT_TRANSMIT_SIZE")
 
     def test_transmitted_size_matches_the_emitted_version_byte(self):
@@ -82,7 +83,7 @@ class TestAnalyticsHeartbeatSchema(unittest.TestCase):
         That is fine as long as we keep transmitting the prefix the version byte promises; it is
         not fine to raise the transmitted size to match, which is what broke the Battery screen.
         """
-        constants = parse_native_wire_constants(NATIVE_C)
+        constants = parse_native_wire_constants(HEARTBEAT_H)
         version = constants["NATIVE_HEARTBEAT_RECORD_VERSION"]
         transmitted = constants["NATIVE_HEARTBEAT_TRANSMIT_SIZE"]
 
@@ -102,7 +103,7 @@ class TestAnalyticsHeartbeatSchema(unittest.TestCase):
 
     def test_truncated_tail_is_only_post_v3_appends(self):
         """Everything outside the transmitted prefix must be metrics appended after version 3."""
-        constants = parse_native_wire_constants(NATIVE_C)
+        constants = parse_native_wire_constants(HEARTBEAT_H)
         transmitted = constants["NATIVE_HEARTBEAT_TRANSMIT_SIZE"]
 
         self.assertLessEqual(transmitted, wire_size(self.fields))
@@ -115,7 +116,7 @@ class TestAnalyticsHeartbeatSchema(unittest.TestCase):
         self.assertEqual(self.offsets["metric_touch_gated_touchdown_count"], transmitted)
 
     def test_session_type_can_carry_the_record(self):
-        """The heartbeat item must fit the caps of the DLS session type native.c requests.
+        """The heartbeat item must fit the caps of the DLS session type the DLS backend requests.
 
         Buffered sessions cap items at DLS_SESSION_MAX_BUFFERED_ITEM_SIZE (300 bytes) -- far
         below the heartbeat record -- so dls_create returns NULL and the PBL_ASSERTN right after
@@ -123,9 +124,9 @@ class TestAnalyticsHeartbeatSchema(unittest.TestCase):
         (bebc13477) trips exactly this and must not be taken on a merge. Unbuffered sessions cap
         items at the comm outbound payload limit instead.
         """
-        buffered = parse_heartbeat_dls_create_buffered(NATIVE_C)
+        buffered = parse_heartbeat_dls_create_buffered(DLS_ANALYTICS_C)
         max_buffered, max_unbuffered = parse_dls_session_size_caps(DLS_PRIVATE_H, COMM_PROTOCOL_H)
-        constants = parse_native_wire_constants(NATIVE_C)
+        constants = parse_native_wire_constants(HEARTBEAT_H)
         transmitted = constants["NATIVE_HEARTBEAT_TRANSMIT_SIZE"]
 
         cap = max_buffered if buffered else max_unbuffered

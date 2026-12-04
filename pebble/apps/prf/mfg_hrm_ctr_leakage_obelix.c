@@ -6,12 +6,9 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include <pbl/drivers/accel.h>
 #include <pbl/drivers/hrm.h>
 #include <pbl/drivers/hrm/gh3x2x.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/evented_timer.h>
-#include <pbl/services/hrm/hrm_manager.h>
 #include <pbl/util/bitops.h>
 #include <pbl/util/size.h>
 #include <pbl/util/trig.h>
@@ -27,6 +24,8 @@
 #include <apps/prf/mfg_test_result.h>
 #include <gh_demo.h>
 #include <mfg/mfg_info.h>
+#include <pebble/services/evented_timer.h>
+#include <pebble/services/hrm/hrm_manager.h>
 #include <process_management/pebble_process_md.h>
 #include <process_management/process_manager.h>
 #include <process_state/app_state/app_state.h>

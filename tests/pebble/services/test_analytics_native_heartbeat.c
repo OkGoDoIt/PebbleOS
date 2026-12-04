@@ -15,9 +15,11 @@
 #include "clar.h"
 #include "fake_rtc.h"
 #include "pbl/analytics/analytics.h"
-#include "pbl/analytics/backend.h"
+#include "fake_sys_work.h"
+#include "fake_work.h"
+#include "pbl/kernel/heap.h"
 #include "pbl/analytics/native_heartbeat_stats.h"
-#include "pbl/services/data_logging/data_logging_service.h"
+#include "pebble/services/data_logging/data_logging_service.h"
 #include "pbl/util/build_id.h"
 #include "stubs_logging.h"
 
@@ -25,7 +27,7 @@
 #include <string.h>
 
 // The offsets the official backend reads for a version-3 record. Deliberately spelled out again
-// rather than taken from native.c: a test that derives its expectations from the code under test
+// rather than taken from the DLS backend: a test that derives its expectations from the code under test
 // proves only that the code agrees with itself.
 #define WIRE_SIZE_V3              563
 #define OFF_VERSION               0
@@ -35,12 +37,31 @@
 #define OFF_WATCHFACE_NAME        330
 #define OFF_BATTERY_SOC_PCT_MIN   557
 
-extern void pbl_analytics__native_init(void);
-extern void pbl_analytics__native_test_reset(void);
-extern void pbl_analytics__native_heartbeat(void);
-extern const struct pbl_analytics_backend_ops pbl_analytics__native_ops;
+extern void pbl_analytics__dls_test_reset(void);
 
-// native.c reads the firmware's build id note out of the image.
+static void prv_collect(void) {
+}
+PBL_ANALYTICS_COLLECTOR_DEFINE(prv_collect);
+
+size_t pbl_heap_min_headroom(const struct pbl_heap *heap) {
+  return 0;
+}
+
+void pbl_heap_reset_high_water_mark(struct pbl_heap *heap) {
+}
+
+void pbl_heap_stats(struct pbl_heap *heap, unsigned int *used, unsigned int *free,
+                    unsigned int *max_free) {
+  *used = 0;
+  *free = 0;
+  *max_free = 0;
+}
+
+static void prv_heartbeat(void) {
+  fake_work_fire(fake_work_get_next());
+  fake_sys_work_callbacks_invoke_pending();
+}
+
 const ElfExternalNote TINTIN_BUILD_ID = {
   .name_length = 4,
   .data_length = BUILD_ID_EXPECTED_LEN,
@@ -68,7 +89,7 @@ DataLoggingSession *dls_create(uint32_t tag, DataLoggingItemType item_type, uint
   if (s_create_fails) {
     return NULL;
   }
-  // DataLoggingSession is opaque; native.c only ever passes the handle back to us.
+  // DataLoggingSession is opaque; the DLS backend only ever passes the handle back to us.
   static uint8_t s_session_storage;
   s_fake_session = (DataLoggingSession *)&s_session_storage;
   return s_fake_session;
@@ -101,7 +122,7 @@ static uint16_t prv_u16_at(size_t offset) {
 }
 
 static void prv_set_unsigned(enum pbl_analytics_key key, uint32_t value) {
-  pbl_analytics__native_ops.set_unsigned(key, value);
+  sys_pbl_analytics_set_unsigned(key, value);
 }
 
 void test_analytics_native_heartbeat__initialize(void) {
@@ -115,8 +136,11 @@ void test_analytics_native_heartbeat__initialize(void) {
   s_log_count = 0;
   memset(s_last_payload, 0, sizeof(s_last_payload));
   fake_rtc_init(0, 1000);
-  pbl_analytics__native_test_reset();
-  pbl_analytics__native_init();
+  fake_work_cleanup();
+  fake_sys_work_callbacks_cleanup();
+  pbl_analytics__dls_test_reset();
+  pbl_analytics_init();
+  fake_sys_work_callbacks_invoke_pending();
 }
 
 void test_analytics_native_heartbeat__cleanup(void) {
@@ -125,7 +149,7 @@ void test_analytics_native_heartbeat__cleanup(void) {
 //! The session must be created unbuffered and at the version-3 wire size. A buffered session caps
 //! items at 300 bytes and would refuse the record outright.
 void test_analytics_native_heartbeat__session_is_unbuffered_at_the_v3_wire_size(void) {
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
 
   cl_assert_equal_i(s_create_count, 1);
   cl_assert_equal_i(s_created_item_size, WIRE_SIZE_V3);
@@ -140,9 +164,9 @@ void test_analytics_native_heartbeat__carries_the_values_the_collectors_set(void
   prv_set_unsigned(PBL_ANALYTICS_KEY(battery_soc_pct), 7400);
   prv_set_unsigned(PBL_ANALYTICS_KEY(battery_soc_pct_min), 7100);
   prv_set_unsigned(PBL_ANALYTICS_KEY(battery_tte_s), 86400);
-  pbl_analytics__native_ops.set_string(PBL_ANALYTICS_KEY(watchface_name), "MonthGrid");
+  sys_pbl_analytics_set_string(PBL_ANALYTICS_KEY(watchface_name), "MonthGrid");
 
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
 
   cl_assert_equal_i(s_last_payload[OFF_VERSION], 3);
   cl_assert_equal_i(prv_u32_at(OFF_BATTERY_SOC_PCT), 7400);
@@ -155,7 +179,7 @@ void test_analytics_native_heartbeat__carries_the_values_the_collectors_set(void
 //! Scaled metrics are only meaningful with their scale, and the backend divides by it. A zero
 //! scale would read as 0% however healthy the battery is.
 void test_analytics_native_heartbeat__scale_is_never_zero(void) {
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
 
   cl_assert(prv_u16_at(OFF_BATTERY_SOC_PCT_SCALE) != 0);
 }
@@ -164,16 +188,16 @@ void test_analytics_native_heartbeat__scale_is_never_zero(void) {
 //! means the session is gone for good and nothing else recreates it, so the cached handle has to
 //! be dropped or every later heartbeat fails against a dead session in silence.
 void test_analytics_native_heartbeat__recovers_from_a_failed_log(void) {
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
   cl_assert_equal_i(s_create_count, 1);
 
   s_log_result = DATA_LOGGING_CLOSED;
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
   cl_assert_equal_i(s_create_count, 1);
 
   s_log_result = DATA_LOGGING_SUCCESS;
   prv_set_unsigned(PBL_ANALYTICS_KEY(battery_soc_pct), 6600);
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
 
   cl_assert_equal_i(s_create_count, 2);
   cl_assert_equal_i(prv_u32_at(OFF_BATTERY_SOC_PCT), 6600);
@@ -183,11 +207,11 @@ void test_analytics_native_heartbeat__recovers_from_a_failed_log(void) {
 //! would otherwise become an hourly assert.
 void test_analytics_native_heartbeat__survives_a_failed_create(void) {
   s_create_fails = true;
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
   cl_assert_equal_i(s_log_count, 0);
 
   s_create_fails = false;
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
   cl_assert_equal_i(s_log_count, 1);
 }
 
@@ -201,7 +225,7 @@ void test_analytics_native_heartbeat__accounts_for_what_it_emitted(void) {
   cl_assert_equal_i(stats.last_result, NATIVE_HEARTBEAT_RESULT_NONE);
 
   prv_set_unsigned(PBL_ANALYTICS_KEY(battery_soc_pct), 7400);
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
 
   pbl_analytics_native_get_heartbeat_stats(&stats);
   cl_assert_equal_i(stats.attempts, 1);
@@ -210,7 +234,7 @@ void test_analytics_native_heartbeat__accounts_for_what_it_emitted(void) {
   cl_assert_equal_i(stats.last_battery_soc_pct, 74);
 
   s_log_result = DATA_LOGGING_BUSY;
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
 
   pbl_analytics_native_get_heartbeat_stats(&stats);
   cl_assert_equal_i(stats.attempts, 2);
@@ -224,9 +248,9 @@ void test_analytics_native_heartbeat__accounts_for_what_it_emitted(void) {
 //! heartbeat, not merely once.
 void test_analytics_native_heartbeat__period_storage_resets_between_heartbeats(void) {
   prv_set_unsigned(PBL_ANALYTICS_KEY(battery_soc_pct), 7400);
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
   cl_assert_equal_i(prv_u32_at(OFF_BATTERY_SOC_PCT), 7400);
 
-  pbl_analytics__native_heartbeat();
+  prv_heartbeat();
   cl_assert_equal_i(prv_u32_at(OFF_BATTERY_SOC_PCT), 0);
 }

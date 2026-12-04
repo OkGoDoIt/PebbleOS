@@ -12,12 +12,12 @@ if CRC
 config CRC_HW_ACCEL
     bool
     help
-      Selected by drivers implementing pbl_crc_hw_crc32() and
-      pbl_crc_hw_crc32_legacy() from pbl/drivers/crc.h.
+      Selected by the drivers of CRC units (pbl/drivers/crc.h).
 
 config CRC_HW_MIN_LEN
     int "Minimum length to compute in hardware"
     depends on CRC_HW_ACCEL
+    default 128 if CRC_STM32
     default 32
     help
       Buffers shorter than this are computed in software, where

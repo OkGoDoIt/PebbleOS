@@ -13,7 +13,7 @@ import pytest
 from harness.helpers.blobdb import BlobDB, Database, Status
 from harness.helpers.ui import Button, Ui
 
-pytestmark = pytest.mark.integration_boards("qemu_emery", "getafix@dvt2")
+pytestmark = pytest.mark.integration_boards("qemu_pebble/m33", "getafix@dvt2")
 
 APP_MESSAGE_ENDPOINT = 0x0030
 LAUNCHER_ENDPOINT = 0x0031
@@ -50,7 +50,7 @@ APP_START_S = 10.0
 
 
 def _active_app(prompt):
-    for line in prompt("app active"):
+    for line in prompt("pebble app active"):
         if m := re.match(r"app name: (.*)", line):
             return m.group(1)
     return None

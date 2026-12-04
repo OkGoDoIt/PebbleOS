@@ -9,13 +9,14 @@
 #include <time.h>
 
 #include <pbl/kernel/time.h>
-#include <pbl/services/audio_companion.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/light.h>
-#include <pbl/services/notifications/notification_storage.h>
-#include <pbl/services/time.h>
-#include <pbl/services/timeline/attribute.h>
-#include <pbl/services/timeline/item.h>
+#include <pbl/kernel/timezone.h>
+#include <pebble/services/audio_companion.h>
+#include <pebble/services/clock.h>
+#include <pebble/services/light.h>
+#include <pebble/services/notifications/notification_storage.h>
+#include <pebble/services/time.h>
+#include <pebble/services/timeline/attribute.h>
+#include <pebble/services/timeline/item.h>
 #include <pbl/util/size.h>
 
 #include <applib/app.h>

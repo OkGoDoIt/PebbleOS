@@ -72,6 +72,7 @@ pbl_clar_test(test_status_bar_layer
     tests/fakes/fake_gbitmap_png.c
     pebble/applib/ui/layer.c
     pebble/applib/ui/status_bar_layer.c
+    kernel/timezone.c
     pebble/services/clock/time.c
     pebble/applib/pbl_std/strftime.c
     pebble/applib/pbl_std/timelocal.c
@@ -222,6 +223,7 @@ pbl_clar_test(test_action_menu_layer
   MODULES gtypes
   SOURCES
     pebble/applib/ui/action_menu_layer.c
+    pebble/applib/ui/action_menu_theme.c
     pebble/applib/ui/layer.c
     pebble/applib/ui/scroll_layer.c
     pebble/applib/ui/menu_layer.c
@@ -284,6 +286,7 @@ pbl_clar_test(test_action_menu_window
     tests/stubs/stubs_system_theme.c
     pebble/applib/ui/action_menu_hierarchy.c
     pebble/applib/ui/action_menu_layer.c
+    pebble/applib/ui/action_menu_theme.c
     pebble/applib/ui/action_menu_window.c
     pebble/applib/ui/crumbs_layer.c
     pebble/applib/ui/window.c
@@ -300,7 +303,7 @@ pbl_clar_test(test_action_menu_window
 )
 
 pbl_clar_test(test_notification_window
-  MODULES resources graphics_bitdepth gdraw text_render png
+  MODULES resources graphics_bitdepth gdraw text_render png text_layer
   SOURCES
     pebble/applib/graphics/gtransform.c
     pebble/applib/graphics/text_resources.c
@@ -314,12 +317,20 @@ pbl_clar_test(test_notification_window
     tests/stubs/stubs_animation.c
     tests/stubs/stubs_system_theme.c
     pebble/applib/ui/action_button.c
+    pebble/applib/graphics/gdraw_command_transforms.c
+    pebble/applib/ui/animation_interpolate.c
+    pebble/applib/ui/animation_timing.c
     pebble/applib/ui/kino/kino_layer.c
     pebble/applib/ui/kino/kino_player.c
+    pebble/applib/ui/kino/kino_reel/scale_segmented.c
+    pebble/applib/ui/kino/kino_reel/transform.c
+    pebble/applib/ui/kino/kino_reel/unfold.c
+    pebble/applib/ui/kino/kino_reel_custom.c
     pebble/applib/ui/scroll_layer.c
     pebble/applib/ui/shadows.c
     pebble/applib/ui/status_bar_layer.c
     pebble/applib/ui/window.c
+    pebble/apps/system/timeline/peek_layer.c
     pebble/apps/system/timeline/text_node.c
     pebble/popups/notifications/notification_window.c
     pebble/popups/notifications/notifications_presented_list.c
@@ -337,6 +348,7 @@ pbl_clar_test(test_notification_window
     tests/fakes/fake_graphics_context.c
     tests/fixtures/resources/timeline_resource_table.auto.c
     tests/stubs/stubs_clock.c
+    kernel/timezone.c
     pebble/services/clock/time.c
   PLATFORMS emery gabbro flint
   DEFINES USE_DISPLAY_PERIMETER_ON_FONT_LAYOUT=1 CONFIG_NOTIFICATION_IMAGE_RECENTS=0
@@ -356,6 +368,7 @@ pbl_clar_test(test_simple_dialog
     tests/fakes/fake_gbitmap_get_data_row.c
     tests/fakes/fake_rtc.c
     tests/stubs/stubs_animation.c
+    tests/fixtures/screen_grid.c
     tests/stubs/stubs_system_theme.c
     pebble/applib/ui/dialogs/simple_dialog.c
     pebble/applib/ui/dialogs/dialog.c
@@ -536,6 +549,7 @@ pbl_clar_test(test_selection_windows
     tests/fakes/fake_clock.c
     pebble/applib/pbl_std/strftime.c
     pebble/applib/pbl_std/timelocal.c
+    kernel/timezone.c
     pebble/services/clock/time.c
   PLATFORMS emery gabbro flint
   OVERRIDES dummy_board
@@ -621,6 +635,7 @@ pbl_clar_test(test_option_menu_window
     tests/fakes/fake_graphics_context.c
     pebble/applib/pbl_std/strftime.c
     pebble/applib/pbl_std/timelocal.c
+    kernel/timezone.c
     pebble/services/clock/time.c
   PLATFORMS emery gabbro flint
   DEFINES USE_DISPLAY_PERIMETER_ON_FONT_LAYOUT=1

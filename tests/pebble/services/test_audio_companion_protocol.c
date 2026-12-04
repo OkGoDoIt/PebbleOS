@@ -2,7 +2,7 @@
 
 #include "audio_companion_fixtures.h"
 #include "clar.h"
-#include "pbl/services/audio_companion_private.h"
+#include "pebble/services/audio_companion_private.h"
 
 #include <string.h>
 

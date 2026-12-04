@@ -5,7 +5,7 @@
 #include "pbl/kernel/assert.h"
 #include "pbl/kernel/malloc.h"
 #include "pbl/logging/logging.h"
-#include "pbl/services/audio_companion_private.h"
+#include "pebble/services/audio_companion_private.h"
 
 #include <pbl/kernel/compiler.h>
 

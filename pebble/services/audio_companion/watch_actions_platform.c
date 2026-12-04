@@ -3,25 +3,26 @@
 #include "applib/ui/vibes.h"
 #include "kernel/event_loop.h"
 #include "pbl/kernel/time.h"
-#include "pbl/services/alarms/alarm.h"
-#include "pbl/services/audio_companion.h"
-#include "pbl/services/light.h"
-#include "pbl/services/music.h"
-#include "pbl/services/notifications/do_not_disturb.h"
-#include "pbl/services/time.h"
-#include "pbl/services/vibe_pattern.h"
+#include "pebble/services/alarms/alarm.h"
+#include "pebble/services/audio_companion.h"
+#include "pebble/services/light.h"
+#include "pebble/services/music.h"
+#include "pebble/services/notifications/do_not_disturb.h"
+#include "pebble/services/time.h"
+#include "pebble/services/vibe_pattern.h"
 #include "process_management/app_install_manager.h"
 #include "process_management/app_manager.h"
 #include "watch_actions.h"
 
+#include <pbl/kernel/timezone.h>
 #include <pbl/util/time.h>
 #ifdef CONFIG_SERVICE_ACTIVITY
 #include "applib/pbl_std/pbl_std.h"
 #include "pbl/kernel/malloc.h"
 #include "pbl/kernel/work.h"
-#include "pbl/services/activity/activity.h"
-#include "pbl/services/activity/activity_algorithm.h"
-#include "pbl/services/time.h"
+#include "pebble/services/activity/activity.h"
+#include "pebble/services/activity/activity_algorithm.h"
+#include "pebble/services/time.h"
 
 #include <pbl/util/math.h>
 #endif

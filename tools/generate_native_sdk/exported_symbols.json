@@ -2,7 +2,7 @@
   "_notes": [ "You need to increase the revision for each change of this file AND",
               "increase PROCESS_INFO_CURRENT_SDK_VERSION_MINOR in pebble_process_info.h"
             ],
-  "revision" : "119",
+  "revision" : "120",
   "version" : "2.0",
   "files": [
     "pebble/applib/status.h",
@@ -43,11 +43,12 @@
     "pebble/applib/moddable/moddable.h",
     "pebble/applib/notification_service.h",
     "pebble/applib/platform.h",
+    "pebble/applib/pressure_service.h",
     "pebble/applib/tick_timer_service.h",
     "pebble/applib/touch_service.h",
     "pebble/applib/music_service.h",
     "pebble/applib/peek_widget.h",
-    "include/pbl/services/touch/touch_event.h",
+    "pebble/include/pebble/services/touch/touch_event.h",
     "pebble/applib/pbl_std/pbl_std.h",
     "pebble/applib/pbl_std/locale.h",
     "pebble/applib/persist.h",
@@ -55,7 +56,6 @@
     "include/pbl/util/uuid.h",
     "pebble/process_management/app_manager.h",
     "pebble/process_management/sdk_shims.h",
-    "include/pbl/drivers/mag.h",
     "pebble/applib/fonts/fonts.h",
     "pebble/applib/graphics/gcontext.h",
     "pebble/applib/graphics/gtypes.h",
@@ -73,12 +73,12 @@
     "pebble/applib/graphics/graphics_line.h",
     "pebble/applib/graphics/gpath.h",
     "pebble/applib/graphics/text.h",
-    "include/pbl/services/accel_manager_types.h",
-    "include/pbl/services/battery/battery_state.h",
-    "include/pbl/services/clock.h",
-    "include/pbl/services/light_level.h",
-    "include/pbl/services/ecompass.h",
-    "include/pbl/services/wakeup.h",
+    "pebble/include/pebble/services/accel_manager_types.h",
+    "pebble/include/pebble/services/battery/battery_state.h",
+    "pebble/include/pebble/services/clock.h",
+    "pebble/include/pebble/services/light_level.h",
+    "pebble/include/pebble/services/ecompass.h",
+    "pebble/include/pebble/services/wakeup.h",
     "pebble/syscall/syscall.h",
     "pebble/kernel/events.h",
     "pebble/applib/preferred_content_size.h",
@@ -104,11 +104,11 @@
     "pebble/applib/ui/ui.h",
     "pebble/applib/ui/vibes.h",
     "pebble/applib/ui/speaker.h",
-    "include/pbl/services/speaker/limits.h",
-    "include/pbl/services/speaker/note_sequence.h",
-    "include/pbl/services/speaker/speaker_finish_reason.h",
-    "include/pbl/services/speaker/speaker_pcm_format.h",
-    "include/pbl/services/speaker/track.h",
+    "pebble/include/pebble/services/speaker/limits.h",
+    "pebble/include/pebble/services/speaker/note_sequence.h",
+    "pebble/include/pebble/services/speaker/speaker_finish_reason.h",
+    "pebble/include/pebble/services/speaker/speaker_pcm_format.h",
+    "pebble/include/pebble/services/speaker/track.h",
     "pebble/applib/ui/recognizer/recognizer.h",
     "pebble/applib/ui/recognizer/tap.h",
     "pebble/applib/ui/recognizer/pan.h",
@@ -477,108 +477,108 @@
               "type": "group",
               "name": "MusicService",
               "appOnly": true,
-              "addedRevision": "118",
+              "addedRevision": "119",
               "exports": [
                 {
                   "type": "define",
                   "name": "MUSIC_SERVICE_BUFFER_LENGTH",
-                  "addedRevision": "118"
+                  "addedRevision": "119"
                 }, {
                   "type": "type",
                   "name": "MusicServicePlaybackState",
-                  "addedRevision": "118"
+                  "addedRevision": "119"
                 }, {
                   "type": "type",
                   "name": "MusicServiceEventType",
-                  "addedRevision": "118"
+                  "addedRevision": "119"
                 }, {
                   "type": "type",
                   "name": "MusicServiceEventHandler",
-                  "addedRevision": "118"
+                  "addedRevision": "119"
                 }, {
                   "type": "type",
                   "name": "MusicServiceCapability",
-                  "addedRevision": "119"
+                  "addedRevision": "120"
                 }, {
                   "type": "type",
                   "name": "MusicServicePlaybackInfo",
-                  "addedRevision": "119"
+                  "addedRevision": "120"
                 }, {
                   "type": "type",
                   "name": "MusicServiceCommand",
-                  "addedRevision": "119"
+                  "addedRevision": "120"
                 }, {
                   "type": "function",
                   "name": "music_service_has_now_playing",
-                  "addedRevision": "118"
+                  "addedRevision": "119"
                 }, {
                   "type": "function",
                   "name": "music_service_get_now_playing",
-                  "addedRevision": "118"
+                  "addedRevision": "119"
                 }, {
                   "type": "function",
                   "name": "music_service_get_playback_state",
-                  "addedRevision": "118"
+                  "addedRevision": "119"
                 }, {
                   "type": "function",
                   "name": "music_service_get_player_name",
-                  "addedRevision": "119"
+                  "addedRevision": "120"
                 }, {
                   "type": "function",
                   "name": "music_service_get_playback_info",
-                  "addedRevision": "119"
+                  "addedRevision": "120"
                 }, {
                   "type": "function",
                   "name": "music_service_is_command_supported",
-                  "addedRevision": "119"
+                  "addedRevision": "120"
                 }, {
                   "type": "function",
                   "name": "music_service_send_command",
-                  "addedRevision": "119"
+                  "addedRevision": "120"
                 }, {
                   "type": "function",
                   "name": "music_service_subscribe",
-                  "addedRevision": "118"
+                  "addedRevision": "119"
                 }, {
                   "type": "function",
                   "name": "music_service_unsubscribe",
-                  "addedRevision": "118"
+                  "addedRevision": "119"
                 }
               ]
             }, {
               "type": "group",
               "name": "PeekWidget",
-              "addedRevision": "117",
+              "addedRevision": "118",
               "exports": [
                 {
                   "type": "define",
                   "name": "PEEK_WIDGET_TITLE_MAX_LEN",
-                  "addedRevision": "117"
+                  "addedRevision": "118"
                 }, {
                   "type": "define",
                   "name": "PEEK_WIDGET_APP_ICON",
-                  "addedRevision": "117"
+                  "addedRevision": "118"
                 }, {
                   "type": "define",
                   "name": "PEEK_WIDGET_SUBTITLE_MAX_LEN",
-                  "addedRevision": "117"
+                  "addedRevision": "118"
                 }, {
                   "type": "type",
                   "name": "PeekWidgetResult",
-                  "addedRevision": "117"
+                  "addedRevision": "118"
                 }, {
                   "type": "type",
                   "name": "PeekWidgetInfo",
-                  "addedRevision": "117"
+                  "addedRevision": "118"
                 }, {
                   "type": "function",
                   "name": "peek_widget_publish",
-                  "addedRevision": "117",
+                  "addedRevision": "118",
                   "stubReturn": "PEEK_WIDGET_RESULT_DISABLED"
                 }, {
                   "type": "function",
                   "name": "peek_widget_withdraw",
-                  "addedRevision": "117",
+                  "addedRevision": "118",
                   "stubReturn": "void"
                 }
               ]
@@ -650,6 +650,16 @@
                   "type": "function",
                   "name": "notification_service_peek_count",
                   "addedRevision": "115"
+                }
+              ]
+            }, {
+              "type": "group",
+              "name": "PressureService",
+              "exports": [
+                {
+                  "type": "function",
+                  "name": "pressure_service_peek",
+                  "addedRevision": "117"
                 }
               ]
             }, {

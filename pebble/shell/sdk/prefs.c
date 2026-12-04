@@ -2,13 +2,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/kernel/mutex.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_insights.h>
-#include <pbl/services/activity/insights_settings.h>
 #include <pbl/settings/settings.h>
 
 #include <applib/preferred_content_size.h>
 #include <apps/system_app_ids.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_insights.h>
+#include <pebble/services/activity/insights_settings.h>
 #include <process_management/app_install_manager.h>
 #include <process_management/process_manager.h>
 #include <shell/prefs.h>
@@ -203,6 +203,20 @@ bool activity_prefs_sleep_insights_are_enabled(void) {
 }
 
 void activity_prefs_sleep_insights_set_enabled(bool enable) {
+}
+
+ActivityInsightsStyle activity_prefs_get_insights_style(void) {
+  return ActivityInsightsStyle_Standard;
+}
+
+void activity_prefs_set_insights_style(ActivityInsightsStyle style) {
+}
+
+uint16_t activity_prefs_get_activity_summary_minute(void) {
+  return ACTIVITY_DEFAULT_SUMMARY_MINUTE;
+}
+
+void activity_prefs_set_activity_summary_minute(uint16_t minute) {
 }
 
 uint8_t activity_prefs_get_health_app_opened_version(void) {

@@ -26,7 +26,7 @@ from harness.helpers.blobdb import (
 )
 from harness.helpers.ui import Button, Ui
 
-pytestmark = pytest.mark.integration_boards("qemu_emery", "getafix@dvt2")
+pytestmark = pytest.mark.integration_boards("qemu_pebble/m33", "getafix@dvt2")
 
 TIMELINE_ACTION_ENDPOINT = 0x2CB0
 BLOBDB2_ENDPOINT = 0xB2DB
@@ -217,10 +217,10 @@ def test_installed_app(prompt, phone, blobdb):
         Status.SUCCESS
     )
     try:
-        assert any(name in line for line in prompt("app list"))
+        assert any(name in line for line in prompt("pebble app list"))
     finally:
         assert blobdb.delete(Database.APPS, app_uuid) == Status.SUCCESS
-    assert not any(name in line for line in prompt("app list"))
+    assert not any(name in line for line in prompt("pebble app list"))
 
 
 def _glance(creation_time, subtitle):

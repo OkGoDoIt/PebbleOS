@@ -32,51 +32,13 @@
  * @endcode
  *
  * Controllers need no initialization, so states can be selected before the devices are
- * initialized, e.g. for the debug console.
+ * initialized, e.g. for the debug console. A controller may have a state of its own, a hog, for
+ * pins no device configures, e.g. to remove a pull that would fight what drives them: it is
+ * selected when the controller is initialized.
  * @{
  */
 
 struct pbl_pinctrl_controller;
-
-/** @brief Class of the pin controllers. */
-extern const struct pbl_device_class pbl_pinctrl_class;
-
-/** @brief Pin controller driver operations. */
-struct pbl_pinctrl_controller_ops {
-  /** Configure pins. @p reg is the consumer's register base. Returns 0 or a negative errno. */
-  int (*configure)(const struct pbl_pinctrl_controller *ctrl, const uint32_t *pins,
-                   uint8_t num_pins, uintptr_t reg);
-  /** Optional. Read the raw configuration register of a pad, for diagnostics. Returns 0 or a
-   * negative errno. */
-  int (*get)(const struct pbl_pinctrl_controller *ctrl, uint16_t pad, uint32_t *val);
-};
-
-/** @brief A pin controller. */
-struct pbl_pinctrl_controller {
-  /** Device. */
-  struct pbl_device dev;
-  /** Driver operations. */
-  const struct pbl_pinctrl_controller_ops *ops;
-  /** Number of pads. */
-  uint16_t num_pads;
-};
-
-/**
- * @brief Initializer for the struct pbl_pinctrl_controller of controller @p sym.
- *
- * @param sym Symbol of the controller instance, with its state defined by
- * PBL_DEVICE_STATE_DEFINE().
- * @param _name Name.
- * @param _parent Parent device, or NULL.
- * @param _ops Driver operations.
- * @param _num_pads Number of pads.
- */
-#define PBL_PINCTRL_CONTROLLER_INIT(sym, _name, _parent, _ops, _num_pads)           \
-  {                                                                                 \
-    .dev = PBL_DEVICE_INIT_CLASS(sym, _name, nullptr, _parent, &pbl_pinctrl_class), \
-    .ops = (_ops),                                                                  \
-    .num_pads = (_num_pads),                                                        \
-  }
 
 /** @brief A pin state. */
 struct pbl_pinctrl_state {

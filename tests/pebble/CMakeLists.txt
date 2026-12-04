@@ -136,6 +136,7 @@ pbl_clar_test(test_data_logging
     tests/fakes/fake_session.c
     tests/fakes/fake_rtc.c
     pebble/applib/data_logging.c
+    kernel/timezone.c
     pebble/services/clock/time.c
   OVERRIDES dummy_board
 )
@@ -210,6 +211,12 @@ pbl_clar_test(test_app_run_state
     pebble/process_management/app_run_state.c
 )
 
+pbl_clar_test(test_app_throttle
+  SOURCES
+    pebble/process_management/app_throttle.c
+  DEFINES CONFIG_TASK_WDT_TIMEOUT_MS=5000
+)
+
 pbl_clar_test(test_text_layout_8_bit
   SOURCE test_text_layout.c
   MODULES graphics text
@@ -232,4 +239,11 @@ pbl_clar_test(test_event_syscalls
   SOURCES
     pebble/syscall/event_syscalls.c
   DEFINES UNITTEST_WITH_SYSCALL_PRIVILEGES=1
+)
+
+pbl_clar_test(test_qemu_serial
+  SOURCES
+    pebble/debug/qemu/serial_util.c
+    tests/fakes/fake_rtc.c
+  OVERRIDES dummy_board
 )

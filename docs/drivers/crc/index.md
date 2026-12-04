@@ -6,16 +6,22 @@ every CRC in software.
 
 ## Interface
 
-A driver sits under `CONFIG_CRC_HW`, which the application enables, selects
-the hidden `CONFIG_CRC_HW_ACCEL` symbol and implements the
-two functions in `include/pbl/drivers/crc.h`, one per algorithm. Each takes
-a running value and a buffer, processes a prefix of it that is a whole
-number of 32-bit words, and returns its length in bytes.
+The CRC unit class, `struct pbl_crc`, sits under `CONFIG_CRC_HW`, which the
+application enables. Its drivers select the hidden `CONFIG_CRC_HW_ACCEL`
+symbol and implement one operation per algorithm. Each takes a running value
+and a buffer, processes a prefix of it that is a whole number of 32-bit
+words, and returns its length in bytes.
+The subsystem calls the unit of the `crc` role.
+
+The subsystem includes `include/pbl/drivers/crc.h`, where the unit is
+opaque. CRC drivers include `include/pbl/drivers/crc/driver.h`, which adds
+the unit structure, its operations and the class state and initializer
+macros.
 
 Returning less than the full length is always allowed: the subsystem
-finishes in software. A driver returns 0 whenever the hardware cannot be
-used, before it is ready, when its self-test failed, or for any other
-reason, so callers never see a failure.
+finishes in software. The class returns 0 before the device is ready, as
+when its self-test failed, and a driver returns 0 whenever the hardware
+cannot be used for any other reason, so callers never see a failure.
 
 ## Implementations
 
@@ -23,6 +29,7 @@ reason, so callers never see a failure.
 :maxdepth: 1
 
 sf32lb.md
+stm32.md
 ```
 
 The {apidoc}`API reference <drivers_crc>` documents the interface.

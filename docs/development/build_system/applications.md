@@ -29,7 +29,7 @@ target_sources(app PRIVATE src/main.c)
 #include <stdio.h>
 
 int main(void) {
-  printf("Hello World! %s\n", CONFIG_BOARD);
+  printf("Hello World! %s\n", CONFIG_BOARD_TARGET);
 
   return 0;
 }
@@ -46,7 +46,7 @@ can use every `pbl_*` helper described in {doc}`cmake`.
 {doc}`../../pbl/configure` takes the application's directory:
 
 ```shell
-pbl configure --board qemu_emery samples/hello_world
+pbl configure --board qemu_pebble/m33 samples/hello_world
 pbl build
 pbl run
 ```
@@ -57,14 +57,14 @@ QEMU monitor:
 
 ```text
 *** Booting PebbleOS v4.47.0 ***
-Hello World! qemu_emery
+Hello World! qemu_pebble/m33
 ```
 
 Plain CMake needs to be told where PebbleOS is, with the `PEBBLEOS_BASE`
 environment variable or with `-DPebbleOS_DIR=`:
 
 ```shell
-cmake -B build -GNinja -S samples/hello_world -DBOARD=qemu_emery \
+cmake -B build -GNinja -S samples/hello_world -DBOARD=qemu_pebble/m33 \
   -DPebbleOS_DIR=$PWD/cmake
 cmake --build build
 ```
@@ -103,11 +103,14 @@ on top of the board's defconfig (see {doc}`kconfig`):
 | `prj_<variant>.conf` | What a variant (`--variant`) adds |
 | `boards/<board>.conf` | What it enables or tunes on one board |
 | `boards/<board>_<variant>.conf` | The same, for one variant only |
+| `boards/<board>_<core>.conf` | The same, for one core of the board; `<board>_<board variant>.conf` for one board variant, `<board>_<core>_<board variant>.conf` for both |
 | `Kconfig` | The application's own options |
 | `roles.yml` | The device of each role, over the board's; see {ref}`devicetree-roles` |
 | `boards/<board>.roles.yml` | The same, on one board |
+| `boards/<board>_<core>.roles.yml` | The same, on one core of the board, and likewise for a board variant |
 | `app.overlay` | Changes to the board's devicetree; see {ref}`devicetree-overlays` |
 | `boards/<board>.overlay` | The same, on one board |
+| `boards/<board>_<core>.overlay` | The same, on one core of the board, and likewise for a board variant |
 
 An application with a `Kconfig` makes it the root of the configuration
 tree: it defines its options and sources PebbleOS's with
@@ -115,7 +118,7 @@ tree: it defines its options and sources PebbleOS's with
 precedence over PebbleOS's own.
 
 Driver classes, subsystems and optional kernel features are off unless
-the application asks for them, e.g. `CONFIG_ACCEL=y` or `CONFIG_BT=y`: a
+the application asks for them, e.g. `CONFIG_SENSOR_ACCEL=y` or `CONFIG_BT=y`: a
 board's defconfig only selects its SoC, boot chain and console
 UART, so `hello_world` builds little more than the kernel. Even the
 console is the application's choice: `hello_world` enables it, and

@@ -11,7 +11,7 @@ import pytest
 from harness.ble.apple import PlaybackState, RemoteCommand
 from harness.helpers.ui import Button
 
-pytestmark = pytest.mark.integration_boards("qemu_emery", "getafix@dvt2")
+pytestmark = pytest.mark.integration_boards("qemu_pebble/m33", "getafix@dvt2")
 
 MUSIC_UUID = uuid.UUID("1f03293d-47af-4f28-b960-f2b02a6dd757")
 MUSIC_WINDOW = "Music"
@@ -23,7 +23,7 @@ STATE_PAUSED = 2
 def _music_state(prompt):
     return dict(
         m.groups()
-        for line in prompt("music")
+        for line in prompt("pebble music")
         if (m := re.match(r"(\w+): ?(.*)$", line))
     )
 

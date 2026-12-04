@@ -1,16 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include <bluetooth/nimble_type_conversions.h>
-#include <bluetooth/services/services.h>
 
 #include <string.h>
 
+#include <pbl/bluetooth/gatts.h>
 #include <pbl/bluetooth/muse_setup.h>
+#include <pbl/kernel/mutex.h>
 #include <pbl/kernel/time.h>
 #include <pbl/logging/logging.h>
 #include <pbl/util/math.h>
 
-#include <comm/bt_lock.h>
 #include <host/ble_att.h>
 #include <host/ble_gap.h>
 #include <host/ble_gatt.h>
@@ -20,6 +19,7 @@
 #include <host/ble_store.h>
 #include <host/ble_uuid.h>
 #include <os/os_mbuf.h>
+#include <pebble/services/bluetooth/link.h>
 
 // NimBLE's resolving-list access (nimble/host/src/ble_hs_pvcy_priv.h, a private header). Both
 // preempt GAP procedures around the HCI command themselves, so they are only called while the
@@ -53,6 +53,7 @@ static const ble_uuid128_t s_tx_uuid =
 #define MUSE_SETUP_ADV_FAST_MS (30 * 1000)
 
 static uint16_t s_tx_attr_handle;
+static PBL_MUTEX_DEFINE(s_lock);
 
 static struct {
   bool open;
@@ -90,7 +91,7 @@ static bool prv_is_muse_link(uint16_t conn_handle) {
   return s_state.conn_handle != BLE_HS_CONN_HANDLE_NONE && conn_handle == s_state.conn_handle;
 }
 
-//! bt_lock held.
+//! s_lock held.
 static void prv_emit_locked(PblBtMuseSetupEvent event, uint16_t detail) {
   if (s_state.event_handler) {
     s_state.event_handler(event, detail);
@@ -125,11 +126,11 @@ static int prv_access_rx(uint16_t conn_handle, uint16_t attr_handle,
     return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
   }
 
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_state.rx_packets++;
   s_state.rx_bytes += length;
   PblBtMuseSetupRxHandler handler = s_state.rx_handler;
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
 
   if (handler) {
     handler(data, length);
@@ -149,9 +150,9 @@ static int prv_access_tx(uint16_t conn_handle, uint16_t attr_handle,
     return BLE_ATT_ERR_READ_NOT_PERMITTED;
   }
   // Meta's gadget answers a TX read with the last notified value.
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const int rc = os_mbuf_append(ctxt->om, s_state.last_tx, s_state.last_tx_len);
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
   return rc == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
@@ -183,37 +184,37 @@ bool pbl_bt_muse_setup_notify(const uint8_t *data, size_t length) {
     return false;
   }
 
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const uint16_t conn_handle = s_state.conn_handle;
   const bool subscribed = s_state.subscribed;
   memcpy(s_state.last_tx, data, length);
   s_state.last_tx_len = length;
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
 
   if (conn_handle == BLE_HS_CONN_HANDLE_NONE || !subscribed ||
       os_msys_num_free() <= MUSE_SETUP_MSYS_FLOOR) {
-    bt_lock();
+    pbl_mutex_lock(&s_lock, PBL_FOREVER);
     s_state.tx_refused++;
-    bt_unlock();
+    pbl_mutex_unlock(&s_lock);
     return false;
   }
 
   struct os_mbuf *om = ble_hs_mbuf_from_flat(data, length);
   if (!om) {
-    bt_lock();
+    pbl_mutex_lock(&s_lock, PBL_FOREVER);
     s_state.tx_refused++;
-    bt_unlock();
+    pbl_mutex_unlock(&s_lock);
     return false;
   }
   // ble_gatts_notify_custom() consumes `om` on every path (see services/audio_companion/audio_companion.c).
   const int rc = ble_gatts_notify_custom(conn_handle, s_tx_attr_handle, om);
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (rc == 0) {
     s_state.tx_packets++;
   } else {
     s_state.tx_refused++;
   }
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
   return rc == 0;
 }
 
@@ -230,7 +231,7 @@ static uint32_t prv_ms_left_locked(void) {
   return (uint32_t)((s_state.deadline - now) * 1000 / PBL_TICK_HZ);
 }
 
-//! bt_lock held. Advertises as the gadget until the deadline or a connection.
+//! s_lock held. Advertises as the gadget until the deadline or a connection.
 static int prv_start_advertising_locked(void) {
   const uint32_t ms_left = prv_ms_left_locked();
   if (ms_left == 0) {
@@ -282,7 +283,7 @@ static int prv_start_advertising_locked(void) {
   return rc;
 }
 
-//! bt_lock held. Puts the phone's identity key back in the controller's resolving list. Must run
+//! s_lock held. Puts the phone's identity key back in the controller's resolving list. Must run
 //! before any advertising restarts: NimBLE preempts GAP procedures around the HCI command.
 static void prv_restore_peer_locked(void) {
   if (!s_state.peer_hidden) {
@@ -299,14 +300,14 @@ static void prv_restore_peer_locked(void) {
   }
 }
 
-//! bt_lock held. The SF32LB52 ROM controller drops a connection request from a peer it is
+//! s_lock held. The SF32LB52 ROM controller drops a connection request from a peer it is
 //! already connected to, and it recognises the phone by resolving its private address with the
 //! key in its resolving list. Taking the phone's key out for the window makes the phone's
 //! second connection look like a stranger's, which the controller accepts. The phone link itself
 //! is unaffected: it is established, and resolution only matters for new requests.
 static int prv_hide_peer_locked(void) {
   struct ble_gap_conn_desc phone;
-  const uint16_t phone_handle = nimble_conn_phone_link();
+  const uint16_t phone_handle = bt_link_get_conn_handle();
   if (phone_handle == BLE_HS_CONN_HANDLE_NONE || ble_gap_conn_find(phone_handle, &phone) != 0) {
     PBL_LOG_ERR("Muse setup needs the phone link up");
     return BLE_HS_ENOTCONN;
@@ -329,7 +330,7 @@ static int prv_hide_peer_locked(void) {
   return 0;
 }
 
-//! bt_lock held.
+//! s_lock held.
 static void prv_end_window_locked(PblBtMuseSetupCloseReason reason) {
   if (!s_state.open) {
     return;
@@ -349,7 +350,7 @@ static void prv_end_window_locked(PblBtMuseSetupCloseReason reason) {
 
 bool pbl_bt_muse_setup_open(const char suffix[PBL_BT_MUSE_SETUP_SUFFIX_LEN], uint32_t duration_ms) {
   bool ok = false;
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_state.open) {
     ok = true;
     goto unlock;
@@ -413,15 +414,15 @@ bool pbl_bt_muse_setup_open(const char suffix[PBL_BT_MUSE_SETUP_SUFFIX_LEN], uin
   ok = true;
 
 unlock:
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
   return ok;
 }
 
 static void prv_close(PblBtMuseSetupCloseReason reason) {
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const uint16_t conn_handle = s_state.conn_handle;
   prv_end_window_locked(reason);
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
   if (conn_handle != BLE_HS_CONN_HANDLE_NONE) {
     ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
   }
@@ -439,15 +440,15 @@ void pbl_bt_muse_setup_phone_link_lost(void) {
 }
 
 void pbl_bt_muse_setup_set_event_handler(PblBtMuseSetupEventHandler handler) {
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_state.event_handler = handler;
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
 }
 
 bool pbl_bt_muse_setup_disconnect_client(void) {
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const uint16_t conn_handle = s_state.conn_handle;
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
   if (conn_handle == BLE_HS_CONN_HANDLE_NONE) {
     return false;
   }
@@ -455,7 +456,7 @@ bool pbl_bt_muse_setup_disconnect_client(void) {
 }
 
 void pbl_bt_muse_setup_get_status(PblBtMuseSetupStatus *status) {
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   *status = (PblBtMuseSetupStatus){
     .open = s_state.open,
     .advertising = s_state.advertising,
@@ -464,7 +465,7 @@ void pbl_bt_muse_setup_get_status(PblBtMuseSetupStatus *status) {
     .same_phone = s_state.same_phone,
     .resolved = s_state.resolved,
     .subscribed = s_state.subscribed,
-    .phone_link_up = nimble_conn_phone_link() != BLE_HS_CONN_HANDLE_NONE,
+    .phone_link_up = bt_link_get_conn_handle() != BLE_HS_CONN_HANDLE_NONE,
     .mtu = s_state.mtu,
     .rx_packets = s_state.rx_packets,
     .rx_bytes = s_state.rx_bytes,
@@ -478,13 +479,13 @@ void pbl_bt_muse_setup_get_status(PblBtMuseSetupStatus *status) {
   };
   memcpy(status->close_reason, s_state.close_reason, sizeof(status->close_reason));
   memcpy(status->name, s_state.name, sizeof(status->name));
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
 }
 
 void pbl_bt_muse_setup_set_rx_handler(PblBtMuseSetupRxHandler handler) {
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_state.rx_handler = handler;
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
 }
 
 // -----------------------------------------------------------------------------
@@ -516,10 +517,9 @@ static void prv_handle_connect(const struct ble_gap_event *event) {
   s_state.subscribed = false;
   s_state.mtu = ble_att_mtu(event->connect.conn_handle);
   s_state.resolved = ble_addr_cmp(&desc.peer_id_addr, &desc.peer_ota_addr) != 0;
-  nimble_conn_set_private_link(event->connect.conn_handle);
 
   struct ble_gap_conn_desc phone;
-  const uint16_t phone_handle = nimble_conn_phone_link();
+  const uint16_t phone_handle = bt_link_get_conn_handle();
   s_state.same_phone_known =
       phone_handle != BLE_HS_CONN_HANDLE_NONE && ble_gap_conn_find(phone_handle, &phone) == 0;
   s_state.same_phone =
@@ -538,7 +538,6 @@ static void prv_handle_disconnect(const struct ble_gap_event *event) {
   PBL_LOG_INFO("Muse setup link down: reason=0x%x", event->disconnect.reason);
   s_state.conn_handle = BLE_HS_CONN_HANDLE_NONE;
   s_state.subscribed = false;
-  nimble_conn_set_private_link(BLE_HS_CONN_HANDLE_NONE);
   prv_emit_locked(PblBtMuseSetupEventClientDisconnected, (uint16_t)event->disconnect.reason);
 
   // Let the Muse app retry while the window lasts.
@@ -554,7 +553,7 @@ static void prv_handle_disconnect(const struct ble_gap_event *event) {
 
 static int prv_gap_event(struct ble_gap_event *event, void *arg) {
   int rc = 0;
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_state.last_gap_event = event->type;
   s_state.gap_events++;
   // Every event on the private link is rare and is the evidence an on-device test needs.
@@ -599,26 +598,32 @@ static int prv_gap_event(struct ble_gap_event *event, void *arg) {
     default:
       break;
   }
-  bt_unlock();
+  pbl_mutex_unlock(&s_lock);
   return rc;
 }
 
-void pbl_bt__muse_setup_init(void) {
+static int prv_add_service(void) {
   // A stack restart drops every link and the advertiser.
-  bt_lock();
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_state.open = false;
   s_state.advertising = false;
   s_state.conn_handle = BLE_HS_CONN_HANDLE_NONE;
   s_state.subscribed = false;
   s_state.peer_hidden = false;  // the host reloads the resolving list from the store at start
-  bt_unlock();
-  nimble_conn_set_private_link(BLE_HS_CONN_HANDLE_NONE);
+  pbl_mutex_unlock(&s_lock);
 
-  int rc = ble_gatts_count_cfg(s_muse_setup_svcs);
-  if (rc == 0) {
-    rc = ble_gatts_add_svcs(s_muse_setup_svcs);
+  const int add_rc = pbl_bt_gatts_add(s_muse_setup_svcs);
+  if (add_rc != 0) {
+    PBL_LOG_ERR("Could not add muse setup service (%d)", add_rc);
   }
-  if (rc != 0) {
-    PBL_LOG_ERR("Muse setup GATT add failed: 0x%04x", (uint16_t)rc);
-  }
+  /* The phone's stock services still run if this optional service cannot be added. */
+  return 0;
+}
+PBL_BT_GATTS_SERVICE_DEFINE(muse_setup, 91, prv_add_service);
+
+bool pbl_bt_muse_setup_is_private_link(uint16_t conn_handle) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  bool is_private = prv_is_muse_link(conn_handle);
+  pbl_mutex_unlock(&s_lock);
+  return is_private;
 }

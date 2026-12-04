@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include "pbl/services/audio_companion_private.h"
+#include "pebble/services/audio_companion_private.h"
 
 #include <string.h>
 

@@ -55,7 +55,7 @@ name:
 Separate build directories let several boards be built side by side:
 
 ```shell
-pbl -b build-qemu configure --board qemu_emery
+pbl -b build-qemu configure --board qemu_pebble/m33
 pbl -b build-asterix configure --board asterix
 pbl -b build-asterix run
 ```
@@ -72,8 +72,7 @@ pbl -b build-asterix run
   only way to tell `pbl` about a build, and reconfiguring is enough to
   change its mind.
 - The **board** contributes the rest through `boards/<board>/<board>.yml`:
-  its revisions, the binary runners it supports, and the SDL decorations
-  the emulator can draw around its screen.
+  its revisions and the binary runners it supports.
 
 (pbl-runners)=
 
@@ -88,10 +87,10 @@ board can be flashed with one runner and debugged with another;
 
 | Runner | Boards | Operations |
 | --- | --- | --- |
-| `openocd` | asterix | flash (with resources), erase, debug, debugserver |
-| `nrfutil` | asterix | flash (with resources), erase |
+| `openocd` | asterix, stm32h747i_disco | flash (with resources), erase, debug, debugserver |
+| `nrfutil` | asterix, nrf52840dk, nrf52dk, nrf54l15dk, nrf54lm20dk | flash (with resources), erase |
 | `sftool` | obelix, getafix, sf32lb57_dpi_hdk | flash (with resources), erase |
-| `probe-rs` | asterix, obelix, getafix | debug, debugserver |
+| `probe-rs` | asterix, obelix, getafix, stm32h747i_disco, nrf52840dk, nrf52dk, nrf54l15dk, nrf54lm20dk | debug, debugserver |
 | `phone` | asterix, obelix, getafix | flash (always with resources) |
 | `qemu` | qemu_* | run, debug, debugserver |
 | `native` | native_* | run, debug |

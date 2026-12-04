@@ -9,9 +9,9 @@
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/scratch.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/mic_manager.h>
-#include <pbl/services/voice/voice_speex.h>
 
+#include <pebble/services/mic_manager.h>
+#include <pebble/services/voice/voice_speex.h>
 #include <speex/speex.h>
 #include <speex/speex_bits.h>
 #include <speex/speex_header.h>
@@ -38,9 +38,7 @@ typedef struct {
   bool initialized;
   uint8_t *frame_buffer;
   size_t frame_buffer_size;
-  uint8_t *encoded_buffer;
   char *bits_buffer;
-  size_t encoded_buffer_size;
 } VoiceSpeexEncoder;
 
 static VoiceSpeexEncoder s_encoder = {};
@@ -50,13 +48,12 @@ static PBL_MUTEX_DEFINE(s_lock);
 static unsigned int s_users;
 
 // Speex configuration
-#define SPEEX_SAMPLE_RATE         16000 // 16 kHz wideband
-#define SPEEX_BIT_RATE            9800  // 9.8 kbps
-#define SPEEX_QUALITY             6     // Quality level (0-10)
-#define SPEEX_COMPLEXITY          1     // Complexity (1-10, lower for embedded)
-#define SPEEX_ENCODED_BUFFER_SIZE 320   // Max encoded frame size
-#define SPEEX_BITS_BUFFER_SIZE    2000  // As allocated by speex_bits_init()
-#define SPEEX_AUDIO_GAIN          3     // Audio gain multiplier (3x)
+#define SPEEX_SAMPLE_RATE      16000 // 16 kHz wideband
+#define SPEEX_BIT_RATE         9800  // 9.8 kbps
+#define SPEEX_QUALITY          6     // Quality level (0-10)
+#define SPEEX_COMPLEXITY       1     // Complexity (1-10, lower for embedded)
+#define SPEEX_BITS_BUFFER_SIZE 320   // Holds an encoded frame
+#define SPEEX_AUDIO_GAIN       3     // Audio gain multiplier (3x)
 
 static bool prv_init_locked(void) {
   if (s_encoder.initialized) {
@@ -131,17 +128,8 @@ static bool prv_init_locked(void) {
   s_encoder.frame_buffer_size = s_encoder.frame_size * sizeof(int16_t) * s_encoder.channels;
   s_encoder.frame_buffer = (uint8_t *)pbl_scratch_zalloc(s_encoder.frame_buffer_size);
 
-  // Allocate encoded buffer
-  s_encoder.encoded_buffer_size = SPEEX_ENCODED_BUFFER_SIZE;
-  s_encoder.encoded_buffer = pbl_scratch_zalloc(s_encoder.encoded_buffer_size);
-
-  // A failed start is recoverable (the caller retries or reports it); asserting here would reboot
-  // the watch under heap pressure while recording.
-  if (!s_encoder.frame_buffer || !s_encoder.encoded_buffer) {
-    PBL_LOG_ERR("Failed to allocate Speex buffers (%u + %u bytes)",
-                (unsigned)s_encoder.frame_buffer_size, (unsigned)s_encoder.encoded_buffer_size);
-    pbl_scratch_free(s_encoder.frame_buffer);
-    pbl_scratch_free(s_encoder.encoded_buffer);
+  if (!s_encoder.frame_buffer) {
+    PBL_LOG_ERR("Failed to allocate Speex frame buffer");
     speex_bits_destroy(&s_encoder.bits);
     pbl_scratch_free(s_encoder.bits_buffer);
     speex_encoder_destroy(s_encoder.enc_state);
@@ -180,11 +168,6 @@ static void prv_deinit_locked(void) {
   if (s_encoder.frame_buffer) {
     pbl_scratch_free(s_encoder.frame_buffer);
     s_encoder.frame_buffer = nullptr;
-  }
-
-  if (s_encoder.encoded_buffer) {
-    pbl_scratch_free(s_encoder.encoded_buffer);
-    s_encoder.encoded_buffer = nullptr;
   }
 
   memset(&s_encoder, 0, sizeof(s_encoder));

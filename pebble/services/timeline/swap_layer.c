@@ -1,10 +1,6 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include <pbl/services/notifications/alerts_preferences_private.h>
-#include <pbl/services/timeline/layout_layer.h>
-#include <pbl/services/timeline/notification_layout.h>
-#include <pbl/services/timeline/swap_layer.h>
 #include <pbl/util/math.h>
 
 #include <applib/applib_malloc.auto.h>
@@ -14,6 +10,10 @@
 #include <applib/ui/status_bar_layer.h>
 #include <applib/ui/window.h>
 #include <kernel/ui/kernel_ui.h>
+#include <pebble/services/notifications/alerts_preferences_private.h>
+#include <pebble/services/timeline/layout_layer.h>
+#include <pebble/services/timeline/notification_layout.h>
+#include <pebble/services/timeline/swap_layer.h>
 #include <process_state/app_state/app_state.h>
 #include <resource/resource_ids.auto.h>
 #include <shell/system_theme.h>
@@ -24,12 +24,6 @@
 #include <applib/ui/recognizer/touch_nav.h>
 #include <kernel/pebble_tasks.h>
 #endif
-
-// Initial pixel scroll amount, paging_height (LAYOUT_HEIGHT) for circular display
-#define INITIAL_SCROLL_PX PBL_IF_RECT_ELSE(LAYOUT_BANNER_HEIGHT_RECT, LAYOUT_HEIGHT)
-
-// Max pixel scroll amount, paging height (LAYOUT_HEIGHT) for circular display
-#define SCROLL_PX PBL_IF_RECT_ELSE(48, LAYOUT_HEIGHT)
 
 // Max pixel scroll for repeating scrolls (button is held)
 #define REPEATING_SCROLL_PX 24
@@ -190,7 +184,12 @@ static void prv_update_status_bar_color(SwapLayer *swap_layer) {
   // should be colored
   if (swap_layer->current) {
     const GRect *cur_frame = &swap_layer->current->layer.frame;
-#if PBL_RECT
+#if NOTIFICATION_LAYOUT_BANNER_TITLE
+    // Color the status bar while the banner is mostly on screen, so it turns back to the theme
+    // background once the banner scrolls off.
+    color_status_bar = PBL_IN_RANGE(cur_frame->origin.y, -(LAYOUT_BANNER_HEIGHT_RECT / 2) - 1,
+                                    LAYOUT_BANNER_HEIGHT_RECT / 2 - 1);
+#elif PBL_RECT
     // status_bar can be off, so detect within range, updated a frame later.
     color_status_bar = PBL_IN_RANGE(cur_frame->origin.y, -(3 * LAYOUT_BANNER_HEIGHT_RECT / 2) - 1,
                                     LAYOUT_BANNER_HEIGHT_RECT / 2 - 1);
@@ -199,7 +198,10 @@ static void prv_update_status_bar_color(SwapLayer *swap_layer) {
 #endif
     bg_color = layout_get_colors(swap_layer->current)->bg_color;
 
-#if PBL_BW
+#if PBL_BW && NOTIFICATION_LAYOUT_BANNER_TITLE
+    // Monochrome notification banners are always black
+    bg_color = GColorBlack;
+#elif PBL_BW
     // On a black and white display, use the appropriate status bar color based on design style
     const bool use_alternative_design = alerts_preferences_get_notification_alternative_design();
     bg_color = use_alternative_design ? GColorBlack : GColorLightGray;
@@ -226,9 +228,10 @@ static void prv_update_arrow(SwapLayer *swap_layer) {
     const bool viewing_entire_notif = (cur_frame->size.h == layer_frame->size.h);
 #if PBL_ROUND
     const bool at_bottom = (cur_frame->origin.y < (-cur_frame->size.h + PBL_DISPLAY_HEIGHT));
-    const bool text_visible =
-        PBL_IN_RANGE(cur_frame->origin.y, TEXT_VISIBLE_LOWER_THRESHOLD(cur_frame->size.h),
-                     TEXT_VISIBLE_UPPER_THRESHOLD);
+    const bool text_visible = PBL_IN_RANGE(
+        cur_frame->origin.y,
+        TEXT_VISIBLE_LOWER_THRESHOLD(cur_frame->size.h, swap_layer->layer.frame.size.h),
+        TEXT_VISIBLE_UPPER_THRESHOLD);
     if (!viewing_entire_notif && !at_bottom && text_visible) {
       hide_it = false;
     }
@@ -548,6 +551,24 @@ static bool prv_attempt_swap(SwapLayer *swap_layer, ScrollDirection direction, b
   return true;
 }
 
+#if PBL_ROUND
+//! Height of one page of content: the swap layer minus the arrow at its bottom. A taller status bar
+//! above the swap layer makes the swap layer, and so the page, shorter.
+static int16_t prv_get_page_height(const SwapLayer *swap_layer) {
+  return swap_layer->layer.frame.size.h - LAYOUT_ARROW_HEIGHT;
+}
+#endif
+
+//! Initial pixel scroll amount: past the banner on rect, a page on round.
+static int16_t prv_get_initial_scroll_px(const SwapLayer *swap_layer) {
+  return PBL_IF_RECT_ELSE(LAYOUT_BANNER_HEIGHT_RECT, prv_get_page_height(swap_layer));
+}
+
+//! Max pixel scroll amount: a fixed step on rect, a page on round.
+static int16_t prv_get_scroll_px(const SwapLayer *swap_layer) {
+  return PBL_IF_RECT_ELSE(48, prv_get_page_height(swap_layer));
+}
+
 //! Computes the amount the current layer frame can scroll until a swap is necessary.
 //! Always returns a positive number
 static int16_t prv_get_max_scroll_dy(SwapLayer *swap_layer) {
@@ -559,7 +580,7 @@ static int16_t prv_get_max_scroll_dy(SwapLayer *swap_layer) {
   } else {
 #if PBL_ROUND
     // The last notification has to be able to scroll past content to stay page aligned
-    max_dy = PBL_ROUNDUP(max_dy, LAYOUT_HEIGHT);
+    max_dy = PBL_ROUNDUP(max_dy, prv_get_page_height(swap_layer));
 #endif
   }
 
@@ -599,12 +620,12 @@ PBL_T_STATIC void prv_attempt_scroll(SwapLayer *swap_layer, ScrollDirection dire
         // we are at the topmost part of the notification, swap up
         prv_handle_swap_attempt(swap_layer, direction, is_repeating);
         return;
-      } else if ((offset - FUDGE_PX) < SCROLL_PX) {
+      } else if ((offset - FUDGE_PX) < prv_get_scroll_px(swap_layer)) {
         // we have a little room between the top of notification and top of frame
         dy = offset;
       } else {
         // so much roooooooooom, scroll up normal amount
-        dy = (is_repeating) ? REPEATING_SCROLL_PX : SCROLL_PX;
+        dy = (is_repeating) ? REPEATING_SCROLL_PX : prv_get_scroll_px(swap_layer);
       }
       break;
     }
@@ -629,7 +650,7 @@ PBL_T_STATIC void prv_attempt_scroll(SwapLayer *swap_layer, ScrollDirection dire
       }
 
       swap_layer->swap_delay_remaining = MESSAGE_SWAP_DELAY;
-      if ((max_dy - offset - FUDGE_PX) < SCROLL_PX) {
+      if ((max_dy - offset - FUDGE_PX) < prv_get_scroll_px(swap_layer)) {
         // if we can scroll a little more, let's do that instead.
         // negative because we need to scroll down
         dy = -(max_dy - offset);
@@ -639,9 +660,9 @@ PBL_T_STATIC void prv_attempt_scroll(SwapLayer *swap_layer, ScrollDirection dire
 
         // scroll only the banner when it's the first scroll on a notification
         if (cur_frame->origin.y == 0) {
-          dy = -INITIAL_SCROLL_PX;
+          dy = -prv_get_initial_scroll_px(swap_layer);
         } else {
-          dy = (is_repeating) ? -REPEATING_SCROLL_PX : -SCROLL_PX;
+          dy = (is_repeating) ? -REPEATING_SCROLL_PX : -prv_get_scroll_px(swap_layer);
         }
       }
       break;
@@ -807,8 +828,8 @@ bool swap_layer_attempt_layer_swap(SwapLayer *swap_layer, ScrollDirection direct
 // A pan drives the content offset live and 1:1 (base captured at pan Start, throttled by the core),
 // clamped to [0, max_scroll]. On liftoff a pull past the clamped edge by more than SWAP_OVERPULL_PX
 // swaps to the neighbouring notification through the same physical-button path
-// (prv_handle_swap_attempt); a normal drag settles. A tap or left swipe emulates SELECT; a right
-// swipe emulates BACK. The notification body may not be loaded when the widget registers, so the
+// (prv_handle_swap_attempt); a normal drag settles. A right swipe emulates BACK; taps and left
+// swipes are inert. The notification body may not be loaded when the widget registers, so the
 // can_start op gates the gesture on a non-NULL current layout (prv_get_current_notification_offset
 // dereferences it), declining the whole gesture until a notification is present.
 ///////////////////////
@@ -939,7 +960,7 @@ static void prv_swap_touch_liftoff(SwapLayer *swap_layer, int16_t base_offset, i
       // prv_walk_lines_down), so a touch settle must land on a page boundary or the line chords
       // no longer match where the content actually sits on the circle. Rect settles freely.
       const int16_t target_offset = swap_layer_touch_settle_offset(
-          base_offset, delta_y, max_dy, PBL_IF_RECT_ELSE(0, LAYOUT_HEIGHT));
+          base_offset, delta_y, max_dy, PBL_IF_RECT_ELSE(0, prv_get_page_height(swap_layer)));
       const int16_t cur = prv_get_current_notification_offset(swap_layer);
       prv_scroll(swap_layer, cur - target_offset, AnimationCurveEaseOut);
       break;
@@ -1027,14 +1048,14 @@ static void prv_swap_ops_pan_cancel(void *w) {
   const int16_t cur = prv_get_current_notification_offset(swap_layer);
   const int16_t max_dy = prv_get_max_scroll_dy(swap_layer);
   // Same page alignment as the liftoff settle: a cancelled pan must not rest off-grid on round.
-  const int16_t target =
-      swap_layer_touch_settle_offset(cur, 0, max_dy, PBL_IF_RECT_ELSE(0, LAYOUT_HEIGHT));
+  const int16_t target = swap_layer_touch_settle_offset(
+      cur, 0, max_dy, PBL_IF_RECT_ELSE(0, prv_get_page_height(swap_layer)));
   prv_scroll(swap_layer, cur - target, AnimationCurveEaseOut);
 }
 
 static void prv_swap_ops_tap(void *w, GPoint point_on_screen) {
-  // A tap on the notification body intentionally does nothing. The action menu is opened by a left
-  // swipe (prv_swap_ops_swipe -> SELECT); a bare tap must not open it by accident. The handler is
+  // A tap on the notification body intentionally does nothing: the action menu is only opened by
+  // the SELECT button, never by touch, so it cannot open by accident. The handler is
   // kept in the vtable (rather than NULL) so the tap gesture is still consumed here instead of
   // leaking to another handler.
   (void)w;
@@ -1048,11 +1069,9 @@ static void prv_swap_ops_swipe(void *w, SwipeDirection dir) {
     return;
   }
   // Called only for horizontal swipes (the unified set masks vertical swipes into pans): swiping
-  // right = BACK, left = SELECT.
+  // right = BACK. A left swipe is inert; mapped to SELECT it opened the action menu too easily.
   if (dir == SwipeDirection_Right) {
     prv_swap_touch_emit(swap_layer, BUTTON_ID_BACK);
-  } else if (dir == SwipeDirection_Left) {
-    prv_swap_touch_emit(swap_layer, BUTTON_ID_SELECT);
   }
 }
 

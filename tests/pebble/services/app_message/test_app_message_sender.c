@@ -5,9 +5,6 @@
 #include <pbl/pp/protocol.h>
 #include <pbl/pp/send.h>
 #include <pbl/pp/session.h>
-#include <pbl/services/app_message/app_message_sender.h>
-#include <pbl/services/app_outbox_service.h>
-#include <pbl/services/app_session.h>
 #include <pbl/util/byteorder.h>
 #include <pbl/util/math.h>
 
@@ -15,6 +12,9 @@
 #include <applib/app_message/app_message_internal.h>
 #include <clar.h>
 #include <fff.h>
+#include <pebble/services/app_message/app_message_sender.h>
+#include <pebble/services/app_outbox_service.h>
+#include <pebble/services/app_session.h>
 #include <pp/pp_private.h>
 #include <process_management/app_install_manager.h>
 
@@ -85,10 +85,9 @@ bool pbl_pp__session_is_open(const struct pbl_pp_session *session) {
 FAKE_VOID_FUNC(pbl_pp_session_send_next, struct pbl_pp_session *);
 
 void pbl_pp_session_set_responsiveness(struct pbl_pp_session *session,
-                                       enum pbl_bt_consumer consumer,
+                                       struct pbl_bt_responsiveness_req *req,
                                        enum pbl_bt_response_time_state state,
-                                       uint16_t max_period_secs,
-                                       pbl_bt_responsiveness_granted_cb_t granted) {
+                                       uint16_t max_period_secs) {
 }
 
 void app_session_sanitize(struct pbl_pp_session **session_in_out) {

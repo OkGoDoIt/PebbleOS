@@ -4,7 +4,7 @@
 #include <errno.h>
 
 #include <pbl/analytics/analytics.h>
-#include <pbl/drivers/ram.h>
+#include <pbl/drivers/ram/driver.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/cache.h>
 #include <pbl/util/misc.h>

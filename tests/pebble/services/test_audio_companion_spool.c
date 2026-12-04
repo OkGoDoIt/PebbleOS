@@ -2,7 +2,7 @@
 
 #include "clar.h"
 #include "fake_pbl_malloc.h"
-#include "pbl/services/audio_companion_private.h"
+#include "pebble/services/audio_companion_private.h"
 #include "services/audio_companion/spool.h"
 #include "stubs_logging.h"
 

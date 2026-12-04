@@ -3,10 +3,10 @@
 
 #include <string.h>
 
-#include <pbl/services/alarms/alarm.h>
-#include <pbl/services/music.h>
-#include <pbl/services/time.h>
-#include <pbl/services/vibe_pattern.h>
+#include <pebble/services/alarms/alarm.h>
+#include <pebble/services/music.h>
+#include <pebble/services/time.h>
+#include <pebble/services/vibe_pattern.h>
 #include <pbl/util/time.h>
 
 #include <applib/ui/vibes.h>

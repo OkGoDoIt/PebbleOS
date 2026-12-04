@@ -11,19 +11,20 @@
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
 #include <pbl/pp/session.h>
-#include <pbl/services/audio_endpoint.h>
-#include <pbl/services/mic_manager.h>
+
+#include <pebble/services/audio_endpoint.h>
+#include <pebble/services/mic_manager.h>
 #ifdef CONFIG_SERVICE_MIC_STREAM
-#include <pbl/services/mic_stream.h>
+#include <pebble/services/mic_stream.h>
 #endif
 #include <pbl/kernel/malloc.h>
-#include <pbl/services/voice/transcription.h>
-#include <pbl/services/voice/voice.h>
-#include <pbl/services/voice/voice_speex.h>
-#include <pbl/services/voice_endpoint.h>
 #include <pbl/util/uuid.h>
 
 #include <kernel/events.h>
+#include <pebble/services/voice/transcription.h>
+#include <pebble/services/voice/voice.h>
+#include <pebble/services/voice/voice_speex.h>
+#include <pebble/services/voice_endpoint.h>
 #include <process_management/app_manager.h>
 
 PBL_LOG_MODULE_DEFINE(service_voice, CONFIG_SERVICE_VOICE_LOG_LEVEL);
@@ -118,11 +119,7 @@ static void prv_release_encoder(void) {
 
 static void prv_teardown_session(void) {
   // Reset communication session responsiveness to default after voice session ends
-  struct pbl_pp_session *comm_session = pbl_pp_session_get_system();
-  if (comm_session) {
-    pbl_pp_session_set_responsiveness(comm_session, PBL_BT_CONSUMER_PP_VOICE_ENDPOINT,
-                                      PBL_BT_RESPONSE_TIME_MAX, 0, nullptr);
-  }
+  voice_endpoint_set_fast_link(false);
 }
 
 static void prv_stop_recording(void) {
@@ -426,12 +423,7 @@ VoiceSessionId voice_start_dictation(VoiceEndpointSessionType session_type) {
   }
 
   // Set up communication session responsiveness for voice session
-  struct pbl_pp_session *comm_session = pbl_pp_session_get_system();
-  if (comm_session) {
-    pbl_pp_session_set_responsiveness(comm_session, PBL_BT_CONSUMER_PP_VOICE_ENDPOINT,
-                                      PBL_BT_RESPONSE_TIME_MIN,
-                                      PBL_BT_MIN_LATENCY_MODE_TIMEOUT_VOICE_SECS, nullptr);
-  }
+  voice_endpoint_set_fast_link(true);
 
   // Get Speex transfer info
   AudioTransferInfoSpeex transfer_info;

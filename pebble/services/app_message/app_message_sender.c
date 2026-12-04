@@ -4,27 +4,30 @@
 #include <pbl/analytics/analytics.h>
 #include <pbl/logging/logging.h>
 #include <pbl/pp/send.h>
-#include <pbl/services/app_message/app_message_sender.h>
-#include <pbl/services/app_session.h>
 #include <pbl/util/byteorder.h>
 #include <pbl/util/math.h>
 #include <pbl/util/testing.h>
 
 #include <applib/app_message/app_message_internal.h>
 #include <applib/app_outbox.h>
+#include <pebble/services/app_message/app_message_sender.h>
+#include <pebble/services/app_session.h>
 #include <process_management/app_install_manager.h>
 #include <process_management/app_manager.h>
 
 PBL_LOG_MODULE_DEFINE(service_app_message, CONFIG_SERVICE_APP_MESSAGE_LOG_LEVEL);
+
+#define FAST_LINK_TIMEOUT_S 10
+
+static struct pbl_bt_responsiveness_req s_response_time_req;
 
 // -------------------------------------------------------------------------------------------------
 // Misc helpers:
 
 static void prv_request_fast_connection(struct pbl_pp_session *session) {
   // TODO: use a heuristic to decide whether to put the connection in fast mode
-  pbl_pp_session_set_responsiveness(session, PBL_BT_CONSUMER_PP_APP_MESSAGE,
-                                    PBL_BT_RESPONSE_TIME_MIN,
-                                    PBL_BT_MIN_LATENCY_MODE_TIMEOUT_APP_MESSAGE_SECS, nullptr);
+  pbl_pp_session_set_responsiveness(session, &s_response_time_req, PBL_BT_RESPONSE_TIME_MIN,
+                                    FAST_LINK_TIMEOUT_S);
 }
 
 static AppOutboxMessage *prv_outbox_message_from_app_message_send_job(

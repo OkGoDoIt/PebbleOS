@@ -25,7 +25,7 @@ struct PBL_PACKED pbl_pp_header {
 
 /** @brief Largest inbound payload accepted from the Pebble mobile app. */
 #define PBL_PP_MAX_INBOUND_PAYLOAD_PRIVATE 2044
-/** @brief Largest inbound payload accepted from third party phone apps. */
+/** @brief Largest inbound payload apps without PebbleKit JS are told to expect. */
 #define PBL_PP_MAX_INBOUND_PAYLOAD_PUBLIC 144
 /** @brief Largest outbound payload the phone accepts. */
 #define PBL_PP_MAX_OUTBOUND_PAYLOAD 656
@@ -144,7 +144,7 @@ struct PBL_PACKED pbl_pp_capabilities {
       bool notification_window_state_support : 1;
       bool app_permissions_support : 1;
       bool multiple_language_packs_support : 1;
-      uint8_t even_more_padded_bits : 1;
+      bool weather_db_sized_records_support : 1;
       /** A description of the watch's platform ends the version response. */
       bool platform_info_appended : 1;
     };

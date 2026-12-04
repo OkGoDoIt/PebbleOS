@@ -71,7 +71,7 @@ uint16_t time_ms(time_t *tloc, uint16_t *out_ms) {
 // The audio companion service, as the app sees it
 /////////////////////
 
-#include <pbl/services/audio_companion.h>
+#include <pebble/services/audio_companion.h>
 
 static AudioCompanionAssistantView s_view;
 static int s_picks;
@@ -123,7 +123,7 @@ void audio_companion_assistant_screen_closed(void) {
 }
 
 // The notifications Muse posted while closed, as storage holds them.
-#include <pbl/services/timeline/item.h>
+#include <pebble/services/timeline/item.h>
 static const char *s_missed_heard = "remind me to get coffee";
 static const char *s_missed_body = "Done \xE2\x80\x94 set for 5pm today (Oct 21, 17:00).";
 

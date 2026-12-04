@@ -4,7 +4,7 @@
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION
 
-#include <pbl/services/audio_companion.h>
+#include <pebble/services/audio_companion.h>
 
 #include <applib/app.h>
 #include <applib/app_exit_reason.h>

@@ -10,8 +10,8 @@
 
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/persist.h>
-#include <pbl/services/wakeup.h>
+#include <pebble/services/persist.h>
+#include <pebble/services/wakeup.h>
 #include <pbl/settings/settings.h>
 
 #include <process_management/app_install_manager.h>

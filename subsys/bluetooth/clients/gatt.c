@@ -9,22 +9,21 @@
 #include <pbl/bluetooth/clients/gatt.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/mutex.h>
+#include <pbl/util/byteorder.h>
 
 #include <host/ble_hs.h>
 #include <nimble/nimble_port.h>
-
-/* A discovery step that NimBLE refuses for want of memory (msys or procedure pool) is retried,
- * as the link carrying the audio stream runs those pools low for moments at a time. Failing at
- * once would leave the client without its service until the next reconnect. */
-#define START_RETRY_MS    25U
-#define START_MAX_RETRIES 40U
 
 struct discovery {
   uint16_t conn_handle;
   const ble_uuid_t *svc_uuid;
   const ble_uuid_t *const *chr_uuids;
   uint8_t num_chrs;
+  uint8_t instance;
+  uint8_t num_instances;
   pbl_bt_gattc_discover_cb_t cb;
+  /* Called when it goes to the peer, if not null. */
+  void (*started)(void *arg);
   void *arg;
   uint16_t start_handle;
   uint16_t end_handle;
@@ -32,13 +31,14 @@ struct discovery {
   uint16_t *chr_end_handles;
   /* The characteristic asked for that was found last and whose end is not known yet. */
   uint8_t open_chr;
-  /* Identifies this discovery to a pending retry; addresses get reused. */
-  uint32_t seq;
   uint8_t start_retries;
+  uint32_t seq;
   struct pbl_bt_gattc_chr chrs[];
 };
 
-#define NO_CHR UINT8_MAX
+#define NO_CHR            UINT8_MAX
+#define START_MAX_RETRIES 40U
+#define START_RETRY_MS    25U
 
 typedef int (*prv_step_fn)(struct discovery *d);
 
@@ -84,7 +84,10 @@ static int prv_try_step(struct discovery *d, prv_step_fn step) {
   s_retry = d;
   s_retry_seq = d->seq;
   s_retry_step = step;
-  ble_npl_callout_reset(&s_retry_callout, ble_npl_time_ms_to_ticks32(START_RETRY_MS));
+  if (ble_npl_callout_reset(&s_retry_callout, ble_npl_time_ms_to_ticks32(START_RETRY_MS)) != 0) {
+    s_retry = nullptr;
+    return rc;
+  }
   return 0;
 }
 
@@ -93,7 +96,7 @@ static void prv_retry_cb(struct ble_npl_event *ev) {
 
   s_retry = nullptr;
   /* A host reset drops the queue and frees the discovery. */
-  if (d == nullptr || !nimble_gattc_op_queue_is_running(prv_start, d) || d->seq != s_retry_seq) {
+  if (d == nullptr || !pbl_bt__gattc_op_queue_is_running(prv_start, d) || d->seq != s_retry_seq) {
     return;
   }
   const int rc = prv_try_step(d, s_retry_step);
@@ -102,10 +105,32 @@ static void prv_retry_cb(struct ble_npl_event *ev) {
   }
 }
 
+/* What a code of the stack is to the callers: 0, the ATT error of the peer, or -errno. */
+static int prv_status(int rc) {
+  if (rc == 0 || rc == BLE_HS_EDONE) {
+    return 0;
+  } else if (rc > BLE_HS_ERR_ATT_BASE && rc <= BLE_HS_ERR_ATT_BASE + UINT8_MAX) {
+    return rc - BLE_HS_ERR_ATT_BASE;
+  }
+
+  switch (rc) {
+    case BLE_HS_ENOENT:
+      return -ENOENT;
+    case BLE_HS_ENOTCONN:
+      return -ENOTCONN;
+    case BLE_HS_ENOMEM:
+      return -ENOMEM;
+    case BLE_HS_ETIMEOUT:
+      return -ETIMEDOUT;
+    default:
+      return -EIO;
+  }
+}
+
 /* The queue frees the discovery, which is its op's context: call back first. */
 static void prv_done(struct discovery *d, int status) {
-  d->cb(d->conn_handle, status, d->chrs, d->arg);
-  nimble_gattc_op_queue_complete();
+  d->cb(d->conn_handle, prv_status(status), d->chrs, d->arg);
+  pbl_bt__gattc_op_queue_complete();
 }
 
 static int prv_dsc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
@@ -185,8 +210,7 @@ static int prv_svc_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
   int rc;
 
   if (error->status == 0) {
-    /* The first one, should the peer have several. */
-    if (d->start_handle == 0) {
+    if (d->num_instances++ == d->instance) {
       d->start_handle = svc->start_handle;
       d->end_handle = svc->end_handle;
     }
@@ -217,10 +241,15 @@ static int prv_start(void *ctx) {
     ble_npl_callout_init(&s_retry_callout, nimble_port_get_dflt_eventq(), prv_retry_cb, nullptr);
     s_retry_callout_initialized = true;
   }
+  d->seq = ++s_next_seq;
+
+  if (d->started != nullptr) {
+    d->started(d->arg);
+  }
 
   rc = prv_try_step(d, prv_step_svc);
   if (rc != 0) {
-    d->cb(d->conn_handle, rc, d->chrs, d->arg);
+    d->cb(d->conn_handle, prv_status(rc), d->chrs, d->arg);
   }
 
   return rc;
@@ -228,40 +257,69 @@ static int prv_start(void *ctx) {
 
 PBL_ITERABLE_SECTION_DECLARE(const struct pbl_bt_gattc_notify_listener, bt_gattc_ntf);
 
-bool pbl_bt_gattc_notify_rx(uint16_t conn_handle, uint16_t attr_handle, struct os_mbuf *om) {
+static struct ble_gap_event_listener s_gap_listener;
+
+static int prv_gap_event(struct ble_gap_event *event, void *arg) {
+  if (event->type == BLE_GAP_EVENT_DISCONNECT && s_retry != nullptr &&
+      pbl_bt__gattc_op_queue_is_running(prv_start, s_retry) && s_retry->seq == s_retry_seq &&
+      s_retry->conn_handle == event->disconnect.conn.conn_handle) {
+    struct discovery *d = s_retry;
+    s_retry = nullptr;
+    ble_npl_callout_stop(&s_retry_callout);
+    prv_done(d, BLE_HS_ENOTCONN);
+  }
+
+  if (event->type != BLE_GAP_EVENT_NOTIFY_RX) {
+    return 0;
+  }
+
   PBL_ITERABLE_SECTION_FOREACH(const struct pbl_bt_gattc_notify_listener, bt_gattc_ntf, l) {
-    if (l->fn(conn_handle, attr_handle, om)) {
-      return true;
+    if (l->fn(event->notify_rx.conn_handle, event->notify_rx.attr_handle, event->notify_rx.om)) {
+      break;
     }
   }
 
-  return false;
+  return 0;
 }
 
-int pbl_bt_gattc_discover(uint16_t conn_handle, const ble_uuid_t *svc_uuid,
-                          const ble_uuid_t *const *chr_uuids, uint8_t num_chrs,
-                          pbl_bt_gattc_discover_cb_t cb, void *arg) {
+static int prv_discover(uint16_t conn_handle, const ble_uuid_t *svc_uuid, uint8_t instance,
+                        const ble_uuid_t *const *chr_uuids, uint8_t num_chrs,
+                        pbl_bt_gattc_discover_cb_t cb, void (*started)(void *arg), void *arg) {
   struct discovery *d;
+  int rc;
 
   d = pbl_zalloc(sizeof(*d) + num_chrs * (sizeof(d->chrs[0]) + sizeof(d->chr_end_handles[0])));
   if (d == nullptr) {
-    return BLE_HS_ENOMEM;
+    return -ENOMEM;
   }
+
+  /* Nothing is notified before something is found. Refused once registered. */
+  (void)ble_gap_event_listener_register(&s_gap_listener, prv_gap_event, nullptr);
 
   d->chr_end_handles = (uint16_t *)&d->chrs[num_chrs];
   d->open_chr = NO_CHR;
 
-  d->seq = ++s_next_seq;
   d->conn_handle = conn_handle;
   d->svc_uuid = svc_uuid;
   d->chr_uuids = chr_uuids;
   d->num_chrs = num_chrs;
+  d->instance = instance;
   d->cb = cb;
+  d->started = started;
   d->arg = arg;
 
-  nimble_gattc_op_queue_push(prv_start, d);
+  rc = pbl_bt__gattc_op_queue_push(prv_start, d);
+  if (rc != 0) {
+    pbl_free(d);
+  }
 
-  return 0;
+  return rc;
+}
+
+int pbl_bt_gattc_discover(uint16_t conn_handle, const ble_uuid_t *svc_uuid, uint8_t instance,
+                          const ble_uuid_t *const *chr_uuids, uint8_t num_chrs,
+                          pbl_bt_gattc_discover_cb_t cb, void *arg) {
+  return prv_discover(conn_handle, svc_uuid, instance, chr_uuids, num_chrs, cb, nullptr, arg);
 }
 
 static PBL_MUTEX_DEFINE(s_service_lock);
@@ -281,31 +339,15 @@ struct service_op {
   uint32_t session;
   uint8_t chr;
   enum service_op_type type;
+  uint16_t conn_handle;
+  uint16_t handle;
   /* What was read so far. */
   uint8_t *value;
   uint16_t len;
+  /* What to write. */
+  uint16_t data_len;
+  uint8_t data[];
 };
-
-static int prv_status(int rc) {
-  if (rc == 0 || rc == BLE_HS_EDONE) {
-    return 0;
-  } else if (rc > BLE_HS_ERR_ATT_BASE && rc <= BLE_HS_ERR_ATT_BASE + UINT8_MAX) {
-    return rc - BLE_HS_ERR_ATT_BASE;
-  }
-
-  switch (rc) {
-    case BLE_HS_ENOENT:
-      return -ENOENT;
-    case BLE_HS_ENOTCONN:
-      return -ENOTCONN;
-    case BLE_HS_ENOMEM:
-      return -ENOMEM;
-    case BLE_HS_ETIMEOUT:
-      return -ETIMEDOUT;
-    default:
-      return -EIO;
-  }
-}
 
 /* The callbacks if the answer is for the service as it was started last, null otherwise. */
 static const struct pbl_bt_gattc_service_cb *prv_service_cb(struct pbl_bt_gattc_service *svc,
@@ -328,10 +370,10 @@ static int prv_check_chrs(const struct pbl_bt_gattc_service *svc, int status,
     const uint32_t bit = 1UL << i;
 
     if (chrs[i].val_handle == 0 && (svc->optional_chrs & bit) == 0) {
-      status = BLE_HS_ENOENT;
+      status = -ENOENT;
     } else if (chrs[i].val_handle != 0 && chrs[i].cccd_handle == 0 &&
                (svc->notifying_chrs & bit) != 0) {
-      status = BLE_HS_ENOENT;
+      status = -ENOENT;
     }
   }
 
@@ -357,7 +399,7 @@ static void prv_service_discovered(uint16_t conn_handle, int status,
   pbl_free(op);
 
   if (cb != nullptr && cb->discovered != nullptr) {
-    cb->discovered(svc, prv_status(status));
+    cb->discovered(svc, status);
   }
 }
 
@@ -380,19 +422,20 @@ int pbl_bt_gattc_service_start(struct pbl_bt_gattc_service *svc, uint16_t conn_h
   svc->started = true;
   svc->conn_handle = conn_handle;
   svc->cb = cb;
+  svc->rediscovery_queued = false;
   memset(svc->chrs, 0, svc->num_chrs * sizeof(svc->chrs[0]));
   svc->session++;
   *op = (struct service_op){.svc = svc, .generation = ++svc->generation};
   pbl_mutex_unlock(&s_service_lock);
 
-  rc = pbl_bt_gattc_discover(conn_handle, svc->svc_uuid, svc->chr_uuids, svc->num_chrs,
-                             prv_service_discovered, op);
+  rc = pbl_bt_gattc_discover(conn_handle, svc->svc_uuid, svc->instance, svc->chr_uuids,
+                             svc->num_chrs, prv_service_discovered, op);
   if (rc != 0) {
     pbl_free(op);
     pbl_bt_gattc_service_stop(svc);
   }
 
-  return prv_status(rc);
+  return rc;
 }
 
 static void prv_service_rediscovered(uint16_t conn_handle, int status,
@@ -427,14 +470,25 @@ static void prv_service_rediscovered(uint16_t conn_handle, int status,
   pbl_free(op);
 
   if (cb != nullptr && cb->discovered != nullptr) {
-    cb->discovered(svc, prv_status(status));
+    cb->discovered(svc, status);
   }
+}
+
+/* From now on, what changes is not seen by the rediscovery: another one is needed for it. */
+static void prv_rediscovery_started(void *arg) {
+  const struct service_op *op = arg;
+  struct pbl_bt_gattc_service *svc = op->svc;
+
+  pbl_mutex_lock(&s_service_lock, PBL_FOREVER);
+  if (svc->session == op->session) {
+    svc->rediscovery_queued = false;
+  }
+  pbl_mutex_unlock(&s_service_lock);
 }
 
 int pbl_bt_gattc_service_rediscover(struct pbl_bt_gattc_service *svc) {
   struct service_op *op;
   uint16_t conn_handle;
-  bool started;
   int rc;
 
   op = pbl_malloc(sizeof(*op));
@@ -443,23 +497,30 @@ int pbl_bt_gattc_service_rediscover(struct pbl_bt_gattc_service *svc) {
   }
 
   pbl_mutex_lock(&s_service_lock, PBL_FOREVER);
-  started = svc->started;
+  if (!svc->started) {
+    pbl_mutex_unlock(&s_service_lock);
+    pbl_free(op);
+    return -ENOTCONN;
+  }
+  /* The one that has not started yet sees this change too. */
+  if (svc->rediscovery_queued) {
+    pbl_mutex_unlock(&s_service_lock);
+    pbl_free(op);
+    return 0;
+  }
+  svc->rediscovery_queued = true;
   conn_handle = svc->conn_handle;
   *op = (struct service_op){.svc = svc, .session = svc->session};
   pbl_mutex_unlock(&s_service_lock);
 
-  if (!started) {
-    pbl_free(op);
-    return -ENOTCONN;
-  }
-
-  rc = pbl_bt_gattc_discover(conn_handle, svc->svc_uuid, svc->chr_uuids, svc->num_chrs,
-                             prv_service_rediscovered, op);
+  rc = prv_discover(conn_handle, svc->svc_uuid, svc->instance, svc->chr_uuids, svc->num_chrs,
+                    prv_service_rediscovered, prv_rediscovery_started, op);
   if (rc != 0) {
+    prv_rediscovery_started(op);
     pbl_free(op);
   }
 
-  return prv_status(rc);
+  return rc;
 }
 
 void pbl_bt_gattc_service_stop(struct pbl_bt_gattc_service *svc) {
@@ -469,18 +530,13 @@ void pbl_bt_gattc_service_stop(struct pbl_bt_gattc_service *svc) {
   pbl_mutex_unlock(&s_service_lock);
 }
 
-static int prv_service_op_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
-                             struct ble_gatt_attr *attr, void *arg) {
-  struct service_op *op = arg;
+/* Tells the client how an operation ended, unless the service moved or stopped since. */
+static void prv_service_op_report(const struct service_op *op, int status) {
   struct pbl_bt_gattc_service *svc = op->svc;
   const struct pbl_bt_gattc_service_cb *cb = prv_service_cb(svc, op->generation);
-  int status = prv_status(error->status);
-  /* Other than 0 ends a read that has more to come. */
-  int rc = 0;
 
   if (cb == nullptr) {
-    rc = BLE_HS_EDONE;
-    goto done;
+    return;
   }
 
   switch (op->type) {
@@ -496,59 +552,110 @@ static int prv_service_op_cb(uint16_t conn_handle, const struct ble_gatt_error *
       }
       break;
     case SERVICE_OP_READ:
-      /* The value comes in parts, and then that it is done. */
-      if (error->status == 0 && attr != nullptr) {
-        const uint16_t len = (attr->om != nullptr) ? OS_MBUF_PKTLEN(attr->om) : 0;
-        uint8_t *value;
-
-        if (len == 0) {
-          return 0;
-        }
-        value = pbl_realloc(op->value, op->len + len);
-        if (value != nullptr) {
-          os_mbuf_copydata(attr->om, 0, len, &value[op->len]);
-          op->value = value;
-          op->len += len;
-          return 0;
-        }
-        status = -ENOMEM;
-        rc = BLE_HS_EDONE;
-      }
       if (cb->read != nullptr) {
         cb->read(svc, op->chr, status, status == 0 ? op->value : nullptr,
                  status == 0 ? op->len : 0);
       }
       break;
   }
+}
 
-done:
+static int prv_service_op_cb(uint16_t conn_handle, const struct ble_gatt_error *error,
+                             struct ble_gatt_attr *attr, void *arg) {
+  struct service_op *op = arg;
+  int status = prv_status(error->status);
+  /* Other than 0 ends a read that has more to come. */
+  int rc = 0;
+
+  /* The value of a read comes in parts, and then that it is done. */
+  if (op->type == SERVICE_OP_READ && error->status == 0 && attr != nullptr) {
+    const uint16_t len = (attr->om != nullptr) ? OS_MBUF_PKTLEN(attr->om) : 0;
+    uint8_t *value;
+
+    if (len == 0) {
+      return 0;
+    }
+
+    value = pbl_realloc(op->value, op->len + len);
+    if (value != nullptr) {
+      os_mbuf_copydata(attr->om, 0, len, &value[op->len]);
+      op->value = value;
+      op->len += len;
+      return 0;
+    }
+
+    status = -ENOMEM;
+    rc = BLE_HS_EDONE;
+  }
+
+  prv_service_op_report(op, status);
+
+  /* The queue frees the operation. */
   pbl_free(op->value);
-  pbl_free(op);
+  pbl_bt__gattc_op_queue_complete();
 
   return rc;
 }
 
-/* Starts an operation on a characteristic, on its CCCD for the subscriptions. */
+static int prv_service_op_start(void *ctx) {
+  struct service_op *op = ctx;
+  int rc;
+
+  /* Asked of the service where it no longer is. */
+  if (prv_service_cb(op->svc, op->generation) == nullptr) {
+    return BLE_HS_ENOENT;
+  }
+
+  if (op->type == SERVICE_OP_READ) {
+    rc = ble_gattc_read_long(op->conn_handle, op->handle, 0, prv_service_op_cb, op);
+  } else {
+    rc = ble_gattc_write_flat(op->conn_handle, op->handle, op->data, op->data_len,
+                              prv_service_op_cb, op);
+  }
+
+  if (rc != 0) {
+    prv_service_op_report(op, prv_status(rc));
+  }
+
+  return rc;
+}
+
+/* Queues an operation on a characteristic, on its CCCD for the subscriptions. */
 static int prv_service_op(struct pbl_bt_gattc_service *svc, uint8_t chr, enum service_op_type type,
                           const void *data, uint16_t len) {
   const bool on_cccd = (type == SERVICE_OP_SUBSCRIBE || type == SERVICE_OP_UNSUBSCRIBE);
-  const uint16_t cccd = htole16(type == SERVICE_OP_SUBSCRIBE ? BLE_GATT_CCCD_NOTIFY : 0);
   struct service_op *op;
-  uint16_t conn_handle;
   uint16_t handle = 0;
+  uint16_t cccd = 0;
   int rc;
 
-  op = pbl_malloc(sizeof(*op));
+  if (on_cccd) {
+    len = sizeof(cccd);
+  }
+
+  op = pbl_malloc(sizeof(*op) + len);
   if (op == nullptr) {
     return -ENOMEM;
   }
 
   pbl_mutex_lock(&s_service_lock, PBL_FOREVER);
-  conn_handle = svc->conn_handle;
   if (svc->started && chr < svc->num_chrs) {
     handle = on_cccd ? svc->chrs[chr].cccd_handle : svc->chrs[chr].val_handle;
+    /* Notifications when the characteristic has them, indications otherwise. */
+    if (type == SERVICE_OP_SUBSCRIBE) {
+      cccd = (svc->chrs[chr].properties & BLE_GATT_CHR_PROP_NOTIFY) ? BLE_GATT_CCCD_NOTIFY
+                                                                    : BLE_GATT_CCCD_INDICATE;
+    }
   }
-  *op = (struct service_op){.svc = svc, .generation = svc->generation, .chr = chr, .type = type};
+  *op = (struct service_op){
+    .svc = svc,
+    .generation = svc->generation,
+    .chr = chr,
+    .type = type,
+    .conn_handle = svc->conn_handle,
+    .handle = handle,
+    .data_len = len,
+  };
   pbl_mutex_unlock(&s_service_lock);
 
   if (handle == 0) {
@@ -557,17 +664,18 @@ static int prv_service_op(struct pbl_bt_gattc_service *svc, uint8_t chr, enum se
   }
 
   if (on_cccd) {
-    rc = ble_gattc_write_flat(conn_handle, handle, &cccd, sizeof(cccd), prv_service_op_cb, op);
-  } else if (type == SERVICE_OP_WRITE) {
-    rc = ble_gattc_write_flat(conn_handle, handle, data, len, prv_service_op_cb, op);
-  } else {
-    rc = ble_gattc_read_long(conn_handle, handle, 0, prv_service_op_cb, op);
+    cccd = pbl_cpu_to_le16(cccd);
+    memcpy(op->data, &cccd, sizeof(cccd));
+  } else if (len > 0) {
+    memcpy(op->data, data, len);
   }
+
+  rc = pbl_bt__gattc_op_queue_push(prv_service_op_start, op);
   if (rc != 0) {
     pbl_free(op);
   }
 
-  return prv_status(rc);
+  return rc;
 }
 
 int pbl_bt_gattc_service_subscribe(struct pbl_bt_gattc_service *svc, uint8_t chr, bool enable) {
@@ -578,6 +686,25 @@ int pbl_bt_gattc_service_subscribe(struct pbl_bt_gattc_service *svc, uint8_t chr
 int pbl_bt_gattc_service_write(struct pbl_bt_gattc_service *svc, uint8_t chr, const void *data,
                                uint16_t len) {
   return prv_service_op(svc, chr, SERVICE_OP_WRITE, data, len);
+}
+
+int pbl_bt_gattc_service_write_no_rsp(struct pbl_bt_gattc_service *svc, uint8_t chr,
+                                      const void *data, uint16_t len) {
+  uint16_t conn_handle;
+  uint16_t handle = 0;
+
+  pbl_mutex_lock(&s_service_lock, PBL_FOREVER);
+  conn_handle = svc->conn_handle;
+  if (svc->started && chr < svc->num_chrs) {
+    handle = svc->chrs[chr].val_handle;
+  }
+  pbl_mutex_unlock(&s_service_lock);
+
+  if (handle == 0) {
+    return -ENOTCONN;
+  }
+
+  return prv_status(ble_gattc_write_no_rsp_flat(conn_handle, handle, data, len));
 }
 
 int pbl_bt_gattc_service_read(struct pbl_bt_gattc_service *svc, uint8_t chr) {

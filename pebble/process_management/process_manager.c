@@ -19,16 +19,6 @@
 #include <pbl/kernel/types.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/animation_service.h>
-#include <pbl/services/app_cache.h>
-#include <pbl/services/blob_db/app_db.h>
-#include <pbl/services/data_logging/data_logging_service.h>
-#include <pbl/services/event_service.h>
-#include <pbl/services/evented_timer.h>
-#include <pbl/services/hrm/hrm_manager.h>
-#include <pbl/services/persist.h>
-#include <pbl/services/touch/touch.h>
-#include <pbl/services/voice/voice.h>
 
 #include <applib/accel_service_private.h>
 #include <applib/app_logging.h>
@@ -38,6 +28,16 @@
 #include <apps/system/app_fetch_ui.h>
 #include <kernel/pebble_tasks.h>
 #include <kernel/ui/modals/modal_manager.h>
+#include <pebble/services/animation_service.h>
+#include <pebble/services/app_cache.h>
+#include <pebble/services/blob_db/app_db.h>
+#include <pebble/services/data_logging/data_logging_service.h>
+#include <pebble/services/event_service.h>
+#include <pebble/services/evented_timer.h>
+#include <pebble/services/hrm/hrm_manager.h>
+#include <pebble/services/persist.h>
+#include <pebble/services/touch/touch.h>
+#include <pebble/services/voice/voice.h>
 #include <process_state/app_state/app_state.h>
 #include <process_state/worker_state/worker_state.h>
 #include <resource/resource_ids.auto.h>
@@ -78,7 +78,7 @@ static bool prv_force_stop_task_if_unprivileged(ProcessContext *context) {
 
   struct pbl_thread_saved_regs regs;
   pbl_thread_saved_regs(context->task_handle, &regs);
-  if ((regs.control & 0x1) == 0) {
+  if (!regs.unprivileged) {
     // We're priviledged, it's not safe to just kill the app task.
     pbl_thread_resume(context->task_handle);
     return false;

@@ -4,13 +4,14 @@
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/mpu.h>
 #include <pbl/kernel/syscall.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/time.h>
 
 #include <applib/app_logging.h>
 #include <applib/app_time32.h>
 #include <applib/applib_malloc.auto.h>
 #include <applib/pbl_std/pbl_std.h>
+#include <pebble/services/time.h>
 #include <process_management/process_manager.h>
 #include <process_management/process_regions.h>
 #include <process_state/app_state/app_state.h>
@@ -98,7 +99,7 @@ static void prv_fill_localtime_result(time_t t, struct pbl_tm *tb) {
 
 static time_t prv_mktime_with_normalized_gmtoff(const struct pbl_tm *tb, int isdst) {
   struct pbl_tm normalized = *tb;
-  normalized.tm_gmtoff = time_get_gmtoffset() + (isdst ? time_get_dstoffset() : 0);
+  normalized.tm_gmtoff = pbl_tz_gmtoff() + (isdst ? pbl_tz_dst_offset() : 0);
   return pbl_mktime(&normalized);
 }
 
@@ -108,7 +109,7 @@ PBL_SYSCALL(time_t, pbl_override_mktime, (INOUT, struct pbl_tm *, tb)) {
     // Caller knows the DST state — trust their tm_gmtoff and pass through. Older apps hold the
     // standard time offset there and expect mktime() to add DST itself.
     if (tb->tm_isdst > 0 && process_manager_expects_legacy_tm_gmtoff()) {
-      tb->tm_gmtoff += time_get_dstoffset();
+      tb->tm_gmtoff += pbl_tz_dst_offset();
     }
     t = pbl_mktime(tb);
   } else {

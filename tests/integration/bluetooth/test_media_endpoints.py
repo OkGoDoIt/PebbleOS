@@ -21,7 +21,7 @@ from harness.helpers.blobdb import (
 )
 from harness.helpers.ui import Button, Ui
 
-pytestmark = pytest.mark.integration_boards("qemu_emery", "getafix@dvt2")
+pytestmark = pytest.mark.integration_boards("qemu_pebble/m33", "getafix@dvt2")
 
 MUSIC_ENDPOINT = 0x0020
 PHONE_ENDPOINT = 0x0021
@@ -80,7 +80,7 @@ def _now_playing(phone, title, artist, album, length_ms):
 def _music_state(prompt):
     return dict(
         m.groups()
-        for line in prompt("music")
+        for line in prompt("pebble music")
         if (m := re.match(r"(\w+): ?(.*)$", line))
     )
 

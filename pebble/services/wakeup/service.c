@@ -8,18 +8,19 @@
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/syscall.h>
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/event_service.h>
-#include <pbl/services/stationary.h>
-#include <pbl/services/time.h>
-#include <pbl/services/wakeup.h>
 #include <pbl/settings/settings.h>
 #include <pbl/util/math.h>
 #include <pbl/util/units.h>
 
 #include <kernel/event_loop.h>
+#include <pebble/services/clock.h>
+#include <pebble/services/event_service.h>
+#include <pebble/services/stationary.h>
+#include <pebble/services/time.h>
+#include <pebble/services/wakeup.h>
 #include <popups/wakeup_ui.h>
 #include <process_management/app_install_manager.h>
 #include <process_management/app_manager.h>
@@ -399,7 +400,7 @@ PBL_SYSCALL(WakeupId, sys_wakeup_schedule, (VAL, time_t, timestamp), (VAL, int32
             (VAL, bool, notify_if_missed)) {
   if (prv_compiled_without_utc_support()) {
     // Legacy apps get local time returned from the time() call.
-    timestamp = time_local_to_utc(timestamp);
+    timestamp = pbl_tz_local_to_utc(timestamp);
   }
 
   time_t current_time = pbl_realtime();
@@ -694,7 +695,7 @@ PBL_SYSCALL(time_t, sys_wakeup_query, (VAL, WakeupId, wakeup_id)) {
   time_t return_time = entry.timestamp;
   if (prv_compiled_without_utc_support()) {
     // Legacy apps expect everything in local time.
-    return_time = time_utc_to_local(return_time);
+    return_time = pbl_tz_utc_to_local(return_time);
   }
   return return_time;
 }

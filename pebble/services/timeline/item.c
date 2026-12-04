@@ -2,13 +2,14 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/kernel/assert.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/time.h>
-#include <pbl/services/timeline/attributes_actions.h>
-#include <pbl/services/timeline/item.h>
 #include <pbl/util/testing.h>
 
 #include <applib/applib_malloc.auto.h>
+#include <pebble/services/time.h>
+#include <pebble/services/timeline/attributes_actions.h>
+#include <pebble/services/timeline/item.h>
 
 PBL_LOG_MODULE_DECLARE(service_timeline, CONFIG_SERVICE_TIMELINE_LOG_LEVEL);
 
@@ -206,7 +207,7 @@ time_t timeline_item_get_tz_timestamp(CommonTimelineItemHeader *hdr) {
   bool should_adjust = hdr->all_day || hdr->is_floating;
   time_t timestamp = hdr->timestamp;
   if (should_adjust) {
-    timestamp = time_local_to_utc(timestamp);
+    timestamp = pbl_tz_local_to_utc(timestamp);
   }
   return timestamp;
 }

@@ -8,7 +8,8 @@
 #include <pbl/kernel/time.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/clock.h>
+
+#include <pebble/services/clock.h>
 
 PBL_LOG_MODULE_DECLARE(service_clock, CONFIG_SERVICE_CLOCK_LOG_LEVEL);
 
@@ -22,7 +23,7 @@ void clock_restore_time(void) {
   time_t t = 0;
   int ret;
 
-  ret = pbl_device_init(&RTC->dev);
+  ret = pbl_rtc_init(RTC);
   if (ret == 0) {
     ret = pbl_rtc_get_time(RTC, &t);
   }

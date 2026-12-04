@@ -3,7 +3,7 @@
 
 #include <errno.h>
 
-#include <pbl/drivers/spi.h>
+#include <pbl/drivers/spi/driver.h>
 #include <pbl/kernel/sem.h>
 #include <pbl/kernel/types.h>
 #include <pbl/logging/logging.h>
@@ -102,8 +102,9 @@ int pbl_spi_setup(const struct pbl_spi_dev *dev) {
     return 0;
   }
 
-  if (pbl_device_init(&cs->port->dev) != 0) {
-    return -ENODEV;
+  ret = pbl_gpio_init(cs);
+  if (ret != 0) {
+    return ret;
   }
 
   return pbl_gpio_configure(cs,

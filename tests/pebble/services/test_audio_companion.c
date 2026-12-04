@@ -7,10 +7,10 @@
 #include "fake_pbl_malloc.h"
 #include "kernel/pebble_tasks.h"
 #include "pbl/bluetooth/audio_companion.h"
-#include "pbl/services/audio_companion.h"
-#include "pbl/services/audio_companion_private.h"
-#include "pbl/services/battery/battery_state.h"
-#include "pbl/services/runlevel_impl.h"
+#include "pebble/services/audio_companion.h"
+#include "pebble/services/audio_companion_private.h"
+#include "pebble/services/battery/battery_state.h"
+#include "pebble/services/runlevel_impl.h"
 #include "services/audio_companion/auth.h"
 #include "services/audio_companion/reboot_trace.h"
 #include "services/audio_companion/spool.h"
@@ -23,7 +23,7 @@
 
 #include <pbl/drivers/watchdog.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/mic_manager.h>
+#include <pebble/services/mic_manager.h>
 #include <pbl/task_wdt/task_wdt.h>
 
 #include <services/mic_manager/mic_source.h>
@@ -172,7 +172,6 @@ void audio_companion_test_force_reboot_trace_capture(void);
 //! and the silence tests build a backlog of hundreds of frames before they start asserting.
 #define MAX_CAPTURED_NOTIFICATIONS      (64)
 #define MAX_CAPTURED_NOTIFICATION_BYTES (512)
-#define TEST_MAX_PERIOD_RUN_FOREVER     ((uint16_t)(~0))
 
 typedef struct {
   size_t length;
@@ -390,7 +389,6 @@ void audio_companion_reboot_trace_save(const AudioCompanionRebootTrace *trace) {
 static uint8_t s_wdt_channel_map[AUDIO_COMPANION_WDT_CHANNELS];
 static bool s_wdt_channel_map_present;
 static int s_wdt_channel_map_saves;
-static struct pbl_mcu_reboot_reason s_mcu_reset_flags;
 
 bool audio_companion_wdt_channel_map_load(uint8_t channel_tasks[AUDIO_COMPANION_WDT_CHANNELS]) {
   if (!s_wdt_channel_map_present) {
@@ -406,10 +404,6 @@ void audio_companion_wdt_channel_map_save(
   memcpy(s_wdt_channel_map, channel_tasks, AUDIO_COMPANION_WDT_CHANNELS);
   s_wdt_channel_map_present = true;
   s_wdt_channel_map_saves++;
-}
-
-struct pbl_mcu_reboot_reason watchdog_get_reset_flag(void) {
-  return s_mcu_reset_flags;
 }
 
 // The threads stand in for themselves: channel i watches the task stored at s_wdt_threads[i].
@@ -681,7 +675,7 @@ static void prv_feed_silence_frames(uint32_t count) {
 #define TEST_AGGRESSIVE_QUIET_THRESHOLD  (12)
 #define TEST_AGGRESSIVE_RESUME_THRESHOLD (10)
 #define TEST_AGGRESSIVE_WINDOW_FRAMES    (250)  // 5,000 ms / 20 ms
-#define TEST_BLE_RELAX_FRAMES            (1500) // 30,000 ms / 20 ms
+#define TEST_30_SECONDS_OF_FRAMES        (1500)
 //! Frames the capture path lets accumulate before it asks for a drain slice ahead of the timer
 //! (DRAIN_PUSH_THRESHOLD_FRAMES). Feeding exactly this many is how a test forces one drain.
 #define TEST_DRAIN_PUSH_FRAMES (20)
@@ -852,7 +846,6 @@ void test_audio_companion__initialize(void) {
   s_wdt_channel_map[3] = PebbleTask_KernelMain;
   s_wdt_channel_map_present = true;
   s_wdt_channel_map_saves = 0;
-  s_mcu_reset_flags = (struct pbl_mcu_reboot_reason){0};
   for (size_t i = 0; i < AUDIO_COMPANION_WDT_CHANNELS; i++) {
     s_wdt_threads[i] = PebbleTask_Unknown;
   }
@@ -1354,8 +1347,8 @@ void test_audio_companion__reconnect_uses_short_catch_up_burst(void) {
   prv_subscribe(true, true);
   prv_authenticate();
   cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
-  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MIDDLE);
-  cl_assert_equal_i(s_response_time_period_secs, TEST_MAX_PERIOD_RUN_FOREVER);
+  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+  cl_assert_equal_i(s_response_time_period_secs, 0);
 
   audio_companion_handle_disconnect();
   fake_system_task_callbacks_invoke_pending();
@@ -1378,8 +1371,8 @@ void test_audio_companion__reconnect_uses_short_catch_up_burst(void) {
 
   cl_assert(prv_find_data_msg(AudioCompanionDataMsgIdStreamStart));
   cl_assert(prv_find_data_msg(AudioCompanionDataMsgIdStreamData));
-  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MIDDLE);
-  cl_assert_equal_i(s_response_time_period_secs, TEST_MAX_PERIOD_RUN_FOREVER);
+  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+  cl_assert_equal_i(s_response_time_period_secs, 0);
 }
 
 // Out-of-range reconnect with the real iOS ordering: the receiver subscribes BOTH characteristics
@@ -1990,7 +1983,7 @@ void test_audio_companion__silence_suppression_sends_gap_only_when_audio_resumes
   // The connection interval is deliberately NOT relaxed on the suppression edge any more -- that
   // is gated on the run lasting 30 s, and this run is a few frames old. See
   // test_audio_companion__short_quiet_runs_do_not_renegotiate_the_connection.
-  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MIDDLE);
+  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
 
   // Once suppression is active, more quiet frames should not create recurring BLE updates.
   s_data_count = 0;
@@ -2002,7 +1995,7 @@ void test_audio_companion__silence_suppression_sends_gap_only_when_audio_resumes
   prv_feed_frame_with_sample(800);
   fake_system_task_callbacks_invoke_pending();
   cl_assert(s_encoded_counter > encoded_before_resume);
-  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MIDDLE);
+  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
 
   const CapturedNotification *gap = prv_find_data_msg(AudioCompanionDataMsgIdStreamGap);
   cl_assert(gap);
@@ -2021,7 +2014,7 @@ void test_audio_companion__light_silence_suppression_resumes_on_quiet_speech(voi
   prv_feed_silence_frames(1005);
   const uint8_t encoded_before_resume = s_encoded_counter;
   cl_assert(encoded_before_resume > 0);
-  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MIDDLE);
+  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
 
   s_data_count = 0;
   prv_feed_silence_frames(50);
@@ -2035,7 +2028,7 @@ void test_audio_companion__light_silence_suppression_resumes_on_quiet_speech(voi
   fake_system_task_callbacks_invoke_pending();
 
   cl_assert_equal_i(s_encoded_counter, encoded_before_resume + 1);
-  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MIDDLE);
+  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
 
   const CapturedNotification *gap = prv_find_data_msg(AudioCompanionDataMsgIdStreamGap);
   cl_assert(gap);
@@ -2474,8 +2467,7 @@ void test_audio_companion__boot_saves_its_watchdog_channel_map(void) {
 // That is a crash, not a benign restart, and the fault-loop stand-down has to count it.
 void test_audio_companion__hardware_watchdog_reset_counts_as_a_fault(void) {
   s_pref_enabled = true;
-  s_last_reboot_reason = RebootReasonCode_Unknown;
-  s_mcu_reset_flags = (struct pbl_mcu_reboot_reason){.window_watchdog_reset = true};
+  s_last_reboot_reason = RebootReasonCode_Watchdog;
 
   audio_companion_handle_prefs_loaded();
 
@@ -2490,7 +2482,6 @@ void test_audio_companion__hardware_watchdog_reset_counts_as_a_fault(void) {
 void test_audio_companion__unknown_restart_without_watchdog_flag_is_not_a_fault(void) {
   s_pref_enabled = true;
   s_last_reboot_reason = RebootReasonCode_Unknown;
-  s_mcu_reset_flags = (struct pbl_mcu_reboot_reason){.power_on_reset = true};
 
   audio_companion_handle_prefs_loaded();
 
@@ -2801,26 +2792,18 @@ void test_audio_companion__aggressive_uses_a_short_window_and_a_higher_resume(vo
   cl_assert_equal_i(s_encoded_frames, encoded_before + 1);
 }
 
-//! The BLE connection interval is renegotiated on DURATION, not on the suppression flag.
-//!
-//! At the measured 60-200 suppression episodes an hour, doing it on every edge is 120-400
-//! connection-parameter renegotiations an hour -- more radio time than the payload those short
-//! episodes save. Short runs stay at the streaming interval; only runs worth relaxing for get it.
-void test_audio_companion__short_quiet_runs_do_not_renegotiate_the_connection(void) {
+//! Continuous audio, silence, and resumed speech share the slow BLE profile.
+void test_audio_companion__quiet_does_not_change_the_connection_profile(void) {
   prv_start_capture_with_mode(AudioCompanionSilenceModeLight);
   prv_feed_frames_at_level(TEST_QUIET_LEVEL, TEST_LIGHT_WINDOW_FRAMES);
   cl_assert_equal_b(prv_diag().silence_suppressing, true);
-  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MIDDLE);
-
-  prv_feed_frames_at_level(TEST_QUIET_LEVEL, TEST_BLE_RELAX_FRAMES - 2);
-  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MIDDLE);
-
-  prv_feed_frames_at_level(TEST_QUIET_LEVEL, 1);
   cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
 
-  // ...and speech puts it straight back.
+  prv_feed_frames_at_level(TEST_QUIET_LEVEL, TEST_30_SECONDS_OF_FRAMES);
+  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+
   prv_feed_frames_at_level(900, 1);
-  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MIDDLE);
+  cl_assert_equal_i(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
 }
 
 //! The stationary power-save mute reads the detector at the end of each listen window, so the

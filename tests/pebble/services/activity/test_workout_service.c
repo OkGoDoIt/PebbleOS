@@ -2,16 +2,16 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/kernel/work.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_calculators.h>
-#include <pbl/services/activity/workout_service.h>
-#include <pbl/services/hrm/hrm_manager.h>
-#include <pbl/services/time.h>
 #include <pbl/util/units.h>
 
 #include <clar.h>
 #include <drivers/hrm.h>
 #include <fff.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_calculators.h>
+#include <pebble/services/activity/workout_service.h>
+#include <pebble/services/hrm/hrm_manager.h>
+#include <pebble/services/time.h>
 #include <process_management/app_install_types.h>
 
 // ---------------------------------------------------------------------------------------
@@ -97,6 +97,9 @@ HRMSessionRef sys_hrm_manager_app_subscribe(AppInstallId app_id, uint32_t update
 }
 
 bool sys_hrm_manager_unsubscribe(HRMSessionRef ref) {
+  if (!s_hrm_subscribed || ref == HRM_INVALID_SESSION_REF) {
+    return false;
+  }
   s_hrm_subscribed = false;
   s_hrm_expiration = 0;
   return true;
@@ -104,6 +107,9 @@ bool sys_hrm_manager_unsubscribe(HRMSessionRef ref) {
 
 bool sys_hrm_manager_set_update_interval(HRMSessionRef session, uint32_t update_interval_s,
                                          uint16_t expire_s) {
+  if (!s_hrm_subscribed || session == HRM_INVALID_SESSION_REF) {
+    return false;
+  }
   s_hrm_expiration = expire_s;
   return true;
 }
@@ -825,6 +831,88 @@ void test_workout_service__stop_workout_starts_recovery_timer(void) {
 }
 
 // ---------------------------------------------------------------------------------------
+// Starting another workout in the same app session before the 10-minute recovery window
+// expires must clear the expiration so HR stays on for the whole new workout.
+void test_workout_service__back_to_back_workout_clears_recovery_expiration(void) {
+  prv_inc_time(1 * PBL_SEC_PER_MIN);
+
+  workout_service_frontend_opened();
+  cl_assert_equal_b(s_hrm_subscribed, true);
+  cl_assert_equal_i(s_hrm_expiration, 0);
+
+  cl_assert(workout_service_start_workout(ActivitySessionType_Run));
+  prv_inc_time(2 * PBL_SEC_PER_MIN);
+  cl_assert(workout_service_stop_workout());
+  cl_assert_equal_b(s_hrm_subscribed, true);
+  cl_assert_equal_i(s_hrm_expiration, 10 * PBL_SEC_PER_MIN);
+
+  prv_inc_time(20);
+  cl_assert(workout_service_start_workout(ActivitySessionType_Open));
+  cl_assert_equal_b(s_hrm_subscribed, true);
+  cl_assert_equal_i(s_hrm_expiration, 0);
+}
+
+// ---------------------------------------------------------------------------------------
+// Starting another workout in the same app session after the 10-minute recovery window has
+// already expired and freed the HRM session must re-subscribe cleanly.
+void test_workout_service__back_to_back_workout_resubscribes_after_recovery_expires(void) {
+  prv_inc_time(1 * PBL_SEC_PER_MIN);
+
+  workout_service_frontend_opened();
+  cl_assert(workout_service_start_workout(ActivitySessionType_Run));
+  prv_inc_time(2 * PBL_SEC_PER_MIN);
+  cl_assert(workout_service_stop_workout());
+  cl_assert_equal_b(s_hrm_subscribed, true);
+  cl_assert_equal_i(s_hrm_expiration, 10 * PBL_SEC_PER_MIN);
+
+  // Simulate hrm_manager expiring and removing the session after 10 minutes.
+  prv_inc_time(11 * PBL_SEC_PER_MIN);
+  s_hrm_subscribed = false;
+  s_hrm_expiration = 0;
+
+  cl_assert(workout_service_start_workout(ActivitySessionType_Open));
+  cl_assert_equal_b(s_hrm_subscribed, true);
+  cl_assert_equal_i(s_hrm_expiration, 0);
+}
+
+// ---------------------------------------------------------------------------------------
+// With background HR monitoring disabled, stopping a workout must unsubscribe immediately
+// rather than keeping the sensor on for a recovery window; starting another re-subscribes.
+void test_workout_service__stop_workout_unsubscribes_when_hrm_disabled(void) {
+  s_hrm_measurement_interval = HRMonitoringInterval_Disabled;
+  prv_inc_time(1 * PBL_SEC_PER_MIN);
+
+  workout_service_frontend_opened();
+  cl_assert(workout_service_start_workout(ActivitySessionType_Run));
+  prv_inc_time(2 * PBL_SEC_PER_MIN);
+  cl_assert(workout_service_stop_workout());
+  cl_assert_equal_b(s_hrm_subscribed, false);
+  cl_assert_equal_i(s_hrm_expiration, 0);
+
+  cl_assert(workout_service_start_workout(ActivitySessionType_Open));
+  cl_assert_equal_b(s_hrm_subscribed, true);
+  cl_assert_equal_i(s_hrm_expiration, 0);
+}
+
+// ---------------------------------------------------------------------------------------
+// Stopping an invalid (< 1 min) workout must unsubscribe immediately rather than starting
+// a 10-minute recovery window; starting another workout in the same app session re-subscribes.
+void test_workout_service__stop_invalid_workout_unsubscribes(void) {
+  prv_inc_time(1 * PBL_SEC_PER_MIN);
+
+  workout_service_frontend_opened();
+  cl_assert(workout_service_start_workout(ActivitySessionType_Run));
+  prv_inc_time(30);
+  cl_assert(workout_service_stop_workout());
+  cl_assert_equal_b(s_hrm_subscribed, false);
+  cl_assert_equal_i(s_hrm_expiration, 0);
+
+  cl_assert(workout_service_start_workout(ActivitySessionType_Open));
+  cl_assert_equal_b(s_hrm_subscribed, true);
+  cl_assert_equal_i(s_hrm_expiration, 0);
+}
+
+// ---------------------------------------------------------------------------------------
 void test_workout_service__heart_rate_zone_time(void) {
   const int ZONE_0_HR = 100;
   const int ZONE_1_HR = 140;
@@ -1025,4 +1113,63 @@ void test_workout_service__metrics(void) {
   prv_put_bpm_event(150, CONF_HIGH);
   cl_assert(workout_service_get_current_workout_metrics(&metrics));
   cl_assert_equal_i(3, metrics.hr_samples);
+}
+
+// ---------------------------------------------------------------------------------------
+void test_workout_service__hr_active_calories(void) {
+  const uint32_t ten_s_cal = activity_private_compute_active_calories_from_hr(140, 10000);
+  int32_t kcal;
+
+  // An open workout with no steps still burns calories from heart rate
+  cl_assert(workout_service_start_workout(ActivitySessionType_Open));
+  prv_put_bpm_event(140, CONF_HIGH);
+  for (int i = 0; i < 60; i++) {
+    prv_inc_time(10);
+    prv_put_bpm_event(140, CONF_HIGH);
+  }
+  workout_service_get_active_kcalories(&kcal);
+  cl_assert_equal_i(PBL_DIV_ROUND_CLOSEST(60 * ten_s_cal, ACTIVITY_CALORIES_PER_KCAL), kcal);
+
+  // Time while paused isn't counted
+  cl_assert(workout_service_pause_workout(true));
+  prv_inc_time(10);
+  prv_put_bpm_event(140, CONF_HIGH);
+  cl_assert(workout_service_pause_workout(false));
+  int32_t paused_kcal;
+  workout_service_get_active_kcalories(&paused_kcal);
+  cl_assert_equal_i(kcal, paused_kcal);
+
+  // A gap after going off-wrist isn't credited
+  prv_put_offwrist_event();
+  prv_inc_time(5 * PBL_SEC_PER_MIN);
+  prv_put_bpm_event(140, CONF_HIGH);
+  int32_t gap_kcal;
+  workout_service_get_active_kcalories(&gap_kcal);
+  cl_assert_equal_i(kcal, gap_kcal);
+
+  cl_assert(workout_service_stop_workout());
+  cl_assert_equal_i(s_saved_session.step_data.active_kcalories, kcal);
+}
+
+// ---------------------------------------------------------------------------------------
+void test_workout_service__step_calories_win_when_higher(void) {
+  cl_assert(workout_service_start_workout(ActivitySessionType_Run));
+  prv_put_bpm_event(70, CONF_HIGH);
+  prv_inc_time(5 * PBL_SEC_PER_MIN);
+  prv_put_bpm_event(70, CONF_HIGH);
+  prv_inc_steps_and_put_event(900 /* 180 steps per min * 5 mins */);
+
+  // A resting heart rate gives no active calories, so the distance estimate is reported
+  int32_t steps, duration_s, distance_m, bpm;
+  HRZone zone;
+  cl_assert(
+      workout_service_get_current_workout_info(&steps, &duration_s, &distance_m, &bpm, &zone));
+  const int32_t step_kcal =
+      PBL_DIV_ROUND_CLOSEST(activity_private_compute_active_calories(
+                                distance_m * PBL_MM_PER_M, 5 * PBL_SEC_PER_MIN * PBL_MSEC_PER_SEC),
+                            ACTIVITY_CALORIES_PER_KCAL);
+  int32_t kcal;
+  workout_service_get_active_kcalories(&kcal);
+  cl_assert_gt(step_kcal, 0);
+  cl_assert_equal_i(step_kcal, kcal);
 }

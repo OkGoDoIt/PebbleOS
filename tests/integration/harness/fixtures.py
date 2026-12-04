@@ -1,7 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Core Devices LLC
 # SPDX-License-Identifier: Apache-2.0
 
+import contextlib
 import os
+import sys
 
 import pytest
 
@@ -58,37 +60,64 @@ def lab_setup(request):
     return request.config.pbl_setup
 
 
-@pytest.fixture(scope="session")
-def lab_locks(lab_setup):
-    """Hold the ports the setup uses, against other sessions."""
+@contextlib.contextmanager
+def _holding(locks):
     from pbl import lock
 
     try:
-        with lock.holding(lab_setup.locks()):
+        with lock.holding(locks):
             yield
     except lock.LockError as e:
         pytest.exit(str(e), returncode=pytest.ExitCode.USAGE_ERROR)
 
 
 @pytest.fixture(scope="session")
+def device_locks(lab_setup):
+    """Hold the device's serial ports and debug probe, against other
+    sessions: what flashing it takes."""
+    with _holding(lab_setup.device_locks()):
+        yield
+
+
+@pytest.fixture(scope="session")
+def lab_locks(lab_setup, device_locks):
+    """Hold the ports the setup uses, but the supply's, against other
+    sessions."""
+    with _holding(lab_setup.locks()):
+        yield
+
+
+@pytest.fixture(scope="session")
 def supply(lab_setup, lab_locks):
     """The supply powering the watch (:class:`pbl.power.Supply`), if the
-    setup has one."""
+    setup has one: through the ``pbl power`` daemon holding it, else held
+    for the session."""
     if lab_setup.supply_port is None:
         yield None
         return
     from pbl import power
+    from pbl.power import daemon
 
+    key, what = lab_setup.supply_lock()
     try:
-        supply = power.open_supply(
-            lab_setup.supply_type, lab_setup.supply_port, lab_setup.voltage_mv
-        )
+        held = lab_setup.check_daemon() is not None
+        supply = daemon.Client(key) if held else None
     except power.PowerError as e:
         raise HarnessError(str(e)) from None
-    try:
+    if held:
         yield supply
-    finally:
-        supply.close()
+        return
+    with _holding([(key, what)]):
+        try:
+            supply = power.open_supply(
+                lab_setup.supply_type, lab_setup.supply_port, lab_setup.voltage_mv
+            )
+        except power.PowerError as e:
+            raise HarnessError(str(e)) from None
+        try:
+            yield supply
+        finally:
+            supply.close()
 
 
 @pytest.fixture(scope="session")
@@ -162,6 +191,7 @@ def _device_test_session(request):
         return
 
     dut = request.getfixturevalue("dut")
+    dut.ensure_connected()
     results = request.getfixturevalue("test_results_dir")
     dut.initialize_log_files(request.node.nodeid)
     start = dut.logs.mark()
@@ -189,7 +219,7 @@ def _device_test_session(request):
 
 @pytest.fixture
 def prompt(dut):
-    """Run a prompt command on the device: ``prompt("version")``."""
+    """Run a prompt command on the device: ``prompt("pebble version")``."""
     if not dut.has(Capability.PROMPT):
         pytest.skip("no connection offers the prompt")
     return dut.prompt
@@ -217,6 +247,7 @@ def snapshot(request, build, test_results_dir):
     return Snapshot(
         golden_dir,
         build.board,
+        build.platform,
         module,
         test_results_dir,
         update=request.config.getoption("update_golden"),
@@ -278,3 +309,87 @@ def main_bundle(request):
     if not bundles:
         pytest.fail(f"no firmware bundle in {path}: run 'pbl build bundle' there")
     return FirmwareBundle(bundles[-1])
+
+
+@pytest.fixture(scope="session")
+def usb_target(request, build, lab_setup, device_locks, results_dir):
+    """The build's USB device on the host's bus
+    (:class:`harness.helpers.usb.UsbTarget`), flashed first with
+    --flash-before."""
+    from harness.helpers import usb as usb_helpers
+
+    if not build.config.get("CONFIG_USB_DEVICE"):
+        pytest.skip("the build has no USB device")
+    try:
+        import usb.backend.libusb1
+    except ImportError:
+        pytest.skip("pyusb is not installed")
+    if usb.backend.libusb1.get_backend() is None:
+        pytest.skip("libusb is not installed")
+
+    if request.config.getoption("flash_before"):
+        os.makedirs(results_dir, exist_ok=True)
+        usb_helpers.flash(
+            build,
+            lab_setup.serial[0] if lab_setup.serial else None,
+            os.path.join(results_dir, "flash.log"),
+        )
+
+    match = (
+        usb_helpers.is_test_function if build.config.get("CONFIG_USB_TEST") else None
+    )
+    return usb_helpers.UsbTarget(
+        build.config["CONFIG_USB_DEVICE_VID"],
+        build.config["CONFIG_USB_DEVICE_PID"],
+        match,
+        lab_setup.usb,
+    )
+
+
+@pytest.fixture
+def usb_msc(usb_target):
+    """The mass storage interface (:class:`harness.helpers.msc.BulkOnly`),
+    taken from the host's driver: skipped where libusb cannot."""
+    import usb.core
+
+    from harness.helpers.msc import BulkOnly
+
+    try:
+        msc = BulkOnly(usb_target.find(timeout=15.0))
+    except usb.core.USBError as e:
+        pytest.skip(f"the host keeps the mass storage interface ({e})")
+    try:
+        yield msc
+    finally:
+        msc.release()
+
+
+@pytest.fixture
+def host_disk(usb_target):
+    """The disk the host makes of the device (:class:`harness.helpers.msc.HostDisk`),
+    on macOS."""
+    from harness.helpers.msc import HostDisk, screen_locked
+
+    if sys.platform != "darwin":
+        pytest.skip("host disk tests run on macOS")
+    if screen_locked():
+        pytest.skip("macOS does not mount new disks while the screen is locked")
+    if usb_target.location is None:
+        pytest.skip("the lab file gives no USB location for the device")
+    usb_target.find(timeout=15.0)
+    return HostDisk(usb_target.location)
+
+
+@pytest.fixture
+def usb_function(usb_target):
+    """The USB test function (:class:`harness.helpers.usb.TestFunction`),
+    configured, its counters cleared."""
+    from harness.helpers.usb import TestFunction
+
+    fn = TestFunction(usb_target.find(timeout=15.0))
+    fn.configure()
+    fn.reset_stats()
+    try:
+        yield fn
+    finally:
+        fn.release()

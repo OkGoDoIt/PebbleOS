@@ -53,8 +53,8 @@ callback, backing a single hardware watchdog (`include/pbl/drivers/watchdog.h`).
 
 ## Users
 
-- `pebble/main.c` starts the watchdog, suspends it for the first 30 s of
-  boot, watches the high priority system work queue with
+- `pebble/main.c` suspends the task watchdog for the first 30 s of boot,
+  watches the high priority system work queue with
   `pbl_task_wdt_add_workq()`, and adds the KernelMain channel, which the
   launcher event loop feeds.
 - `pebble/process_management/app_throttle.c` watches the background system work
@@ -72,5 +72,5 @@ virtual time; see {doc}`../development/tests/unit` for how to run it.
 
 The QEMU boards carry a real hardware watchdog (the CMSDK APB watchdog,
 driven by `drivers/watchdog/qemu.c`), so both paths can be tried in
-the emulator: `wdt stall main` ends in a core dump, and `wdt stall irq`
+the emulator: `pebble wdt stall main` ends in a core dump, and `pebble wdt stall irq`
 ends in a hardware reset that the next boot reports as a watchdog reset.

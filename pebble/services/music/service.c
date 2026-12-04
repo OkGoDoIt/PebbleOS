@@ -6,13 +6,13 @@
 #include <pbl/kernel/time.h>
 #include <pbl/kernel/types.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/imaging.h>
-#include <pbl/services/music_internal.h>
 #include <pbl/util/math.h>
 
 #include <applib/graphics/gtypes.h>
 #include <apps/system/music.h>
 #include <kernel/events.h>
+#include <pebble/services/imaging.h>
+#include <pebble/services/music_internal.h>
 
 PBL_LOG_MODULE_DEFINE(service_music, CONFIG_SERVICE_MUSIC_LOG_LEVEL);
 
@@ -344,37 +344,39 @@ static void prv_update_string_and_put_event(const char *value, size_t value_leng
 //! music_update_now_playing(), so bump the generation here too. Without this, the generation never
 //! moves on iOS and everything keyed off it - the Quick View music widget's re-render and the Music
 //! app's album art re-request - keeps showing the previous track's data.
-static void prv_update_track_string_and_put_event(const char *value, size_t value_length,
-                                                  off_t offset) {
-  pbl_mutex_lock(&s_music_ctx.mutex, PBL_FOREVER);
-  char *buffer = ((char *)&s_music_ctx) + offset;
-  if (prv_str_differs(buffer, value, value_length)) {
-    s_music_ctx.now_playing_generation++;
-  }
-  copy_and_truncate(buffer, value, value_length);
-  pbl_mutex_unlock(&s_music_ctx.mutex);
-  prv_put_now_playing_changed_event();
-}
-
 void music_update_player_name(const char *player_name, size_t player_name_length) {
   // TODO: actually do something with this
   off_t o = offsetof(typeof(s_music_ctx), player_name);
   prv_update_string_and_put_event(player_name, player_name_length, o);
 }
 
+// Per-field updates (AMS) must bump the generation like music_update_now_playing does.
+static void prv_update_track_field(const char *value, size_t value_length, char *field) {
+  pbl_mutex_lock(&s_music_ctx.mutex, PBL_FOREVER);
+  const bool track_changed = prv_str_differs(field, value, value_length);
+  if (track_changed) {
+    s_music_ctx.now_playing_generation++;
+  }
+  copy_and_truncate(field, value, value_length);
+  const bool recalled = track_changed && prv_recall_album_art_locked();
+  pbl_mutex_unlock(&s_music_ctx.mutex);
+
+  prv_put_now_playing_changed_event();
+  if (recalled) {
+    prv_put_album_art_updated_event();
+  }
+}
+
 void music_update_track_title(const char *title, size_t title_length) {
-  off_t o = offsetof(typeof(s_music_ctx), title);
-  prv_update_track_string_and_put_event(title, title_length, o);
+  prv_update_track_field(title, title_length, s_music_ctx.title);
 }
 
 void music_update_track_artist(const char *artist, size_t artist_length) {
-  off_t o = offsetof(typeof(s_music_ctx), artist);
-  prv_update_track_string_and_put_event(artist, artist_length, o);
+  prv_update_track_field(artist, artist_length, s_music_ctx.artist);
 }
 
 void music_update_track_album(const char *album, size_t album_length) {
-  off_t o = offsetof(typeof(s_music_ctx), album);
-  prv_update_track_string_and_put_event(album, album_length, o);
+  prv_update_track_field(album, album_length, s_music_ctx.album);
 }
 
 static void prv_put_pos_changed_event(void) {
@@ -599,14 +601,6 @@ void music_command_send(MusicCommand command) {
   }
 }
 
-void music_request_reduced_latency(bool reduced_latency) {
-  const off_t o = offsetof(typeof(*s_music_ctx.implementation), request_reduced_latency);
-  void (*request_reduced_latency)(bool) = prv_implementation_function_for_offset(o);
-  if (request_reduced_latency) {
-    request_reduced_latency(reduced_latency);
-  }
-}
-
 void music_request_low_latency_for_period(uint32_t period_ms) {
   const off_t o = offsetof(typeof(*s_music_ctx.implementation), request_low_latency_for_period);
   void (*request_low_latency_for_period)(uint32_t) = prv_implementation_function_for_offset(o);
@@ -789,5 +783,6 @@ static int prv_cmd_music(const struct pbl_shell *sh, size_t argc, char **argv) {
   return 0;
 }
 
-PBL_SHELL_CMD_REGISTER(music, nullptr, "Show what the music player plays", prv_cmd_music);
+PBL_SHELL_SUBCMD_ADD(sub_pebble, music, nullptr, "Show what the music player plays", prv_cmd_music,
+                     0, 0);
 #endif

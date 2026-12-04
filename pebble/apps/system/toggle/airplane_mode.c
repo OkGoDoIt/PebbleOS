@@ -4,10 +4,10 @@
 #include "airplane_mode.h"
 
 #include <pbl/i18n/i18n.h>
-#include <pbl/services/bluetooth/bluetooth_ctl.h>
 
 #include <applib/app.h>
 #include <applib/ui/action_toggle.h>
+#include <pebble/services/bluetooth/bluetooth_ctl.h>
 
 static bool prv_get_state(void *context) {
   return bt_ctl_is_airplane_mode_on();
@@ -21,12 +21,13 @@ static const ActionToggleImpl s_airplane_mode_action_toggle_impl = {
   .window_name = "Airplane Mode Toggle",
   .prompt_icon = RESOURCE_ID_AIRPLANE,
   .result_icon = RESOURCE_ID_AIRPLANE,
+  .disable_icon = RESOURCE_ID_AIRPLANE_LANDING,
   // Toggling airplane mode involves locks which can block animation, don't animate
   .result_icon_static = true,
   .prompt_enable_message = pbl_i18n_noop("Turn On Airplane Mode?"),
   .prompt_disable_message = pbl_i18n_noop("Turn Off Airplane Mode?"),
-  .result_enable_message = pbl_i18n_noop("Airplane\nMode On"),
-  .result_disable_message = pbl_i18n_noop("Airplane\nMode Off"),
+  .result_enable_message = pbl_i18n_noop("Airplane Mode\nOn"),
+  .result_disable_message = pbl_i18n_noop("Airplane Mode\nOff"),
   .callbacks = {
     .get_state = prv_get_state,
     .set_state = prv_set_state,

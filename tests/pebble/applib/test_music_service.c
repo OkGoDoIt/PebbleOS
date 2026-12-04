@@ -5,7 +5,7 @@
 #include "clar.h"
 #include "fake_event_service.h"
 #include "kernel/events.h"
-#include "pbl/services/music.h"
+#include "pebble/services/music.h"
 #include "pbl/util/size.h"
 
 static MusicServiceState s_music_service_state;

@@ -23,7 +23,7 @@ if(CONFIG_RECOVERY_FW)
   )
 endif()
 
-if(NOT CONFIG_BOARD_GETAFIX AND NOT CONFIG_BOARD_QEMU_GABBRO AND NOT CONFIG_BOARD_NATIVE_GABBRO)
+if(NOT CONFIG_PLATFORM_ROUND)
   list(APPEND excl ui/window_stack_animation_round*.c)
 endif()
 
@@ -31,7 +31,7 @@ if(NOT CONFIG_MIC)
   list(APPEND excl voice/voice_window.c)
 endif()
 
-if(CONFIG_MAG)
+if(CONFIG_SENSOR_MAG)
   list(APPEND excl compass_service_stub.c)
 else()
   list(APPEND excl compass_service.c)

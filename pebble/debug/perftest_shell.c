@@ -11,8 +11,6 @@
 #include <pbl/drivers/watchdog.h>
 #include <pbl/kernel/thread.h>
 #include <pbl/profiler/profiler.h>
-#include <pbl/services/compositor/compositor.h>
-#include <pbl/services/compositor/compositor_private.h>
 #include <pbl/shell/shell.h>
 #include <pbl/task_wdt/task_wdt.h>
 #include <pbl/util/math.h>
@@ -23,6 +21,8 @@
 #include <applib/graphics/graphics.h>
 #include <applib/graphics/gtypes.h>
 #include <kernel/event_loop.h>
+#include <pebble/services/compositor/compositor.h>
+#include <pebble/services/compositor/compositor_private.h>
 
 PBL_PROFILER_NODE_DECLARE(text_render_flash);
 
@@ -58,7 +58,9 @@ static int prv_perftest_line(const struct pbl_shell *sh, const char *do_aa, cons
     return -EINVAL;
   }
 
-  watchdog_feed();
+#ifdef CONFIG_WATCHDOG
+  (void)pbl_watchdog_feed(WATCHDOG);
+#endif
 
   GContext *ctx = prv_perftest_get_context();
 
@@ -232,7 +234,9 @@ static void prv_perftest_text_main(void *data) {
 
   for (int i = 0; i < PERFTEST_TEXT_ITERATIONS; i++) {
     // Sometimes this loop takes long enough that we end up watchdogging
-    watchdog_feed();
+#ifdef CONFIG_WATCHDOG
+    (void)pbl_watchdog_feed(WATCHDOG);
+#endif
     pbl_task_wdt_feed_all();
 
     GContext *ctx = prv_perftest_get_context();
@@ -283,7 +287,9 @@ static int prv_perftest_text(const struct pbl_shell *sh, const char *string_type
   launcher_task_add_callback(prv_perftest_text_main, nullptr);
   while (s_perftest_text_running) {
     pbl_thread_yield();
-    watchdog_feed();
+#ifdef CONFIG_WATCHDOG
+    (void)pbl_watchdog_feed(WATCHDOG);
+#endif
     pbl_task_wdt_feed_all();
   }
 
@@ -323,6 +329,7 @@ static const struct pbl_shell_cmd sub_perftest[] = {
   PBL_SHELL_SUBCMD_SET_END,
 };
 
-PBL_SHELL_CMD_REGISTER(perftest, sub_perftest, "Drawing performance tests", nullptr);
+PBL_SHELL_SUBCMD_ADD(sub_pebble, perftest, sub_perftest, "Drawing performance tests", nullptr, 0,
+                     0);
 
 #endif

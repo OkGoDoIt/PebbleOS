@@ -8,7 +8,6 @@
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/print.h>
 #include <pbl/kernel/sched.h>
-#include <pbl/mcu/interrupts.h>
 
 #include <console/console_private.h>
 
@@ -23,7 +22,7 @@ static PBL_MUTEX_DEFINE(s_tx_lock);
 static char s_last_char = '\n';
 
 static bool prv_can_lock(void) {
-  return !(pbl_irq_is_locked() || mcu_state_is_isr() || !pbl_kernel_is_running() ||
+  return !(pbl_irq_is_locked() || pbl_in_isr() || !pbl_kernel_is_running() ||
            pbl_sched_is_locked());
 }
 
@@ -130,6 +129,7 @@ PBL_SHELL_DEFINE(shell_uart, "pebble> ", &s_shell_api, nullptr);
 
 #endif
 
+#ifdef CONFIG_CONSOLE_INPUT
 static void prv_text_input(char c) {
 #ifdef CONFIG_SHELL
   pbl_shell_input_from_isr(&shell_uart, c);
@@ -156,3 +156,4 @@ void pbl_console_set_rx_enabled(bool enabled) {
   }
   pbl_irq_unlock();
 }
+#endif

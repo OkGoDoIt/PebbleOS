@@ -2,11 +2,12 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/fs/fs.h>
-#include <pbl/services/blob_db/prefs_db.h>
 #include <pbl/util/size.h>
 #include <pbl/util/uuid.h>
 
 #include <clar.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/blob_db/prefs_db.h>
 #include <shell/prefs.h>
 #include <shell/prefs_private.h>
 
@@ -166,4 +167,83 @@ void test_prefs_db__dark_mode_schedule(void) {
     shell_prefs_get_dark_mode_schedule(&read);
     cl_assert_equal_m(&read, &expected, sizeof(expected));
   }
+}
+
+void test_prefs_db__backlight_preset_from_phone(void) {
+  backlight_set_preset(BacklightPreset_Advanced);
+  backlight_set_intensity(10);
+  backlight_set_timeout_ms(3000);
+
+  const uint8_t max = BacklightPreset_MaxBrightness;
+  prv_insert_from_phone("lightPreset", &max, sizeof(max));
+  fake_sys_work_callbacks_invoke_pending();
+  cl_assert_equal_i(backlight_get_intensity(), 100);
+  cl_assert_equal_i(backlight_get_timeout_ms(), 5000);
+  cl_assert_equal_i(backlight_get_preset(), BacklightPreset_MaxBrightness);
+
+  // Advanced leaves the underlying settings alone
+  backlight_set_intensity(10);
+  const uint8_t advanced = BacklightPreset_Advanced;
+  prv_insert_from_phone("lightPreset", &advanced, sizeof(advanced));
+  fake_sys_work_callbacks_invoke_pending();
+  cl_assert_equal_i(backlight_get_intensity(), 10);
+  cl_assert_equal_i(backlight_get_preset(), BacklightPreset_Advanced);
+}
+
+void test_prefs_db__insights_style_from_phone(void) {
+  cl_assert_equal_i(activity_prefs_get_insights_style(), ActivityInsightsStyle_Standard);
+
+  const uint8_t playful = ActivityInsightsStyle_Playful;
+  prv_insert_from_phone("activityInsightsStyle", &playful, sizeof(playful));
+  cl_assert_equal_i(activity_prefs_get_insights_style(), ActivityInsightsStyle_Playful);
+
+  // A style from a newer phone app reads as the standard one
+  const uint8_t unknown = ActivityInsightsStyleCount + 1;
+  prv_insert_from_phone("activityInsightsStyle", &unknown, sizeof(unknown));
+  cl_assert_equal_i(activity_prefs_get_insights_style(), ActivityInsightsStyle_Standard);
+}
+
+void test_prefs_db__activity_summary_minute_from_phone(void) {
+  cl_assert_equal_i(activity_prefs_get_activity_summary_minute(), ACTIVITY_DEFAULT_SUMMARY_MINUTE);
+
+  const uint16_t valid_minutes[] = {
+    (22 * PBL_MIN_PER_HOUR) + 30,
+    0,
+    PBL_MIN_PER_DAY - 1,
+  };
+  for (size_t i = 0; i < PBL_ARRAY_SIZE(valid_minutes); i++) {
+    prv_insert_from_phone("activitySummaryMinute", &valid_minutes[i], sizeof(valid_minutes[i]));
+    cl_assert_equal_i(activity_prefs_get_activity_summary_minute(), valid_minutes[i]);
+  }
+
+  // Out-of-range values fall back to the default, also in the backing store
+  const uint16_t invalid_minutes[] = {
+    PBL_MIN_PER_DAY,
+    UINT16_MAX,
+  };
+  for (size_t i = 0; i < PBL_ARRAY_SIZE(invalid_minutes); i++) {
+    const uint16_t custom = 21 * PBL_MIN_PER_HOUR;
+    prv_insert_from_phone("activitySummaryMinute", &custom, sizeof(custom));
+    prv_insert_from_phone("activitySummaryMinute", &invalid_minutes[i], sizeof(invalid_minutes[i]));
+    cl_assert_equal_i(activity_prefs_get_activity_summary_minute(),
+                      ACTIVITY_DEFAULT_SUMMARY_MINUTE);
+
+    uint16_t stored = 0;
+    cl_assert_equal_i(
+        prefs_db_read((uint8_t *)"activitySummaryMinute", strlen("activitySummaryMinute"),
+                      (uint8_t *)&stored, sizeof(stored)),
+        0);
+    cl_assert_equal_i(stored, ACTIVITY_DEFAULT_SUMMARY_MINUTE);
+  }
+
+  // Direct setter updates the pref and ignores out-of-range values
+  activity_prefs_set_activity_summary_minute(23 * PBL_MIN_PER_HOUR);
+  cl_assert_equal_i(activity_prefs_get_activity_summary_minute(), 23 * PBL_MIN_PER_HOUR);
+  activity_prefs_set_activity_summary_minute(PBL_MIN_PER_DAY);
+  cl_assert_equal_i(activity_prefs_get_activity_summary_minute(), 23 * PBL_MIN_PER_HOUR);
+
+  // Wrong value length is rejected
+  const uint8_t wrong_len = 0;
+  cl_assert(prefs_db_insert((uint8_t *)"activitySummaryMinute", strlen("activitySummaryMinute"),
+                            &wrong_len, sizeof(wrong_len)) < 0);
 }
