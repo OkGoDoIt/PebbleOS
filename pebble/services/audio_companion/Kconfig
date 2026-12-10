@@ -59,6 +59,24 @@ config SERVICE_AUDIO_COMPANION_PTT
       (PROTOCOL.md 4.4), and let the assistant set a timer, a one-off alarm or put a choice to
       the wearer (4.5). Adds the Muse app to the launcher and Quick Launch.
 
+config SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
+    bool "Spool in the external RAM"
+    default y
+    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
+    select RAM
+    help
+      Keeps the audio waiting for the receiver in 8 MiB of the SiP PSRAM
+      instead of the kernel heap: about an hour of continuous speech
+      instead of seconds, which held delivery needs (spool.h). Only while
+      recording to a receiver that places audio by STREAM_TIME. A boot
+      that followed a fault restart keeps the spool on the heap for its
+      first hour, so a fault in the memory's driver cannot restart the
+      watch more than once an hour.
+
+      Selecting RAM means the memory's driver powers it on, identifies it
+      and powers it off at every boot. The spool lays out its part of the
+      external RAM itself, so it needs SCRATCH_HEAP_SHARED left on.
+
 config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
     bool "External RAM trial"
     default y
@@ -69,14 +87,14 @@ config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
       microphone captures and writes a known pattern through a 1 MiB ring
       in it at the rate a spool would, reading every word back a turn of
       the ring later (memory_trial.h).
-      The recording does not use the memory: this measures whether it
-      holds data through hours of capture and what it costs the battery,
-      before anything depends on it. Settings shows the result and can
-      run a larger write-and-read-back check by hand.
+      The recording does not depend on it: this measures whether the
+      memory holds data through hours of capture and what it costs the
+      battery. Settings shows the result and can run a larger
+      write-and-read-back check by hand.
 
       Selecting RAM means the memory's driver powers it on, identifies it
-      and powers it off at every boot. The trial takes the whole of the
-      external RAM for itself, so it needs SCRATCH_HEAP_SHARED left on.
+      and powers it off at every boot. The trial lays out its part of the
+      external RAM itself, so it needs SCRATCH_HEAP_SHARED left on.
       It is off until switched on from Settings, and switches itself off
       after any fault restart until it is switched on there again.
 

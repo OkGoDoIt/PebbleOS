@@ -881,7 +881,9 @@ void test_audio_companion__initialize(void) {
   audio_companion_spool_test_set_heap_free_bytes(UINT32_MAX);
   s_trial_record_present = false;
   s_mic_drop_stats = (struct mic_source_drop_stats){0};
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
   audio_companion_memory_trial_test_reset();
+#endif
   memset(&s_fake_ram_state, 0, sizeof(s_fake_ram_state));
   fake_ram_set_get_result(0);
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
@@ -903,7 +905,9 @@ void test_audio_companion__initialize(void) {
 
 void test_audio_companion__cleanup(void) {
   audio_companion_test_reset();
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
   audio_companion_memory_trial_test_reset();
+#endif
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
   fake_system_task_callbacks_invoke_pending();
   prv_run_launcher_callbacks(); // frees what queued work owns
@@ -913,6 +917,8 @@ void test_audio_companion__cleanup(void) {
   fake_mutex_reset(false);
   fake_pbl_malloc_check_net_allocs();
   fake_pbl_malloc_clear_tracking();
+  // The spool and the trial each gave back every use of the external RAM they took.
+  cl_assert_equal_i(s_fake_ram_state.users, 0);
 }
 
 static bool s_phone_focus;
@@ -4483,46 +4489,49 @@ static uint32_t prv_run_drain_until_idle(void) {
   return slices;
 }
 
-// ---- External RAM trial (memory_trial.h) ----
-//
-// The trial rides on capture and must never be able to change it. Its own behaviour is covered in
-// test_audio_companion_memory_trial.c; these pin where the service drives it.
-
-#define TRIAL_WARMUP_FRAMES (30 * 50)
+// ---- Recording after boot ----
 
 static void prv_send_receiver_options(uint8_t token, uint32_t features, uint16_t max_hold_seconds);
 
 #define TEST_ALL_RECEIVER_FEATURES \
   (AUDIO_COMPANION_RECEIVER_FEATURE_WATCH_STATS | AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME)
 
-//! @param trial_on whether the wearer switches the trial on once the watch is up; the receiver
-//!                 is then also today's app, which asks for everything
-static void prv_start_recording_after_boot_with_trial(bool trial_on) {
+//! @param todays_app whether the receiver is today's app, which asks for everything (and so places
+//!                   audio by STREAM_TIME), or one from before RECEIVER_OPTIONS
+static void prv_start_recording_after_boot_for(bool todays_app) {
   audio_companion_handle_prefs_loaded();
-  if (trial_on) {
-    audio_companion_memory_trial_set_enabled(true);
-  }
   audio_companion_set_enabled(true);
   prv_subscribe(true, true);
   prv_authenticate();
-  if (trial_on) {
+  if (todays_app) {
     prv_send_receiver_options(0x30, TEST_ALL_RECEIVER_FEATURES, 0);
   }
   cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
 }
 
 static void prv_start_recording_after_boot(void) {
-  prv_start_recording_after_boot_with_trial(true);
+  prv_start_recording_after_boot_for(true);
 }
 
-void test_audio_companion__memory_trial_is_off_until_switched_on(void) {
-  prv_start_recording_after_boot_with_trial(false);
-  prv_feed_frames(TRIAL_WARMUP_FRAMES * 2);
-  cl_assert(!fake_ram_in_use());
-  cl_assert_equal_i(s_fake_ram_state.power_cycles, 0);
-  AudioCompanionMemoryTrialStatus status;
-  audio_companion_memory_trial_get_status(&status);
-  cl_assert_equal_i(status.state, AudioCompanionMemoryTrialStateOff);
+static bool prv_spool_is_external(void) {
+  AudioCompanionSpoolStats stats;
+  audio_companion_spool_get_stats(&stats);
+  return stats.external;
+}
+
+// ---- External RAM trial (memory_trial.h) ----
+//
+// The trial rides on capture and must never be able to change it. Its own behaviour is covered in
+// test_audio_companion_memory_trial.c; these pin where the service drives it, in the build that
+// has it (test_audio_companion_ptt).
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+#define TRIAL_WARMUP_FRAMES (30 * 50)
+
+//! Recording to today's app, and the wearer switches the trial on.
+static void prv_start_recording_with_the_trial_on(void) {
+  prv_start_recording_after_boot();
+  audio_companion_memory_trial_set_enabled(true);
 }
 
 static AudioCompanionMemoryTrialState prv_trial_state(void) {
@@ -4530,10 +4539,26 @@ static AudioCompanionMemoryTrialState prv_trial_state(void) {
   audio_companion_memory_trial_get_status(&status);
   return status.state;
 }
+#endif
+
+void test_audio_companion__memory_trial_is_off_until_switched_on(void) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  // The spool has the memory; the trial takes none of it.
+  prv_start_recording_after_boot();
+  prv_feed_frames(TRIAL_WARMUP_FRAMES * 2);
+  cl_assert(prv_spool_is_external());
+  AudioCompanionMemoryTrialStatus status;
+  audio_companion_memory_trial_get_status(&status);
+  cl_assert_equal_i(status.state, AudioCompanionMemoryTrialStateOff);
+  cl_assert_equal_i(status.sessions, 0);
+  cl_assert(status.written_bytes == 0);
+#endif
+}
 
 void test_audio_companion__memory_trial_writes_its_ring_only_while_recording(void) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
   // The spool has the memory from the start of the stream; the ring is the trial's own.
-  prv_start_recording_after_boot();
+  prv_start_recording_with_the_trial_on();
   cl_assert_equal_i(prv_trial_state(), AudioCompanionMemoryTrialStateWaiting);
 
   // Thirty seconds of spooled audio in, it starts writing at the spool's rate.
@@ -4554,10 +4579,12 @@ void test_audio_companion__memory_trial_writes_its_ring_only_while_recording(voi
   cl_assert_equal_i(prv_trial_state(), AudioCompanionMemoryTrialStateWaiting);
   prv_run_drain_until_idle();
   cl_assert(!fake_ram_in_use());
+#endif
 }
 
 void test_audio_companion__memory_trial_lets_go_when_another_client_takes_the_mic(void) {
-  prv_start_recording_after_boot();
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  prv_start_recording_with_the_trial_on();
   prv_feed_frames(TRIAL_WARMUP_FRAMES);
   cl_assert_equal_i(prv_trial_state(), AudioCompanionMemoryTrialStateRunning);
 
@@ -4567,11 +4594,13 @@ void test_audio_companion__memory_trial_lets_go_when_another_client_takes_the_mi
   cl_assert_equal_i(prv_trial_state(), AudioCompanionMemoryTrialStateWaiting);
   // The spool still holds audio the phone has not confirmed, so the memory itself stays on.
   cl_assert(fake_ram_in_use());
+#endif
 }
 
 void test_audio_companion__memory_trial_does_not_write_frames_skipped_as_silence(void) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
   s_pref_silence_mode = AudioCompanionSilenceModeAggressive;
-  prv_start_recording_after_boot();
+  prv_start_recording_with_the_trial_on();
   // Loud at the detector, so every frame is spooled and the trial gets its thirty seconds.
   prv_feed_frames_at_level(900, TRIAL_WARMUP_FRAMES);
   AudioCompanionMemoryTrialStatus before;
@@ -4592,9 +4621,11 @@ void test_audio_companion__memory_trial_does_not_write_frames_skipped_as_silence
   const uint64_t spooled_frames = quiet_frames - diag.suppressed_silence_frames;
   cl_assert(after.written_bytes - before.written_bytes == spooled_frames * 5 * sizeof(uint32_t));
   cl_assert_equal_i(after.bad_words, 0);
+#endif
 }
 
 void test_audio_companion__memory_trial_stays_off_after_a_fault_restart(void) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
   // The trial was on, and the watch then restarted on a fault.
   s_trial_record = (AudioCompanionMemoryTrialRecord){
     .version = AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION,
@@ -4605,7 +4636,8 @@ void test_audio_companion__memory_trial_stays_off_after_a_fault_restart(void) {
   s_last_reboot_reason = RebootReasonCode_Watchdog;
   s_last_reboot_reason_full.code = RebootReasonCode_Watchdog;
 
-  prv_start_recording_after_boot_with_trial(false);
+  // Neither the trial nor, in this first hour, the spool takes the memory.
+  prv_start_recording_after_boot();
   cl_assert_equal_i(s_trial_record.switch_state, AudioCompanionMemoryTrialSwitchStoppedAfterFault);
   prv_feed_frames(TRIAL_WARMUP_FRAMES * 2);
   cl_assert(!fake_ram_in_use());
@@ -4616,11 +4648,13 @@ void test_audio_companion__memory_trial_stays_off_after_a_fault_restart(void) {
   // The recording itself carried on.
   cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
   cl_assert(s_data_count > 0);
+#endif
 }
 
 void test_audio_companion__memory_that_will_not_power_does_not_touch_the_recording(void) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
   fake_ram_set_get_result(-5);
-  prv_start_recording_after_boot();
+  prv_start_recording_with_the_trial_on();
   const uint32_t sent_before = s_data_count;
   prv_feed_frames(TRIAL_WARMUP_FRAMES + 200);
   cl_assert(!fake_ram_in_use());
@@ -4631,6 +4665,7 @@ void test_audio_companion__memory_that_will_not_power_does_not_touch_the_recordi
   audio_companion_get_diagnostics(&diag);
   cl_assert_equal_i(diag.captured_frames, TRIAL_WARMUP_FRAMES + 200);
   cl_assert_equal_i(diag.dropped_overflow_frames, 0);
+#endif
 }
 
 // ---- Receiver options and watch statistics ----
@@ -4803,12 +4838,6 @@ void test_audio_companion__receiver_options_end_with_the_session(void) {
 
 // ---- Where the spool keeps its audio ----
 
-static bool prv_spool_is_external(void) {
-  AudioCompanionSpoolStats stats;
-  audio_companion_spool_get_stats(&stats);
-  return stats.external;
-}
-
 static void prv_low_battery(uint8_t percent) {
   s_battery_state = (BatteryChargeState){.charge_percent = percent};
   PebbleEvent event = {.type = PEBBLE_BATTERY_STATE_CHANGE_EVENT};
@@ -4823,18 +4852,69 @@ static void prv_checkpoint_through(uint8_t token, uint32_t sequence) {
   prv_send_control(buf, length);
 }
 
-void test_audio_companion__spool_is_on_the_heap_unless_the_memory_trial_is_on(void) {
-  prv_start_recording_after_boot_with_trial(false);
-  cl_assert(!prv_spool_is_external());
+void test_audio_companion__spool_needs_no_memory_trial(void) {
+  // The trial stopped itself after a fault some boots ago and was never switched back on. The
+  // spool used to ride on its switch; it takes the memory all the same.
+  s_trial_record = (AudioCompanionMemoryTrialRecord){
+    .version = AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION,
+    .switch_state = AudioCompanionMemoryTrialSwitchStoppedAfterFault,
+  };
+  s_trial_record_present = true;
+  prv_start_recording_after_boot();
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  cl_assert_equal_i(prv_trial_state(), AudioCompanionMemoryTrialStateStoppedAfterFault);
+#endif
+  cl_assert(prv_spool_is_external());
+  cl_assert(fake_ram_in_use());
   prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  cl_assert(prv_spool_is_external());
+  AudioCompanionDiagnostics diag;
+  audio_companion_get_diagnostics(&diag);
+  cl_assert_equal_i(diag.sent_frames, TEST_DRAIN_PUSH_FRAMES);
+}
+
+//! One slice of audio goes out and the receiver confirms all of it, leaving the spool empty.
+static void prv_send_and_confirm_a_slice(uint8_t token) {
+  AudioCompanionDiagnostics diag;
+  audio_companion_get_diagnostics(&diag);
+  prv_send_receiver_health(token); // keeps the session alive across a jump in time
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  prv_checkpoint_through((uint8_t)(token + 0x20),
+                         diag.captured_frames + TEST_DRAIN_PUSH_FRAMES - 1);
+  AudioCompanionSpoolStats stats;
+  audio_companion_spool_get_stats(&stats);
+  cl_assert_equal_i(stats.frames_queued, 0);
+}
+
+void test_audio_companion__spool_waits_an_hour_for_the_memory_after_a_fault_restart(void) {
+  // A fault in the memory's driver restarts the watch; at most once an hour.
+  s_last_reboot_reason = RebootReasonCode_Watchdog;
+  s_last_reboot_reason_full.code = RebootReasonCode_Watchdog;
+  prv_start_recording_after_boot();
   cl_assert(!prv_spool_is_external());
   cl_assert(!fake_ram_in_use());
+  // Without the room, a hold the receiver asks for (300 s) does not begin.
+  prv_send_receiver_options(0x31, TEST_ALL_RECEIVER_FEATURES, 300);
+  cl_assert(!stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+  prv_send_and_confirm_a_slice(0x41);
+  cl_assert(!prv_spool_is_external());
+
+  s_uptime_seconds = 60 * 60 - 1;
+  prv_send_and_confirm_a_slice(0x42);
+  cl_assert(!prv_spool_is_external());
+  cl_assert_equal_i(s_fake_ram_state.power_cycles, 0);
+
+  // An hour up: the next time the spool is empty it moves, and the hold begins.
+  s_uptime_seconds = 60 * 60;
+  prv_send_and_confirm_a_slice(0x43);
+  cl_assert(prv_spool_is_external());
+  cl_assert(fake_ram_in_use());
+  cl_assert(stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
 }
 
 void test_audio_companion__spool_keeps_to_the_heap_for_a_receiver_that_places_by_arrival(void) {
   // An app from before STREAM_TIME would file minutes of waiting audio at the wrong time.
   audio_companion_handle_prefs_loaded();
-  audio_companion_memory_trial_set_enabled(true);
   audio_companion_set_enabled(true);
   prv_subscribe(true, true);
   prv_authenticate();
@@ -4891,7 +4971,7 @@ void test_audio_companion__spool_keeps_to_the_heap_when_the_memory_will_not_powe
 }
 
 void test_audio_companion__what_is_held_goes_out_before_a_low_battery_pause(void) {
-  prv_start_recording_after_boot_with_trial(false);
+  prv_start_recording_after_boot_for(false);
   prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
   s_data_count = 0;
   // A few frames short of a slice are waiting when the battery runs low.
@@ -4918,7 +4998,7 @@ void test_audio_companion__what_is_held_goes_out_before_a_low_battery_pause(void
 }
 
 void test_audio_companion__a_pause_flush_the_receiver_refuses_stops_trying(void) {
-  prv_start_recording_after_boot_with_trial(false);
+  prv_start_recording_after_boot_for(false);
   prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
   s_notify_data_succeeds = false; // every send refused from here on
   prv_feed_frames(5);
@@ -4987,7 +5067,7 @@ void test_audio_companion__spool_in_the_external_ram_rides_out_a_long_outage(voi
 
   audio_companion_handle_disconnect();
   fake_system_task_callbacks_invoke_pending();
-  const uint32_t away_frames = 1500; // thirty seconds out of reach
+  const uint32_t away_frames = 3000; // a minute out of reach
   for (uint32_t i = 0; i < away_frames; i++) {
     prv_feed_frame();
   }
@@ -4996,6 +5076,7 @@ void test_audio_companion__spool_in_the_external_ram_rides_out_a_long_outage(voi
   audio_companion_spool_get_stats(&stats);
   cl_assert_equal_i(stats.dropped_overflow_frames, 0);
   cl_assert_equal_i(stats.frames_pending_send, away_frames);
+  cl_assert(stats.current_bytes > AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES); // several chunks
   cl_assert(s_mic_running);
 }
 
@@ -5181,7 +5262,7 @@ static uint32_t prv_data_frames_sent(void) {
   return frames;
 }
 
-//! Recording to today's app with the memory trial on, then the app asks to hold. The stream's
+//! Recording to today's app (the memory trial off), then the app asks to hold. The stream's
 //! announcement and the audio already waiting go out first; the hold begins after them.
 static uint32_t s_held_stream_id;
 
@@ -5293,8 +5374,11 @@ void test_audio_companion__asking_to_stop_holding_sends_what_was_held_at_once(vo
 }
 
 void test_audio_companion__no_hold_without_the_room_for_it(void) {
-  // Trial off: the spool is on the heap and holds seconds, so the request is ignored.
-  prv_start_recording_after_boot_with_trial(false);
+  // The memory will not power: the spool is on the heap and holds seconds, so the request is
+  // ignored.
+  fake_ram_set_get_result(-5);
+  prv_start_recording_after_boot();
+  cl_assert(!prv_spool_is_external());
   prv_send_receiver_options(0x40, TEST_ALL_RECEIVER_FEATURES, TEST_HOLD_S);
   cl_assert(!stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
   s_data_count = 0;

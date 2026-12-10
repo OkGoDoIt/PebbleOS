@@ -11,8 +11,9 @@
 //! Nothing has ever kept the SiP PSRAM powered and written to for hours on a wrist, so before any
 //! recording depends on it this runs the pattern a spool would: while the microphone captures, one
 //! record's worth of known words is written per spooled frame into a ring in the external RAM, and
-//! every word is read back before it is overwritten a full turn of the ring later. The recording
-//! does not use the memory. A check started by hand writes and reads back a larger block.
+//! every word is read back before it is overwritten a full turn of the ring later. The recording's
+//! spool has a region of its own (spool.h) and does not depend on the trial. A check started by
+//! hand writes and reads back a larger block.
 //!
 //! The read a turn later is the one that says the memory held its data. The read straight after a
 //! write only says the write was taken, and would say less still if the mapping were ever cached.
@@ -22,15 +23,8 @@
 //! deliberate restart, and a trial must never be able to turn one into a run of them. Nothing but
 //! the switch can start it: a record that is missing, unreadable or of another version means off.
 
-//! How the external RAM is laid out. The trial's ring is at its start and the hand-run check's
-//! block follows it (memory_trial.c); the spool's region is the service's (audio_companion.c).
-#ifndef AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET
-#define AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET (8U * 1024U * 1024U)
-#endif
-//! Two megabytes is about seventeen minutes of spooled audio.
-#ifndef AUDIO_COMPANION_EXTRAM_SPOOL_BYTES
-#define AUDIO_COMPANION_EXTRAM_SPOOL_BYTES (2U * 1024U * 1024U)
-#endif
+//! The trial's ring is at the start of the external RAM and the hand-run check's block follows it
+//! (memory_trial.c), below the spool's region (spool.h).
 
 typedef enum {
   //! Switched off by hand.

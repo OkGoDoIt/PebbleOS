@@ -5,6 +5,7 @@
 #include "pbl/kernel/mutex.h"
 #include "pbl/kernel/work.h"
 #include "pbl/logging/logging.h"
+#include "spool.h"
 
 #include <pbl/drivers/ram.h>
 #include <pbl/kernel/time.h>
@@ -34,6 +35,11 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 #ifndef AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES
 #define AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES (4U * 1024U * 1024U)
 #endif
+
+// Both may run while the spool holds audio in its region.
+_Static_assert(AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES + AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES <=
+                   AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET,
+               "the memory trial would write over the spool");
 
 //! What the spool adds to each frame (spool.c's record header), so the trial writes at its rate.
 #define RECORD_OVERHEAD_BYTES (14U)

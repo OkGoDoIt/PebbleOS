@@ -11,8 +11,8 @@
 // Spool geometry used below: heap chunks are 4096-byte allocations holding their
 // bookkeeping and packed records of (16-byte header + payload). With 50-byte
 // payloads each record is 66 bytes, so one heap chunk holds 61 frames (63 before
-// the record gained its 2-byte check). External chunks are 16 KB of pure data:
-// 248 frames. CONFIG defaults in host tests are min 8192 (2 chunks), max 131072
+// the record gained its 2-byte check). External chunks are 32 KB of pure data:
+// 496 frames. CONFIG defaults in host tests are min 8192 (2 chunks), max 131072
 // (32 chunks), reserve 32768.
 
 #define TEST_PAYLOAD_LEN         (50)
@@ -533,8 +533,8 @@ void test_audio_companion_spool__recycling_reports_only_the_unsent_tail(void) {
 // External backing
 
 #define EXT_CHUNK_BYTES      AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES
-#define EXT_SLOTS            (16)
-#define EXT_FRAMES_PER_CHUNK (EXT_CHUNK_BYTES / RECORD_BYTES) // 248
+#define EXT_SLOTS            (8)
+#define EXT_FRAMES_PER_CHUNK (EXT_CHUNK_BYTES / RECORD_BYTES) // 496
 #define EXT_CAPACITY_FRAMES  (EXT_SLOTS * EXT_FRAMES_PER_CHUNK)
 #define RECORD_SEQUENCE_AT   (0)
 #define RECORD_LENGTH_AT     (12)
@@ -712,51 +712,59 @@ void test_audio_companion_spool__external_full_drops_sent_frames_silently(void) 
   cl_assert(!audio_companion_spool_has_pending_gap());
 
   // Head chunk fully sent (and some of the next): recycling it is no loss.
-  for (int i = 0; i < 8; i++) {
-    cl_assert_equal_i(prv_drain_batch(1 << 20, NULL), 32); // 248..503 sent
+  const uint32_t batches = EXT_FRAMES_PER_CHUNK / 32 + 1;
+  for (uint32_t i = 0; i < batches; i++) {
+    cl_assert_equal_i(prv_drain_batch(1 << 20, NULL), 32);
   }
+  const uint32_t sent_through = EXT_FRAMES_PER_CHUNK + 32 * batches - 1;
+  const uint32_t sent_of_next = sent_through + 1 - 2 * EXT_FRAMES_PER_CHUNK;
   // Fill the recycled tail (it holds one frame), then one more recycles the head.
   prv_push_range(EXT_CAPACITY_FRAMES + 1, EXT_FRAMES_PER_CHUNK);
   stats = prv_stats();
   cl_assert_equal_i(stats.dropped_overflow_frames, EXT_FRAMES_PER_CHUNK - 128);
   cl_assert(!audio_companion_spool_has_pending_gap());
   cl_assert_equal_i(stats.frames_queued, EXT_CAPACITY_FRAMES - EXT_FRAMES_PER_CHUNK + 1);
-  cl_assert_equal_i(stats.frames_pending_send, stats.frames_queued - (504 - 496));
+  cl_assert_equal_i(stats.frames_pending_send, stats.frames_queued - sent_of_next);
 
   const uint32_t n = prv_drain_all();
   cl_assert_equal_i(n, stats.frames_pending_send);
-  prv_assert_delivered(0, 504, n);
+  prv_assert_delivered(0, sent_through + 1, n);
 }
 
 void test_audio_companion_spool__external_trim_rewind_and_batches_across_chunks(void) {
   prv_attach();
-  prv_push_range(0, 1000); // five chunks
+  const uint32_t total = 4 * EXT_FRAMES_PER_CHUNK + 8; // five chunks
+  prv_push_range(0, total);
 
+  // Past the first two chunks.
+  const uint32_t batches = 2 * EXT_FRAMES_PER_CHUNK / 32 + 4;
   uint32_t first_seq = 0;
-  for (uint32_t i = 0; i < 20; i++) {
+  for (uint32_t i = 0; i < batches; i++) {
     cl_assert_equal_i(prv_drain_batch(1 << 20, &first_seq), 32);
     cl_assert_equal_i(first_seq, i * 32); // contiguous across chunk boundaries
   }
 
-  audio_companion_spool_trim_through(500);
+  const uint32_t trim = 2 * EXT_FRAMES_PER_CHUNK + 4;
+  const uint32_t kept = total - 1 - trim;
+  audio_companion_spool_trim_through(trim);
   AudioCompanionSpoolStats stats = prv_stats();
-  cl_assert_equal_i(stats.frames_queued, 499);
-  cl_assert_equal_i(stats.frames_pending_send, 360);
+  cl_assert_equal_i(stats.frames_queued, kept);
+  cl_assert_equal_i(stats.frames_pending_send, total - 32 * batches);
   cl_assert_equal_i(stats.current_bytes, 3 * EXT_CHUNK_BYTES); // two emptied chunks released
 
   audio_companion_spool_rewind_unsent();
-  cl_assert_equal_i(audio_companion_spool_frames_pending_send(), 499);
-  cl_assert_equal_i(prv_drain_all(), 499);
-  prv_assert_delivered(0, 501, 499);
+  cl_assert_equal_i(audio_companion_spool_frames_pending_send(), kept);
+  cl_assert_equal_i(prv_drain_all(), kept);
+  prv_assert_delivered(0, trim + 1, kept);
 
   // Fully checkpointed: chunks go back to the region and are reused.
-  audio_companion_spool_trim_through(999);
+  audio_companion_spool_trim_through(total - 1);
   cl_assert_equal_i(prv_stats().frames_queued, 0);
-  prv_push_range(2000, EXT_CAPACITY_FRAMES);
+  prv_push_range(2 * total, EXT_CAPACITY_FRAMES);
   stats = prv_stats();
   cl_assert_equal_i(stats.dropped_overflow_frames, 0);
   cl_assert_equal_i(prv_drain_all(), EXT_CAPACITY_FRAMES);
-  prv_assert_delivered(0, 2000, EXT_CAPACITY_FRAMES);
+  prv_assert_delivered(0, 2 * total, EXT_CAPACITY_FRAMES);
 }
 
 void test_audio_companion_spool__external_reset_keeps_region(void) {
@@ -841,10 +849,11 @@ void test_audio_companion_spool__external_corrupt_payload_while_sending(void) {
   cl_assert_equal_i(stats.frames_pending_send, 0);
 
   // The truncated tail takes new frames and they deliver.
-  prv_push_range(1000, 50);
+  const uint32_t next = 4 * EXT_FRAMES_PER_CHUNK;
+  prv_push_range(next, 50);
   cl_assert_equal_i(prv_drain_all(), 50);
-  prv_assert_delivered(0, 1000, 50);
-  audio_companion_spool_trim_through(1049);
+  prv_assert_delivered(0, next, 50);
+  audio_companion_spool_trim_through(next + 49);
   cl_assert_equal_i(prv_stats().frames_queued, 0);
 }
 
@@ -890,14 +899,15 @@ void test_audio_companion_spool__external_corrupt_first_record_of_recycled_chunk
 void test_audio_companion_spool__external_corrupt_middle_record_of_recycled_chunk(void) {
   prv_attach();
   prv_push_range(0, 100);
-  prv_push_range(1000, EXT_FRAMES_PER_CHUNK - 100); // chunk 0 ends at 1147
+  prv_push_range(1000, EXT_FRAMES_PER_CHUNK - 100);
+  const uint32_t chunk_0_last = 1000 + EXT_FRAMES_PER_CHUNK - 100 - 1;
   prv_push_range(2000, EXT_CAPACITY_FRAMES - EXT_FRAMES_PER_CHUNK);
   const size_t ten = DATA_HEADER_SIZE + 10 * (sizeof(uint16_t) + TEST_PAYLOAD_LEN);
   cl_assert_equal_i(prv_drain_batch(ten, NULL), 10); // 0..9 sent
   prv_corrupt_length(prv_ext_record(0, 50));
 
   prv_push_one(9000); // recycles chunk 0
-  prv_assert_gap(10, 1147 - 10 + 1);
+  prv_assert_gap(10, chunk_0_last - 10 + 1);
   cl_assert(!audio_companion_spool_has_pending_gap());
 
   AudioCompanionSpoolStats stats = prv_stats();

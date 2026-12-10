@@ -37,8 +37,11 @@
 #include "system/version.h"
 
 #include <pbl/bluetooth/audio_companion.h>
-#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
 #include <pbl/drivers/ram.h>
+#if !defined(CONFIG_SCRATCH_HEAP_SHARED) && !defined(UNITTEST)
+#error "The spool lays out its part of the external RAM and cannot share it with the scratch heap"
+#endif
 #endif
 #include <pbl/kernel/time.h>
 #include <pebble/services/time.h>
@@ -103,12 +106,13 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! on the first refusal. The link never gets more than one over-sized slice before we retreat.
 //!
 //! 12 x (MTU-3) per 400 ms is ~7.6 KB/s, ~5x the ~1.4 KB/s the 16 kHz/20 ms Speex stream
-//! produces, and it is reached only after three consecutive clean slices (1.2 s). The spool holds
-//! at most CONFIG_AUDIO_COMPANION_SPOOL_MAX_BYTES (~98 s of audio), so the deepest possible
-//! backlog clears in under half a minute of bursting, after which the burst falls back to the
-//! base and the radio goes idle between slices again. Twelve is also where NimBLE's 12-block msys
-//! pool runs out, so a wider slice would only be refused. Steady-state streaming never leaves the
-//! base burst, so ordinary airtime and battery are unchanged.
+//! produces, and it is reached only after three consecutive clean slices (1.2 s). On the heap the
+//! spool holds at most CONFIG_AUDIO_COMPANION_SPOOL_MAX_BYTES (~98 s of audio), whose backlog
+//! clears in under half a minute of bursting; a full external spool (an hour) takes ten to fifteen
+//! minutes. Then the burst falls back to the base and the radio goes idle between slices again.
+//! Twelve is also where NimBLE's 12-block msys pool runs out, so a wider slice would only be
+//! refused. Steady-state streaming never leaves the base burst, so ordinary airtime and battery
+//! are unchanged.
 #define DRAIN_MAX_BATCHES_CATCH_UP (12)
 #define DRAIN_BURST_STEP           (2)
 //! Only widen once the backlog is deeper than a base slice can clear, so a single late frame
@@ -225,6 +229,9 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! this full: well before either has to drop anything.
 #define HOLD_SPOOL_BURST_PERCENT (50)
 #define HOLD_GAPS_BURST_PERCENT  (75)
+//! After a fault restart the spool keeps to the heap for this much uptime. Any failure in the
+//! external RAM's driver restarts the watch; this bounds a loop of them to one an hour.
+#define SPOOL_RAM_AFTER_FAULT_S (60 * 60)
 //! Silence suppression: how the watch decides nobody is talking.
 //!
 //! Two properties of the measured statistic, both easy to get wrong:
@@ -639,9 +646,12 @@ static struct pbl_delayed_work s_hold_timer = PBL_DELAYED_WORK_INITIALIZER(prv_h
 //! The bound receiver has said it places audio by STREAM_TIME. Outlives the link: it is while the
 //! receiver is away that audio waits, and only such a receiver can place what waited.
 static bool s_receiver_places_by_stream_time;
-#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
 static bool s_spool_holds_ram;  //!< the spool's chunks are in the external RAM, which we keep on
 static bool s_spool_ram_failed; //!< it would not power on or attach; not asked again this stream
+//! Uptime from which the spool may use the external RAM: 0 after a clean restart,
+//! SPOOL_RAM_AFTER_FAULT_S after a fault restart, never until this boot's reason is known.
+static uint32_t s_spool_ram_from_s = UINT32_MAX;
 #endif
 static uint32_t s_mic_conflicts;
 static uint32_t s_suppressed_silence_frames;
@@ -3109,21 +3119,22 @@ static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, b
 }
 
 //! Moves an EMPTY spool between the kernel heap and the external RAM. In the external RAM it
-//! holds minutes instead of seconds, so a receiver that is out of reach for a while loses
-//! nothing. It goes there only while capture runs, the memory trial is on (the same switch, and
-//! the same stop after a fault restart) and the receiver places audio by STREAM_TIME: one that
-//! places it by arrival would file minutes of waiting audio at the wrong time. It comes back as
-//! soon as a paused capture's audio has been confirmed, so the memory is not kept powered through
-//! a night with the microphone off; audio nobody has confirmed keeps it powered until it is.
+//! holds an hour instead of seconds, so audio can be held for bursts and a receiver that is out of
+//! reach for a while loses nothing. It goes there only while capture runs and the receiver places
+//! audio by STREAM_TIME (one that places it by arrival would file minutes of waiting audio at the
+//! wrong time), and not in the first hour after a fault restart. It comes back as soon as a paused
+//! capture's audio has been confirmed, so the memory is not kept powered through a night with the
+//! microphone off; audio nobody has confirmed keeps it powered until then.
 static void prv_update_spool_backing_locked(void) {
-#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
   AudioCompanionSpoolStats spool;
   audio_companion_spool_get_stats(&spool);
   if (spool.frames_queued != 0) {
     return; // what it holds cannot move
   }
   const bool want = s_stream_active && s_capture_wanted && !s_spool_ram_failed &&
-                    s_receiver_places_by_stream_time && audio_companion_memory_trial_is_on();
+                    s_receiver_places_by_stream_time &&
+                    time_get_uptime_seconds() >= s_spool_ram_from_s;
   if (want && !s_spool_holds_ram) {
     if (pbl_ram_get(EXTRAM) != 0) {
       s_spool_ram_failed = true;
@@ -3362,7 +3373,7 @@ static void prv_begin_stream_locked(void) {
   s_last_frame_end_ticks = pbl_uptime_ticks();
   prv_reset_silence_suppression_locked();
   audio_companion_spool_reset();
-#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
   s_spool_ram_failed = false; // a new stream asks the external RAM again
 #endif
   s_stream_active = true;
@@ -4340,8 +4351,12 @@ static void prv_record_boot_reboot_trace(void) {
 
   audio_companion_reboot_trace_save(&trace);
 
+  const bool restarted_on_fault = audio_companion_reboot_trace_is_error_reason(reason);
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_reboot_trace = trace;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
+  s_spool_ram_from_s = restarted_on_fault ? SPOOL_RAM_AFTER_FAULT_S : 0;
+#endif
   pbl_mutex_unlock(&s_lock);
 
   if (stand_down) {
@@ -4350,7 +4365,7 @@ static void prv_record_boot_reboot_trace(void) {
     prv_post_stand_down_alert();
   }
 
-  if (audio_companion_reboot_trace_is_error_reason(reason)) {
+  if (restarted_on_fault) {
     const AudioCompanionRebootTraceEntry *newest = audio_companion_reboot_trace_newest(&trace);
     const char *stuck = audio_companion_reboot_trace_stuck_task_name(newest);
     // Hashed logging allows at most two %s per line, so fold the missing-task case into one.
@@ -4363,14 +4378,17 @@ static void prv_record_boot_reboot_trace(void) {
                 " extra=0x%08" PRIx32 " (audio %s)",
                 detail.fault_pc, detail.fault_lr, detail.fault_extra,
                 enabled ? "enabled" : "disabled");
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
+    PBL_LOG_INFO("Audio companion: spool on the heap for the first %u s after a fault restart",
+                 (unsigned)SPOOL_RAM_AFTER_FAULT_S);
+#endif
   } else {
     PBL_LOG_INFO("Audio companion: previous restart reason: %s",
                  audio_companion_reboot_trace_reason_name(reason));
   }
 
   // After the trace: a fault restart since the trial was switched on is what switches it off.
-  audio_companion_memory_trial_boot(trace.total_error_reboots,
-                                    audio_companion_reboot_trace_is_error_reason(reason));
+  audio_companion_memory_trial_boot(trace.total_error_reboots, restarted_on_fault);
 }
 
 void audio_companion_init(void) {
@@ -4829,13 +4847,14 @@ struct pbl_delayed_work *audio_companion_test_get_ptt_quiet_timer(void) {
 void audio_companion_test_reset(void) {
   s_holds_speex_ref = false;
   audio_companion_spool_reset();
-#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
   if (s_spool_holds_ram) {
     audio_companion_spool_set_external_region(NULL, 0);
     pbl_ram_put(EXTRAM);
   }
   s_spool_holds_ram = false;
   s_spool_ram_failed = false;
+  s_spool_ram_from_s = UINT32_MAX;
 #endif
   s_receiver_gone_count = 0;
   s_stats_last_sent_s = 0;

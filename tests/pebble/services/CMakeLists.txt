@@ -539,16 +539,20 @@ pbl_clar_test(test_audio_companion_auth
   OVERRIDES dummy_board
 )
 
-# The external RAM trial against the fake memory, which forgets everything each time it is powered
-# on. A 4 KiB ring and a 64 KiB check block, so a test goes round the ring in a few hundred frames.
+# The fake external RAM, which forgets everything each time it is powered on: 512 KiB, with the
+# spool's region in its upper half as on the watch (eight 32 KB chunks).
+set(audio_companion_extram_defines
+  CONFIG_SCRATCH_HEAP_SIZE=524288
+  AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET=262144
+  AUDIO_COMPANION_EXTRAM_SPOOL_BYTES=262144
+)
+
+# The external RAM trial: a 4 KiB ring and a 64 KiB check block, so a test goes round the ring in
+# a few hundred frames.
 set(audio_companion_memory_trial_defines
   CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL=1
-  CONFIG_SCRATCH_HEAP_SIZE=262144
   AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES=4096
   AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES=65536
-  # The spool's region in the fake external RAM, clear of the ring and the check block.
-  AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET=131072
-  AUDIO_COMPANION_EXTRAM_SPOOL_BYTES=131072
 )
 
 pbl_clar_test(test_audio_companion_memory_trial
@@ -556,15 +560,17 @@ pbl_clar_test(test_audio_companion_memory_trial
     pebble/services/audio_companion/memory_trial.c
   DEFINES
     CONFIG_SERVICE_AUDIO_COMPANION=1
+    ${audio_companion_extram_defines}
     ${audio_companion_memory_trial_defines}
   OVERRIDES dummy_board
 )
 
+# The service with the spool in the external RAM and without the memory trial, which the spool must
+# not depend on.
 pbl_clar_test(test_audio_companion
   SOURCES
     pebble/services/audio_companion/audio_companion.c
     pebble/services/mic_manager/mic_manager.c
-    pebble/services/audio_companion/memory_trial.c
     pebble/services/audio_companion/protocol.c
     pebble/services/audio_companion/reboot_trace.c
     pebble/services/audio_companion/spool.c
@@ -572,12 +578,14 @@ pbl_clar_test(test_audio_companion
   DEFINES
     CONFIG_WATCHDOG=1
     CONFIG_SERVICE_AUDIO_COMPANION=1
-    ${audio_companion_memory_trial_defines}
+    CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
+    ${audio_companion_extram_defines}
   OVERRIDES dummy_board
 )
 
-# The same suite with push-to-talk and watch actions built in: every recording test must hold
-# unchanged with the second mic consumer present, and the push-to-talk tests run only here.
+# The same suite as the watch builds it, with push-to-talk, watch actions and the memory trial:
+# every recording test must hold unchanged with the second mic consumer and the trial present, and
+# the push-to-talk and trial tests run only here.
 pbl_clar_test(test_audio_companion_ptt
   SOURCE test_audio_companion.c
   SOURCES
@@ -593,6 +601,8 @@ pbl_clar_test(test_audio_companion_ptt
     CONFIG_WATCHDOG=1
     CONFIG_SERVICE_AUDIO_COMPANION_PTT=1
     CONFIG_SERVICE_AUDIO_COMPANION=1
+    CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
+    ${audio_companion_extram_defines}
     ${audio_companion_memory_trial_defines}
   OVERRIDES dummy_board
 )
