@@ -211,3 +211,31 @@ void test_mic_source__failed_start_and_heap_pressure_leave_capture_retryable(voi
   prv_dispatch_one();
   cl_assert_equal_i(s_delivered, 2);
 }
+
+void test_mic_source__counts_what_a_full_queue_and_the_device_lose(void) {
+  struct mic_source_drop_stats before;
+  struct mic_source_drop_stats after;
+  mic_source_get_drop_stats(&before);
+
+  cl_assert(mic_source_start(prv_frame, nullptr, s_frame, 320));
+  // The queue holds 320 ms: eight periods fill it, and nothing is taking them out.
+  for (int i = 0; i < 8; i++) {
+    prv_period(i);
+  }
+  mic_source_get_drop_stats(&after);
+  cl_assert_equal_i(after.dropped_ms, before.dropped_ms);
+
+  // The ninth has nowhere to go, so the oldest 40 ms are thrown away to make room.
+  prv_period(8);
+  mic_source_get_drop_stats(&after);
+  cl_assert_equal_i(after.dropped_ms - before.dropped_ms, 40);
+  cl_assert_equal_i(after.xruns, before.xruns);
+
+  // A period the device itself missed is counted apart.
+  int16_t *period = s_stream.buf;
+  const struct pbl_audio_pos missed = {.xrun = true};
+  s_stream.period_done(MIC, PBL_AUDIO_CAPTURE, period, &missed, s_stream.arg);
+  mic_source_get_drop_stats(&after);
+  cl_assert_equal_i(after.xruns - before.xruns, 1);
+  cl_assert_equal_i(after.dropped_ms - before.dropped_ms, 80);
+}

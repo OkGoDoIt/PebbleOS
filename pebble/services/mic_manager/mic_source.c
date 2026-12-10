@@ -63,6 +63,11 @@ static struct {
   size_t buffer_len;
 } s_src;
 
+// Samples the queue had no room for, and periods the device says it lost, since boot. Nothing
+// else shows either: the audio is spliced and the stream carries on.
+static volatile uint32_t s_dropped_bytes;
+static volatile uint32_t s_xruns;
+
 static void prv_dispatch(void *data);
 
 static void prv_schedule_from_isr(void) {
@@ -79,8 +84,12 @@ static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir di
   const uint16_t bytes = PERIOD_FRAMES * MIC_MANAGER_CHANNELS * sizeof(int16_t);
   const uint16_t space = circular_buffer_get_write_space_remaining(&s_src.fifo);
 
+  if (pos != nullptr && pos->xrun) {
+    s_xruns++;
+  }
   if (space < bytes) {
     circular_buffer_consume(&s_src.fifo, bytes - space);
+    s_dropped_bytes += bytes - space;
   }
   (void)circular_buffer_write(&s_src.fifo, period, bytes);
   (void)pbl_audio_period_ready(audio, dir, period);
@@ -229,4 +238,9 @@ void mic_source_stop(void) {
     prv_free_locked();
   }
   pbl_mutex_unlock(&s_src.lock);
+}
+
+void mic_source_get_drop_stats(struct mic_source_drop_stats *stats) {
+  stats->dropped_ms = s_dropped_bytes / (SAMPLES_PER_MS * MIC_MANAGER_CHANNELS * sizeof(int16_t));
+  stats->xruns = s_xruns;
 }
