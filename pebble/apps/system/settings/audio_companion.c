@@ -15,7 +15,9 @@
 #include "pbl/kernel/assert.h"
 #include "pebble/services/audio_companion.h"
 #include "resource/resource_ids.auto.h"
+#include "services/audio_companion/memory_trial.h"
 #include "services/audio_companion/reboot_trace.h"
+#include "services/mic_manager/mic_source.h"
 #include "window.h"
 
 #include <inttypes.h>
@@ -29,6 +31,10 @@ typedef enum {
   AudioCompanionSettingsRestarts,
   AudioCompanionSettingsSkipSilence,
   AudioCompanionSettingsReceiver,
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  AudioCompanionSettingsMemoryTrial,
+  AudioCompanionSettingsMemoryCheck,
+#endif
   AudioCompanionSettingsCount,
 } AudioCompanionSettingsItem;
 
@@ -110,7 +116,7 @@ static void prv_push_detail_dialog(const char *header, const char *text) {
 //! The dialog copies whatever it is handed (dialog_set_text() allocates to fit) and the expandable
 //! dialog scrolls, so DIALOG_MAX_MESSAGE_LEN is only a convention for callers -- these bodies get
 //! room to say the whole thing rather than being cut off mid-word.
-#define DETAIL_TEXT_MAX_LEN (512)
+#define DETAIL_TEXT_MAX_LEN (768)
 
 static void prv_format_duration(uint32_t seconds, char *buf, size_t buf_size);
 
@@ -190,7 +196,7 @@ static void prv_show_diagnostics(SettingsAudioCompanionData *data) {
   // reads far above high-passed in a quiet room, that is the answer. "Window" is how much of the
   // arming window is currently quiet, so a room that never quite arms shows a number stalling
   // short of the mode's bar rather than no evidence at all.
-  snprintf(
+  int written = snprintf(
       text, DETAIL_TEXT_MAX_LEN,
       "State: %s (%s)\nMic on: %s of %s\nHeartbeat: %" PRIu32 " ok %" PRIu32
       " lost"
@@ -207,6 +213,37 @@ static void prv_show_diagnostics(SettingsAudioCompanionData *data) {
       (unsigned)(diag.silence_quiet_permille / 10), diag.captured_frames, diag.sent_frames,
       diag.spool_bytes, diag.spool_high_water_bytes, diag.dropped_overflow_frames, diag.gap_records,
       diag.send_backpressure_events, diag.mic_conflicts, diag.kernel_heap_free_bytes);
+
+  // Audio the microphone's own queue lost before the service saw it. Nothing else reports it: the
+  // samples are dropped, the stream carries on, and the sample count falls behind the clock.
+  struct mic_source_drop_stats drops;
+  mic_source_get_drop_stats(&drops);
+  if (written > 0 && written < DETAIL_TEXT_MAX_LEN) {
+    written += snprintf(text + written, DETAIL_TEXT_MAX_LEN - written,
+                        "\nMic queue lost: %" PRIu32 " ms\nMic overruns: %" PRIu32,
+                        drops.dropped_ms, drops.xruns);
+  }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  AudioCompanionMemoryTrialStatus trial;
+  audio_companion_memory_trial_get_status(&trial);
+  if (written > 0 && written < DETAIL_TEXT_MAX_LEN) {
+    written +=
+        snprintf(text + written, DETAIL_TEXT_MAX_LEN - written,
+                 "\n\nMemory: %" PRIu32 " KiB\nTrial runs: %" PRIu32 "\nWrote: %" PRIu32
+                 " KiB\nRead back: %" PRIu32 " KiB\nBad words: %" PRIu32,
+                 trial.ram_bytes / 1024, trial.sessions, (uint32_t)(trial.written_bytes / 1024),
+                 (uint32_t)(trial.verified_bytes / 1024), trial.bad_words);
+  }
+  if (trial.bad_words > 0 && written > 0 && written < DETAIL_TEXT_MAX_LEN) {
+    char after[12];
+    prv_format_duration(trial.first_bad_uptime_s, after, sizeof(after));
+    written += snprintf(text + written, DETAIL_TEXT_MAX_LEN - written,
+                        "\nFirst at %08" PRIx32 " (%s)\n  wrote %08" PRIx32 "\n  read %08" PRIx32
+                        "\n  %s after boot",
+                        trial.first_bad_offset, trial.first_bad_was_held ? "held" : "fresh",
+                        trial.first_bad_expected, trial.first_bad_found, after);
+  }
+#endif
   prv_push_detail_dialog(pbl_i18n_noop("Diagnostics"), text);
   app_free(text);
 }
@@ -385,6 +422,9 @@ static void prv_draw_row_cb(SettingsCallbacks *context, GContext *ctx, const Lay
   char receiver_name[AUDIO_COMPANION_MAX_RECEIVER_NAME_BYTES + 1] = {0};
   char restarts_summary[24] = {0};
   char silence_summary[32] = {0};
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  char memory_summary[32] = {0};
+#endif
 
   switch ((AudioCompanionSettingsItem)row) {
     case AudioCompanionSettingsToggle:
@@ -456,6 +496,73 @@ static void prv_draw_row_cb(SettingsCallbacks *context, GContext *ctx, const Lay
           audio_companion_get_receiver_name(receiver_name, sizeof(receiver_name));
       subtitle = subtitle_is_composed ? receiver_name : pbl_i18n_noop("Not Paired");
       break;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+    case AudioCompanionSettingsMemoryTrial: {
+      title = pbl_i18n_noop("Memory Trial");
+      AudioCompanionMemoryTrialStatus trial;
+      audio_companion_memory_trial_get_status(&trial);
+      switch (trial.state) {
+        case AudioCompanionMemoryTrialStateOff:
+          subtitle = pbl_i18n_noop("Off");
+          break;
+        case AudioCompanionMemoryTrialStateStoppedAfterFault:
+          subtitle = pbl_i18n_noop("Off after a restart");
+          break;
+        case AudioCompanionMemoryTrialStateUnavailable:
+          subtitle = pbl_i18n_noop("Not available");
+          break;
+        case AudioCompanionMemoryTrialStateWaiting:
+        case AudioCompanionMemoryTrialStateRunning:
+          if (trial.written_bytes == 0) {
+            subtitle = pbl_i18n_noop("On, waiting for audio");
+            break;
+          }
+          // The two numbers that matter: how much has been through it, and whether any came
+          // back wrong.
+          snprintf(memory_summary, sizeof(memory_summary), "%s%" PRIu32 " MB, %" PRIu32 " bad",
+                   (trial.state == AudioCompanionMemoryTrialStateRunning) ? "On: " : "Waiting: ",
+                   (uint32_t)(trial.written_bytes / (1024 * 1024)), trial.bad_words);
+          subtitle = memory_summary;
+          subtitle_is_composed = true;
+          break;
+      }
+      break;
+    }
+    case AudioCompanionSettingsMemoryCheck: {
+      title = pbl_i18n_noop("Memory Check");
+      AudioCompanionMemoryTrialStatus trial;
+      audio_companion_memory_trial_get_status(&trial);
+      switch (trial.check_state) {
+        case AudioCompanionMemoryCheckNever:
+          subtitle = pbl_i18n_noop("Run now");
+          break;
+        case AudioCompanionMemoryCheckUnavailable:
+          subtitle = pbl_i18n_noop("Not available");
+          break;
+        case AudioCompanionMemoryCheckRunning:
+          snprintf(memory_summary, sizeof(memory_summary), "Checking %" PRIu32 "%%",
+                   trial.check_bytes
+                       ? (uint32_t)(((uint64_t)trial.check_done_bytes * 50) / trial.check_bytes)
+                       : 0);
+          subtitle = memory_summary;
+          subtitle_is_composed = true;
+          break;
+        case AudioCompanionMemoryCheckPassed:
+          snprintf(memory_summary, sizeof(memory_summary), "%" PRIu32 " MB OK, %" PRIu32 " ms",
+                   trial.check_bytes / (1024 * 1024), trial.check_busy_ms);
+          subtitle = memory_summary;
+          subtitle_is_composed = true;
+          break;
+        case AudioCompanionMemoryCheckFailed:
+          snprintf(memory_summary, sizeof(memory_summary), "%" PRIu32 " bad words",
+                   trial.check_bad_words);
+          subtitle = memory_summary;
+          subtitle_is_composed = true;
+          break;
+      }
+      break;
+    }
+#endif
     case AudioCompanionSettingsCount:
       break;
   }
@@ -491,6 +598,18 @@ static void prv_select_click_cb(SettingsCallbacks *context, uint16_t row) {
       }
       break;
     }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+    case AudioCompanionSettingsMemoryTrial:
+      audio_companion_memory_trial_set_enabled(!audio_companion_memory_trial_is_enabled());
+      settings_menu_reload_data(SettingsMenuItemAudioCompanion);
+      settings_menu_mark_dirty(SettingsMenuItemAudioCompanion);
+      break;
+    case AudioCompanionSettingsMemoryCheck:
+      // A second press while one runs does nothing; the row shows its progress.
+      audio_companion_memory_trial_start_check();
+      settings_menu_mark_dirty(SettingsMenuItemAudioCompanion);
+      break;
+#endif
     case AudioCompanionSettingsCount:
       break;
   }
