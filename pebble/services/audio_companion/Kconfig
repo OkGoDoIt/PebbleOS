@@ -65,9 +65,10 @@ config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
     depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
     select RAM
     help
-      Powers the SiP PSRAM and, while the microphone captures, writes a
-      known pattern through a 1 MiB ring in it at the rate a spool would,
-      reading every word back a turn of the ring later (memory_trial.h).
+      Once switched on from Settings, powers the SiP PSRAM while the
+      microphone captures and writes a known pattern through a 1 MiB ring
+      in it at the rate a spool would, reading every word back a turn of
+      the ring later (memory_trial.h).
       The recording does not use the memory: this measures whether it
       holds data through hours of capture and what it costs the battery,
       before anything depends on it. Settings shows the result and can
@@ -76,8 +77,8 @@ config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
       Selecting RAM means the memory's driver powers it on, identifies it
       and powers it off at every boot. The trial takes the whole of the
       external RAM for itself, so it needs SCRATCH_HEAP_SHARED left on.
-      It switches itself off after any fault restart until it is switched
-      on again from Settings.
+      It is off until switched on from Settings, and switches itself off
+      after any fault restart until it is switched on there again.
 
 config AUDIO_COMPANION_SPOOL_MIN_BYTES
     int "Audio companion spool floor (bytes)"

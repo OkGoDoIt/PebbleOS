@@ -14,16 +14,20 @@
 //! every word is read back before it is overwritten a full turn of the ring later. The recording
 //! does not use the memory. A check started by hand writes and reads back a larger block.
 //!
-//! The trial stops itself for good after any fault restart, until it is switched on again by hand:
-//! every failure in the memory's driver is a deliberate restart, and a trial must never be able to
-//! turn one into a run of them.
+//! The read a turn later is the one that says the memory held its data. The read straight after a
+//! write only says the write was taken, and would say less still if the mapping were ever cached.
+//!
+//! The trial is off until it is switched on by hand, and stops itself for good after any fault
+//! restart until it is switched on by hand again: every failure in the memory's driver is a
+//! deliberate restart, and a trial must never be able to turn one into a run of them. Nothing but
+//! the switch can start it: a record that is missing, unreadable or of another version means off.
 
 typedef enum {
   //! Switched off by hand.
   AudioCompanionMemoryTrialStateOff = 0,
   //! The watch restarted on a fault since the trial was switched on.
   AudioCompanionMemoryTrialStateStoppedAfterFault,
-  //! No external RAM, it would not power on, or the switch could not be read or saved.
+  //! No external RAM, it would not power on, or the switch could not be saved.
   AudioCompanionMemoryTrialStateUnavailable,
   //! Switched on, and the microphone is not capturing (or has only just started).
   AudioCompanionMemoryTrialStateWaiting,
@@ -35,7 +39,7 @@ typedef enum {
   AudioCompanionMemoryCheckRunning,
   AudioCompanionMemoryCheckPassed,
   AudioCompanionMemoryCheckFailed,
-  //! The memory is not there or would not power on.
+  //! The memory is not there or would not power on, or the check could not be queued.
   AudioCompanionMemoryCheckUnavailable,
 } AudioCompanionMemoryCheckState;
 
@@ -64,10 +68,18 @@ typedef struct {
   uint32_t check_busy_ms; //!< time spent writing and reading, without the pauses between slices
 } AudioCompanionMemoryTrialStatus;
 
+//! The switch as it is kept across restarts.
+typedef enum {
+  AudioCompanionMemoryTrialSwitchOff = 0,
+  AudioCompanionMemoryTrialSwitchOn = 1,
+  //! It was on when the watch restarted on a fault. Only the switch clears this.
+  AudioCompanionMemoryTrialSwitchStoppedAfterFault = 2,
+} AudioCompanionMemoryTrialSwitch;
+
 //! What survives a restart: the switch, and the fault count it was switched on at.
 typedef struct __attribute__((packed)) {
   uint8_t version;
-  uint8_t enabled;
+  uint8_t switch_state; //!< AudioCompanionMemoryTrialSwitch
   uint16_t armed_error_reboots;
 } AudioCompanionMemoryTrialRecord;
 
@@ -81,7 +93,8 @@ bool audio_companion_memory_trial_storage_save(const AudioCompanionMemoryTrialRe
 
 //! Once per boot, after the reboot trace has been recorded. Until then the trial does not run.
 //! @param total_error_reboots the trace's running count of fault restarts
-void audio_companion_memory_trial_boot(uint16_t total_error_reboots);
+//! @param restarted_on_fault whether this boot followed a fault restart
+void audio_companion_memory_trial_boot(uint16_t total_error_reboots, bool restarted_on_fault);
 
 //! The switch on the settings screen. Switching on starts over from the current fault count.
 void audio_companion_memory_trial_set_enabled(bool enabled);
@@ -108,7 +121,8 @@ void audio_companion_memory_trial_test_reset(void);
 
 #else // !CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
 
-static inline void audio_companion_memory_trial_boot(uint16_t total_error_reboots) {
+static inline void audio_companion_memory_trial_boot(uint16_t total_error_reboots,
+                                                     bool restarted_on_fault) {
 }
 static inline void audio_companion_memory_trial_capture_started(void) {
 }

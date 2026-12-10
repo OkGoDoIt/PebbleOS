@@ -4465,12 +4465,30 @@ void test_audio_companion__ptt_dictation_ends_a_question(void) {
 
 #define TRIAL_WARMUP_FRAMES (30 * 50)
 
-static void prv_start_recording_after_boot(void) {
+//! @param trial_on whether the wearer switches the trial on once the watch is up
+static void prv_start_recording_after_boot_with_trial(bool trial_on) {
   audio_companion_handle_prefs_loaded();
+  if (trial_on) {
+    audio_companion_memory_trial_set_enabled(true);
+  }
   audio_companion_set_enabled(true);
   prv_subscribe(true, true);
   prv_authenticate();
   cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+}
+
+static void prv_start_recording_after_boot(void) {
+  prv_start_recording_after_boot_with_trial(true);
+}
+
+void test_audio_companion__memory_trial_is_off_until_switched_on(void) {
+  prv_start_recording_after_boot_with_trial(false);
+  prv_feed_frames(TRIAL_WARMUP_FRAMES * 2);
+  cl_assert(!fake_ram_in_use());
+  cl_assert_equal_i(s_fake_ram_state.power_cycles, 0);
+  AudioCompanionMemoryTrialStatus status;
+  audio_companion_memory_trial_get_status(&status);
+  cl_assert_equal_i(status.state, AudioCompanionMemoryTrialStateOff);
 }
 
 void test_audio_companion__memory_trial_holds_the_memory_only_while_recording(void) {
@@ -4509,33 +4527,41 @@ void test_audio_companion__memory_trial_lets_go_when_another_client_takes_the_mi
 void test_audio_companion__memory_trial_does_not_write_frames_skipped_as_silence(void) {
   s_pref_silence_mode = AudioCompanionSilenceModeAggressive;
   prv_start_recording_after_boot();
-  prv_feed_frames(TRIAL_WARMUP_FRAMES);
+  // Loud at the detector, so every frame is spooled and the trial gets its thirty seconds.
+  prv_feed_frames_at_level(900, TRIAL_WARMUP_FRAMES);
   AudioCompanionMemoryTrialStatus before;
   audio_companion_memory_trial_get_status(&before);
+  cl_assert_equal_i(before.state, AudioCompanionMemoryTrialStateRunning);
 
-  // Quiet that the detector skips never reaches the spool, so it is not the trial's either.
-  prv_feed_frames_at_level(0, 20 * 50);
+  // Twenty seconds of quiet: the detector's window is spooled, and the rest is skipped. What is
+  // skipped never reaches the spool, so it is not the trial's to write either.
+  const uint32_t quiet_frames = 20 * 50;
+  prv_feed_frames_at_level(TEST_QUIET_LEVEL, quiet_frames);
   AudioCompanionDiagnostics diag;
   audio_companion_get_diagnostics(&diag);
   cl_assert(diag.suppressed_silence_frames > 0);
+  cl_assert(diag.suppressed_silence_frames < quiet_frames);
   AudioCompanionMemoryTrialStatus after;
   audio_companion_memory_trial_get_status(&after);
-  const uint64_t spooled_frames = (20 * 50) - diag.suppressed_silence_frames;
-  cl_assert(after.written_bytes - before.written_bytes <= spooled_frames * 20);
+  // The suite's encoder makes 4-byte frames: with the spool's 14-byte header, five words each.
+  const uint64_t spooled_frames = quiet_frames - diag.suppressed_silence_frames;
+  cl_assert(after.written_bytes - before.written_bytes == spooled_frames * 5 * sizeof(uint32_t));
+  cl_assert_equal_i(after.bad_words, 0);
 }
 
 void test_audio_companion__memory_trial_stays_off_after_a_fault_restart(void) {
   // The trial was on, and the watch then restarted on a fault.
   s_trial_record = (AudioCompanionMemoryTrialRecord){
     .version = AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION,
-    .enabled = 1,
+    .switch_state = AudioCompanionMemoryTrialSwitchOn,
     .armed_error_reboots = 0,
   };
   s_trial_record_present = true;
   s_last_reboot_reason = RebootReasonCode_Watchdog;
   s_last_reboot_reason_full.code = RebootReasonCode_Watchdog;
 
-  prv_start_recording_after_boot();
+  prv_start_recording_after_boot_with_trial(false);
+  cl_assert_equal_i(s_trial_record.switch_state, AudioCompanionMemoryTrialSwitchStoppedAfterFault);
   prv_feed_frames(TRIAL_WARMUP_FRAMES * 2);
   cl_assert(!fake_ram_in_use());
   cl_assert_equal_i(s_fake_ram_state.power_cycles, 0);

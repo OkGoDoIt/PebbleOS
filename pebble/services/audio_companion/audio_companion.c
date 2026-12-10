@@ -3797,7 +3797,8 @@ static void prv_record_boot_reboot_trace(void) {
   }
 
   // After the trace: a fault restart since the trial was switched on is what switches it off.
-  audio_companion_memory_trial_boot(trace.total_error_reboots);
+  audio_companion_memory_trial_boot(trace.total_error_reboots,
+                                    audio_companion_reboot_trace_is_error_reason(reason));
 }
 
 void audio_companion_init(void) {

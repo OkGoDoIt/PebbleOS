@@ -57,7 +57,6 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 static PBL_MUTEX_DEFINE(s_trial_lock);
 
 // The switch and what it was decided from at boot
-static bool s_enabled;
 static bool s_armed;
 static bool s_stopped_after_fault;
 static bool s_storage_failed;
@@ -166,7 +165,7 @@ static bool prv_start_session_locked(void) {
   s_sessions++;
   s_running = true;
   s_last_log_uptime_s = time_get_uptime_seconds();
-  PBL_LOG_INFO("Audio companion memory trial: started (session %" PRIu32 ")", s_sessions);
+  PBL_LOG_DBG("Audio companion memory trial: started (session %" PRIu32 ")", s_sessions);
   return true;
 }
 
@@ -176,9 +175,9 @@ static void prv_stop_session_locked(void) {
   }
   s_running = false;
   pbl_ram_put(EXTRAM);
-  PBL_LOG_INFO("Audio companion memory trial: stopped; %" PRIu32 " KiB written, %" PRIu32
-               " bad words this boot",
-               (uint32_t)(s_written_bytes / 1024U), s_bad_words);
+  PBL_LOG_DBG("Audio companion memory trial: stopped; %" PRIu32 " KiB written, %" PRIu32
+              " bad words this boot",
+              (uint32_t)(s_written_bytes / 1024U), s_bad_words);
 }
 
 //! Writes one frame's worth of words. Each is read back before it is overwritten, once the ring
@@ -216,29 +215,41 @@ static bool prv_ring_write_locked(uint32_t words) {
   return false;
 }
 
-void audio_companion_memory_trial_boot(uint16_t total_error_reboots) {
+//! Writes the switch, once more if the first try fails: a switch that is not on flash is the one
+//! thing that could let the trial run again without being asked.
+static bool prv_save_switch(const AudioCompanionMemoryTrialRecord *record) {
+  return audio_companion_memory_trial_storage_save(record) ||
+         audio_companion_memory_trial_storage_save(record);
+}
+
+void audio_companion_memory_trial_boot(uint16_t total_error_reboots, bool restarted_on_fault) {
   AudioCompanionMemoryTrialRecord record;
-  bool saved = true;
-  if (!audio_companion_memory_trial_storage_load(&record) ||
-      record.version != AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION) {
-    // The first boot of a firmware that has the trial: on, counting faults from here.
-    record = (AudioCompanionMemoryTrialRecord){
-      .version = AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION,
-      .enabled = 1,
-      .armed_error_reboots = total_error_reboots,
-    };
-    saved = audio_companion_memory_trial_storage_save(&record);
+  bool on = false;
+  bool stopped = false;
+  // No usable record means it was never switched on, or the record was lost: off either way.
+  if (audio_companion_memory_trial_storage_load(&record) &&
+      record.version == AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION) {
+    if (record.switch_state == AudioCompanionMemoryTrialSwitchStoppedAfterFault) {
+      stopped = true;
+    } else if (record.switch_state == AudioCompanionMemoryTrialSwitchOn) {
+      // Two signs of a fault since it was switched on, either of which is enough: this boot's own
+      // reason, and the trace's count having moved (which also covers a boot that could not record
+      // its verdict below).
+      stopped = restarted_on_fault || (record.armed_error_reboots != total_error_reboots);
+      on = !stopped;
+      if (stopped) {
+        // Keep the verdict itself, so it does not rest on the two counts staying apart.
+        record.switch_state = AudioCompanionMemoryTrialSwitchStoppedAfterFault;
+        (void)prv_save_switch(&record);
+      }
+    }
   }
 
   pbl_mutex_lock(&s_trial_lock, PBL_FOREVER);
   s_total_error_reboots = total_error_reboots;
-  // A switch that cannot be saved cannot be stopped by a restart either: leave the trial off.
-  s_storage_failed = !saved;
-  s_enabled = saved && (record.enabled != 0);
-  s_stopped_after_fault = s_enabled && (record.armed_error_reboots != total_error_reboots);
-  s_armed = s_enabled && !s_stopped_after_fault;
-  const bool stopped = s_stopped_after_fault;
-  const bool armed = s_armed;
+  s_storage_failed = false;
+  s_stopped_after_fault = stopped;
+  s_armed = on;
   pbl_mutex_unlock(&s_trial_lock);
 
   if (stopped) {
@@ -246,7 +257,7 @@ void audio_companion_memory_trial_boot(uint16_t total_error_reboots) {
         "Audio companion memory trial: off, the watch restarted on a fault since it was "
         "switched on");
   } else {
-    PBL_LOG_INFO("Audio companion memory trial: %s", armed ? "on" : "off");
+    PBL_LOG_INFO("Audio companion memory trial: %s", on ? "on" : "off");
   }
 }
 
@@ -254,19 +265,21 @@ void audio_companion_memory_trial_set_enabled(bool enabled) {
   pbl_mutex_lock(&s_trial_lock, PBL_FOREVER);
   const AudioCompanionMemoryTrialRecord record = {
     .version = AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION,
-    .enabled = enabled ? 1 : 0,
+    .switch_state =
+        enabled ? AudioCompanionMemoryTrialSwitchOn : AudioCompanionMemoryTrialSwitchOff,
     .armed_error_reboots = s_total_error_reboots,
   };
   pbl_mutex_unlock(&s_trial_lock);
 
   // Flash, so not under the lock the capture path takes for every frame.
-  const bool saved = audio_companion_memory_trial_storage_save(&record);
+  const bool saved = prv_save_switch(&record);
 
   pbl_mutex_lock(&s_trial_lock, PBL_FOREVER);
+  // Unsaved, "on" is refused: nothing on flash could stop it after a restart. Unsaved, "off"
+  // still holds until the next boot, and the row says the switch could not be saved.
   s_storage_failed = !saved;
-  s_enabled = enabled && saved;
   s_stopped_after_fault = false;
-  s_armed = s_enabled;
+  s_armed = enabled && saved;
   s_power_failed = false;
   s_warmup_frames = 0;
   if (!s_armed) {
@@ -324,6 +337,19 @@ void audio_companion_memory_trial_note_frame(size_t encoded_bytes) {
     // Building a notification allocates; not on the path that dispatches microphone frames.
     pbl_sys_work_call(prv_post_mismatch_alert, NULL);
   }
+}
+
+//! The next slice could not be queued: give the memory back, so it is not left powered with a
+//! check that will never finish.
+static void prv_abandon_check(void) {
+  pbl_mutex_lock(&s_trial_lock, PBL_FOREVER);
+  if (s_check_holds_ram) {
+    pbl_ram_put(EXTRAM);
+    s_check_holds_ram = false;
+  }
+  s_check_state = AudioCompanionMemoryCheckUnavailable;
+  pbl_mutex_unlock(&s_trial_lock);
+  PBL_LOG_WRN("Audio companion memory check: could not be queued");
 }
 
 static void prv_check_work(void *data) {
@@ -399,8 +425,8 @@ static void prv_check_work(void *data) {
                  (uint32_t)(s_check_busy_ticks * 1000U / PBL_TICK_HZ));
   }
   pbl_mutex_unlock(&s_trial_lock);
-  if (!done) {
-    pbl_sys_work_call(prv_check_work, NULL);
+  if (!done && !pbl_sys_work_call(prv_check_work, NULL)) {
+    prv_abandon_check();
   }
 }
 
@@ -417,7 +443,10 @@ bool audio_companion_memory_trial_start_check(void) {
   s_check_busy_ticks = 0;
   s_check_words = 0;
   pbl_mutex_unlock(&s_trial_lock);
-  pbl_sys_work_call(prv_check_work, NULL);
+  if (!pbl_sys_work_call(prv_check_work, NULL)) {
+    prv_abandon_check();
+    return false;
+  }
   return true;
 }
 
@@ -434,10 +463,10 @@ void audio_companion_memory_trial_get_status(AudioCompanionMemoryTrialStatus *st
   AudioCompanionMemoryTrialState state;
   if (s_storage_failed) {
     state = AudioCompanionMemoryTrialStateUnavailable;
-  } else if (!s_enabled) {
-    state = AudioCompanionMemoryTrialStateOff;
   } else if (s_stopped_after_fault) {
     state = AudioCompanionMemoryTrialStateStoppedAfterFault;
+  } else if (!s_armed) {
+    state = AudioCompanionMemoryTrialStateOff;
   } else if (s_power_failed || size == 0) {
     state = AudioCompanionMemoryTrialStateUnavailable;
   } else if (s_running) {
@@ -480,7 +509,6 @@ void audio_companion_memory_trial_test_reset(void) {
   if (s_check_holds_ram) {
     pbl_ram_put(EXTRAM);
   }
-  s_enabled = false;
   s_armed = false;
   s_stopped_after_fault = false;
   s_storage_failed = false;

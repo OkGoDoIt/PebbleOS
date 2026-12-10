@@ -3,7 +3,6 @@
 #include "clar.h"
 #include "fake_mutex.h"
 #include "fake_ram.h"
-#include "fake_sys_work.h"
 #include "services/audio_companion/memory_trial.h"
 #include "stubs_logging.h"
 
@@ -11,6 +10,7 @@
 #include <string.h>
 
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/work.h>
 
 // The suite builds the ring at 4 KiB and the check block at 64 KiB (see CMakeLists.txt), so a
 // test can go round the ring many times.
@@ -27,8 +27,38 @@ static uint64_t s_tick_step;
 
 static AudioCompanionMemoryTrialRecord s_stored;
 static bool s_have_stored;
-static bool s_save_succeeds;
+//! Saves that fail before one succeeds; negative for every save failing.
+static int s_save_failures;
 static int s_saves;
+
+// The background work queue, as a list a test runs by hand and can make refuse new work.
+#define MAX_QUEUED_WORK (8)
+static pbl_work_call_fn_t s_work[MAX_QUEUED_WORK];
+static int s_work_count;
+static bool s_work_refused;
+
+bool pbl_sys_work_call(pbl_work_call_fn_t cb, void *data) {
+  if (s_work_refused) {
+    return false;
+  }
+  cl_assert(s_work_count < MAX_QUEUED_WORK);
+  s_work[s_work_count++] = cb;
+  return true;
+}
+
+static void prv_run_work(int count) {
+  while (count-- > 0 && s_work_count > 0) {
+    const pbl_work_call_fn_t cb = s_work[0];
+    memmove(&s_work[0], &s_work[1], sizeof(s_work[0]) * (size_t)(--s_work_count));
+    cb(NULL);
+  }
+}
+
+static void prv_run_all_work(void) {
+  while (s_work_count > 0) {
+    prv_run_work(1);
+  }
+}
 
 uint32_t time_get_uptime_seconds(void) {
   return s_uptime_seconds;
@@ -49,7 +79,10 @@ bool audio_companion_memory_trial_storage_load(AudioCompanionMemoryTrialRecord *
 
 bool audio_companion_memory_trial_storage_save(const AudioCompanionMemoryTrialRecord *record) {
   s_saves++;
-  if (!s_save_succeeds) {
+  if (s_save_failures != 0) {
+    if (s_save_failures > 0) {
+      s_save_failures--;
+    }
     return false;
   }
   s_stored = *record;
@@ -69,9 +102,20 @@ static void prv_feed_frames(uint32_t count) {
   }
 }
 
-//! Boots with the trial on and capture running long enough for it to have taken the memory.
+static void prv_store(uint8_t version, AudioCompanionMemoryTrialSwitch switch_state,
+                      uint16_t armed_error_reboots) {
+  s_stored = (AudioCompanionMemoryTrialRecord){
+    .version = version,
+    .switch_state = switch_state,
+    .armed_error_reboots = armed_error_reboots,
+  };
+  s_have_stored = true;
+}
+
+//! Boots, switches the trial on by hand, and captures long enough for it to take the memory.
 static void prv_run(void) {
-  audio_companion_memory_trial_boot(0);
+  audio_companion_memory_trial_boot(0, false);
+  audio_companion_memory_trial_set_enabled(true);
   audio_companion_memory_trial_capture_started();
   prv_feed_frames(WARMUP_FRAMES);
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateRunning);
@@ -82,8 +126,10 @@ void test_audio_companion_memory_trial__initialize(void) {
   s_ticks = 0;
   s_tick_step = 0;
   s_have_stored = false;
-  s_save_succeeds = true;
+  s_save_failures = 0;
   s_saves = 0;
+  s_work_count = 0;
+  s_work_refused = false;
   memset(&s_stored, 0, sizeof(s_stored));
   audio_companion_memory_trial_test_reset();
   memset(&s_fake_ram_state, 0, sizeof(s_fake_ram_state));
@@ -92,13 +138,13 @@ void test_audio_companion_memory_trial__initialize(void) {
 
 void test_audio_companion_memory_trial__cleanup(void) {
   audio_companion_memory_trial_test_reset();
-  fake_sys_work_callbacks_cleanup();
   fake_mutex_reset(true);
 }
 
 // ---- The switch ----
 
 void test_audio_companion_memory_trial__does_nothing_before_the_boot_decision(void) {
+  prv_store(AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION, AudioCompanionMemoryTrialSwitchOn, 0);
   audio_companion_memory_trial_capture_started();
   prv_feed_frames(WARMUP_FRAMES * 2);
   cl_assert(!fake_ram_in_use());
@@ -106,24 +152,30 @@ void test_audio_companion_memory_trial__does_nothing_before_the_boot_decision(vo
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateOff);
 }
 
-void test_audio_companion_memory_trial__first_boot_switches_on_and_remembers_the_fault_count(void) {
-  audio_companion_memory_trial_boot(7);
+void test_audio_companion_memory_trial__is_off_until_switched_on_by_hand(void) {
+  // A watch that has never had the switch pressed has no record, and that means off.
+  audio_companion_memory_trial_boot(7, false);
+  cl_assert_equal_i(s_saves, 0);
+  cl_assert(!audio_companion_memory_trial_is_on());
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateOff);
+  audio_companion_memory_trial_capture_started();
+  prv_feed_frames(WARMUP_FRAMES * 2);
+  cl_assert(!fake_ram_in_use());
+  cl_assert_equal_i(s_fake_ram_state.power_cycles, 0);
+
+  // Switched on, it remembers the fault count it was switched on at.
+  audio_companion_memory_trial_set_enabled(true);
   cl_assert(s_have_stored);
   cl_assert_equal_i(s_stored.version, AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION);
-  cl_assert_equal_i(s_stored.enabled, 1);
+  cl_assert_equal_i(s_stored.switch_state, AudioCompanionMemoryTrialSwitchOn);
   cl_assert_equal_i(s_stored.armed_error_reboots, 7);
   cl_assert(audio_companion_memory_trial_is_on());
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateWaiting);
 }
 
 void test_audio_companion_memory_trial__an_ordinary_restart_leaves_it_on(void) {
-  s_stored = (AudioCompanionMemoryTrialRecord){
-    .version = AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION,
-    .enabled = 1,
-    .armed_error_reboots = 3
-  };
-  s_have_stored = true;
-  audio_companion_memory_trial_boot(3);
+  prv_store(AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION, AudioCompanionMemoryTrialSwitchOn, 3);
+  audio_companion_memory_trial_boot(3, false);
   cl_assert_equal_i(s_saves, 0); // nothing to write on a boot that changes nothing
   audio_companion_memory_trial_capture_started();
   prv_feed_frames(WARMUP_FRAMES);
@@ -131,16 +183,12 @@ void test_audio_companion_memory_trial__an_ordinary_restart_leaves_it_on(void) {
 }
 
 void test_audio_companion_memory_trial__a_fault_restart_stops_it_until_switched_on_by_hand(void) {
-  s_stored = (AudioCompanionMemoryTrialRecord){
-    .version = AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION,
-    .enabled = 1,
-    .armed_error_reboots = 3
-  };
-  s_have_stored = true;
+  prv_store(AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION, AudioCompanionMemoryTrialSwitchOn, 3);
 
-  // The fault count moved since it was switched on: whatever caused it, the trial stands down.
-  audio_companion_memory_trial_boot(4);
+  // Whatever caused the fault, the trial stands down, and writes that down.
+  audio_companion_memory_trial_boot(4, true);
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateStoppedAfterFault);
+  cl_assert_equal_i(s_stored.switch_state, AudioCompanionMemoryTrialSwitchStoppedAfterFault);
   // It reads as off, so the press that toggles it switches it back on, not off.
   cl_assert(!audio_companion_memory_trial_is_on());
   audio_companion_memory_trial_capture_started();
@@ -150,31 +198,97 @@ void test_audio_companion_memory_trial__a_fault_restart_stops_it_until_switched_
 
   // It stays down across further boots, clean or not.
   audio_companion_memory_trial_test_reset();
-  audio_companion_memory_trial_boot(4);
+  audio_companion_memory_trial_boot(4, false);
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateStoppedAfterFault);
+  audio_companion_memory_trial_test_reset();
+  audio_companion_memory_trial_boot(5, true);
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateStoppedAfterFault);
 
   // Switching it on by hand starts over from the count as it stands.
   audio_companion_memory_trial_set_enabled(true);
-  cl_assert_equal_i(s_stored.armed_error_reboots, 4);
+  cl_assert_equal_i(s_stored.switch_state, AudioCompanionMemoryTrialSwitchOn);
+  cl_assert_equal_i(s_stored.armed_error_reboots, 5);
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateWaiting);
   audio_companion_memory_trial_capture_started();
   prv_feed_frames(WARMUP_FRAMES);
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateRunning);
 }
 
-void test_audio_companion_memory_trial__a_switch_that_cannot_be_saved_stays_off(void) {
-  // A trial that could not record being switched on could not be stopped by a restart either.
-  s_save_succeeds = false;
-  audio_companion_memory_trial_boot(0);
-  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateUnavailable);
-  cl_assert(!audio_companion_memory_trial_is_on());
+void test_audio_companion_memory_trial__either_sign_of_a_fault_is_enough(void) {
+  // The boot says it followed a fault, though the trace could not save its count.
+  prv_store(AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION, AudioCompanionMemoryTrialSwitchOn, 3);
+  audio_companion_memory_trial_boot(3, true);
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateStoppedAfterFault);
+
+  // The count moved, though this boot itself was clean: the faulting boot never got this far.
+  audio_companion_memory_trial_test_reset();
+  prv_store(AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION, AudioCompanionMemoryTrialSwitchOn, 3);
+  audio_companion_memory_trial_boot(4, false);
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateStoppedAfterFault);
+  cl_assert_equal_i(s_stored.switch_state, AudioCompanionMemoryTrialSwitchStoppedAfterFault);
+}
+
+void test_audio_companion_memory_trial__a_stop_that_cannot_be_saved_still_holds_this_boot(void) {
+  prv_store(AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION, AudioCompanionMemoryTrialSwitchOn, 3);
+  s_save_failures = -1;
+  audio_companion_memory_trial_boot(4, true);
+  cl_assert_equal_i(s_saves, 2); // tried, and once more
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateStoppedAfterFault);
   audio_companion_memory_trial_capture_started();
   prv_feed_frames(WARMUP_FRAMES * 2);
   cl_assert(!fake_ram_in_use());
 
+  // And the moved count keeps it stopped at the next boot, with the record still saying "on".
+  audio_companion_memory_trial_test_reset();
+  audio_companion_memory_trial_boot(4, false);
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateStoppedAfterFault);
+}
+
+void test_audio_companion_memory_trial__a_lost_record_means_off_not_a_fresh_start(void) {
+  // The record went with whatever restarted the watch. Nothing switches the trial on but a press.
+  audio_companion_memory_trial_boot(4, true);
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateOff);
+  audio_companion_memory_trial_capture_started();
+  prv_feed_frames(WARMUP_FRAMES * 2);
+  cl_assert(!fake_ram_in_use());
+  cl_assert(!s_have_stored);
+
+  audio_companion_memory_trial_test_reset();
+  audio_companion_memory_trial_boot(4, false);
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateOff);
+}
+
+void test_audio_companion_memory_trial__a_record_it_cannot_read_means_off(void) {
+  prv_store(AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION + 1, AudioCompanionMemoryTrialSwitchOn, 0);
+  audio_companion_memory_trial_boot(0, false);
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateOff);
+
+  audio_companion_memory_trial_test_reset();
+  prv_store(AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION, 9, 0);
+  audio_companion_memory_trial_boot(0, false);
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateOff);
+  audio_companion_memory_trial_capture_started();
+  prv_feed_frames(WARMUP_FRAMES * 2);
+  cl_assert(!fake_ram_in_use());
+}
+
+void test_audio_companion_memory_trial__a_switch_that_cannot_be_saved_is_refused(void) {
+  // A trial that could not record being switched on could not be stopped by a restart either.
+  s_save_failures = -1;
+  audio_companion_memory_trial_boot(0, false);
   audio_companion_memory_trial_set_enabled(true);
+  cl_assert_equal_i(s_saves, 2);
   cl_assert(!audio_companion_memory_trial_is_on());
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateUnavailable);
+  audio_companion_memory_trial_capture_started();
+  prv_feed_frames(WARMUP_FRAMES * 2);
+  cl_assert(!fake_ram_in_use());
+
+  // One failed write is not the end of it: the second try is enough.
+  s_save_failures = 1;
+  audio_companion_memory_trial_set_enabled(true);
+  cl_assert(audio_companion_memory_trial_is_on());
+  cl_assert_equal_i(s_stored.switch_state, AudioCompanionMemoryTrialSwitchOn);
 }
 
 void test_audio_companion_memory_trial__switched_off_by_hand_stays_off_and_lets_go(void) {
@@ -182,21 +296,34 @@ void test_audio_companion_memory_trial__switched_off_by_hand_stays_off_and_lets_
   cl_assert(fake_ram_in_use());
   audio_companion_memory_trial_set_enabled(false);
   cl_assert(!fake_ram_in_use());
-  cl_assert_equal_i(s_stored.enabled, 0);
+  cl_assert_equal_i(s_stored.switch_state, AudioCompanionMemoryTrialSwitchOff);
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateOff);
   prv_feed_frames(WARMUP_FRAMES * 2);
   cl_assert(!fake_ram_in_use());
 
   // And off is what the next boot finds.
   audio_companion_memory_trial_test_reset();
-  audio_companion_memory_trial_boot(0);
+  audio_companion_memory_trial_boot(0, false);
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateOff);
+}
+
+void test_audio_companion_memory_trial__switching_off_takes_effect_even_unsaved(void) {
+  prv_run();
+  s_save_failures = -1;
+  audio_companion_memory_trial_set_enabled(false);
+  cl_assert(!fake_ram_in_use());
+  cl_assert(!audio_companion_memory_trial_is_on());
+  // The row says the switch could not be saved, since the next boot will find it on.
+  cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateUnavailable);
+  prv_feed_frames(WARMUP_FRAMES * 2);
+  cl_assert(!fake_ram_in_use());
 }
 
 // ---- When it holds the memory ----
 
 void test_audio_companion_memory_trial__takes_the_memory_only_after_thirty_seconds_of_audio(void) {
-  audio_companion_memory_trial_boot(0);
+  audio_companion_memory_trial_boot(0, false);
+  audio_companion_memory_trial_set_enabled(true);
   audio_companion_memory_trial_capture_started();
   prv_feed_frames(WARMUP_FRAMES - 1);
   cl_assert(!fake_ram_in_use());
@@ -211,7 +338,8 @@ void test_audio_companion_memory_trial__takes_the_memory_only_after_thirty_secon
 
 void test_audio_companion_memory_trial__short_listens_never_power_the_memory(void) {
   // A still watch at night listens for six seconds every two minutes.
-  audio_companion_memory_trial_boot(0);
+  audio_companion_memory_trial_boot(0, false);
+  audio_companion_memory_trial_set_enabled(true);
   for (int i = 0; i < 50; i++) {
     audio_companion_memory_trial_capture_started();
     prv_feed_frames(6 * 50);
@@ -242,7 +370,8 @@ void test_audio_companion_memory_trial__lets_go_of_the_memory_when_capture_stops
 
 void test_audio_companion_memory_trial__memory_that_will_not_power_is_left_alone(void) {
   fake_ram_set_get_result(-EIO);
-  audio_companion_memory_trial_boot(0);
+  audio_companion_memory_trial_boot(0, false);
+  audio_companion_memory_trial_set_enabled(true);
   audio_companion_memory_trial_capture_started();
   prv_feed_frames(WARMUP_FRAMES * 3);
   cl_assert(!fake_ram_in_use());
@@ -275,7 +404,7 @@ void test_audio_companion_memory_trial__writes_a_frame_at_a_time_and_reads_every
   cl_assert(status.written_bytes == (uint64_t)(frames + 1) * WORDS_PER_FRAME * sizeof(uint32_t));
   cl_assert(status.verified_bytes > status.written_bytes + (RING_WORDS * sizeof(uint32_t)));
   cl_assert_equal_i(status.bad_words, 0);
-  cl_assert_equal_i(fake_sys_work_count_callbacks(), 0);
+  cl_assert_equal_i(s_work_count, 0);
 }
 
 void test_audio_companion_memory_trial__a_word_that_changed_while_held_is_caught(void) {
@@ -301,7 +430,7 @@ void test_audio_companion_memory_trial__a_word_that_changed_while_held_is_caught
   cl_assert(status.first_bad_was_held);
   cl_assert_equal_i(status.first_bad_uptime_s, 100);
   // Said once, off the capture path, and the trial carries on counting.
-  cl_assert_equal_i(fake_sys_work_count_callbacks(), 1);
+  cl_assert_equal_i(s_work_count, 1);
   cl_assert_equal_i(status.state, AudioCompanionMemoryTrialStateRunning);
 }
 
@@ -313,7 +442,7 @@ void test_audio_companion_memory_trial__only_the_first_bad_word_raises_an_alert(
   const AudioCompanionMemoryTrialStatus status = prv_status();
   cl_assert_equal_i(status.bad_words, 16);
   cl_assert_equal_i(status.first_bad_offset, 0);
-  cl_assert_equal_i(fake_sys_work_count_callbacks(), 1);
+  cl_assert_equal_i(s_work_count, 1);
 }
 
 void test_audio_companion_memory_trial__a_new_session_does_not_trust_what_the_last_left(void) {
@@ -331,11 +460,11 @@ void test_audio_companion_memory_trial__a_new_session_does_not_trust_what_the_la
 // ---- The hand-run check ----
 
 void test_audio_companion_memory_trial__check_writes_a_block_and_reads_it_back(void) {
-  audio_companion_memory_trial_boot(0);
+  audio_companion_memory_trial_boot(0, false);
   cl_assert_equal_i(prv_status().check_state, AudioCompanionMemoryCheckNever);
   cl_assert(audio_companion_memory_trial_start_check());
   cl_assert_equal_i(prv_status().check_state, AudioCompanionMemoryCheckRunning);
-  fake_sys_work_callbacks_invoke_pending();
+  prv_run_all_work();
 
   const AudioCompanionMemoryTrialStatus status = prv_status();
   cl_assert_equal_i(status.check_state, AudioCompanionMemoryCheckPassed);
@@ -349,18 +478,18 @@ void test_audio_companion_memory_trial__check_runs_in_slices_and_reports_progres
   // Each look at the clock moves it past a slice, so every pass does one block and yields.
   s_tick_step = PBL_TICK_HZ / 100;
   cl_assert(audio_companion_memory_trial_start_check());
-  fake_sys_work_callbacks_invoke(1);
+  prv_run_work(1);
   AudioCompanionMemoryTrialStatus status = prv_status();
   cl_assert_equal_i(status.check_state, AudioCompanionMemoryCheckRunning);
   cl_assert_equal_i(status.check_done_bytes, 256 * sizeof(uint32_t));
-  cl_assert_equal_i(fake_sys_work_count_callbacks(), 1);
+  cl_assert_equal_i(s_work_count, 1);
   cl_assert(fake_ram_in_use());
 
   // A second press while it runs changes nothing.
   cl_assert(!audio_companion_memory_trial_start_check());
-  cl_assert_equal_i(fake_sys_work_count_callbacks(), 1);
+  cl_assert_equal_i(s_work_count, 1);
 
-  fake_sys_work_callbacks_invoke_pending();
+  prv_run_all_work();
   status = prv_status();
   cl_assert_equal_i(status.check_state, AudioCompanionMemoryCheckPassed);
   cl_assert(status.check_busy_ms > 0);
@@ -371,10 +500,10 @@ void test_audio_companion_memory_trial__check_catches_a_word_that_changed(void) 
   s_tick_step = PBL_TICK_HZ / 100;
   cl_assert(audio_companion_memory_trial_start_check());
   // Run the whole write pass, one block a slice, then change a word before it is read back.
-  fake_sys_work_callbacks_invoke(CHECK_WORDS / 256);
+  prv_run_work(CHECK_WORDS / 256);
   cl_assert_equal_i(prv_status().check_done_bytes, AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES);
   s_fake_ram_mem[AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES + 4000] ^= 0x40;
-  fake_sys_work_callbacks_invoke_pending();
+  prv_run_all_work();
 
   const AudioCompanionMemoryTrialStatus status = prv_status();
   cl_assert_equal_i(status.check_state, AudioCompanionMemoryCheckFailed);
@@ -383,7 +512,7 @@ void test_audio_companion_memory_trial__check_catches_a_word_that_changed(void) 
 
   // And it can be run again.
   cl_assert(audio_companion_memory_trial_start_check());
-  fake_sys_work_callbacks_invoke_pending();
+  prv_run_all_work();
   cl_assert_equal_i(prv_status().check_state, AudioCompanionMemoryCheckPassed);
 }
 
@@ -391,7 +520,7 @@ void test_audio_companion_memory_trial__check_leaves_the_ring_alone(void) {
   prv_run();
   prv_feed_frames((RING_WORDS / 2) / WORDS_PER_FRAME);
   cl_assert(audio_companion_memory_trial_start_check());
-  fake_sys_work_callbacks_invoke_pending();
+  prv_run_all_work();
   cl_assert_equal_i(prv_status().check_state, AudioCompanionMemoryCheckPassed);
   // The ring still holds the memory, and what it wrote before the check is intact a turn later.
   cl_assert(fake_ram_in_use());
@@ -402,7 +531,34 @@ void test_audio_companion_memory_trial__check_leaves_the_ring_alone(void) {
 void test_audio_companion_memory_trial__check_says_so_when_the_memory_will_not_power(void) {
   fake_ram_set_get_result(-EIO);
   cl_assert(audio_companion_memory_trial_start_check());
-  fake_sys_work_callbacks_invoke_pending();
+  prv_run_all_work();
   cl_assert_equal_i(prv_status().check_state, AudioCompanionMemoryCheckUnavailable);
+  cl_assert(!fake_ram_in_use());
+}
+
+void test_audio_companion_memory_trial__check_that_cannot_be_queued_gives_the_memory_back(void) {
+  // Refused at the start: nothing has the memory, and the row says so.
+  s_work_refused = true;
+  cl_assert(!audio_companion_memory_trial_start_check());
+  cl_assert_equal_i(prv_status().check_state, AudioCompanionMemoryCheckUnavailable);
+  cl_assert(!fake_ram_in_use());
+
+  // Refused part way through: the slice that could not queue the next one lets go of the memory.
+  s_work_refused = false;
+  s_tick_step = PBL_TICK_HZ / 100;
+  cl_assert(audio_companion_memory_trial_start_check());
+  prv_run_work(1);
+  cl_assert(fake_ram_in_use());
+  s_work_refused = true;
+  prv_run_work(1);
+  cl_assert_equal_i(s_work_count, 0);
+  cl_assert_equal_i(prv_status().check_state, AudioCompanionMemoryCheckUnavailable);
+  cl_assert(!fake_ram_in_use());
+
+  // And a later press runs it through.
+  s_work_refused = false;
+  cl_assert(audio_companion_memory_trial_start_check());
+  prv_run_all_work();
+  cl_assert_equal_i(prv_status().check_state, AudioCompanionMemoryCheckPassed);
   cl_assert(!fake_ram_in_use());
 }
