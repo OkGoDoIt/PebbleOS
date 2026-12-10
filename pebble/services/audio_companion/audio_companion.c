@@ -221,6 +221,10 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! The longest a watch-side pause keeps draining what is held. What is still left then waits in
 //! the spool for capture to resume, rather than waking the watch for a receiver that refuses it.
 #define PAUSE_FLUSH_MAX_S (120)
+//! A hold ends early once the spool is this full (percent of its room), or the pending-gap table
+//! this full: well before either has to drop anything.
+#define HOLD_SPOOL_BURST_PERCENT (50)
+#define HOLD_GAPS_BURST_PERCENT  (75)
 //! Silence suppression: how the watch decides nobody is talking.
 //!
 //! Two properties of the measured statistic, both easy to get wrong:
@@ -591,7 +595,10 @@ static bool s_silence_probe_outstanding;  //!< a suppressed-silence probe is awa
 
 // Policy inputs
 static bool s_mic_conflict_active;
-static bool s_receiver_pause_requested;
+static bool s_receiver_pause_requested; //!< by PAUSE_REQUEST, until RESUME_REQUEST
+//! By the receiver flags of its checkpoints (storage); kept apart so that the checkpoints of a
+//! paused stream's flush cannot lift a pause the receiver asked for.
+static bool s_receiver_flags_pause;
 static bool s_low_battery;
 static bool s_pause_stationary_enabled;
 static bool s_pause_low_power_enabled;
@@ -611,6 +618,24 @@ static uint32_t s_stats_last_sent_s;
 static uint32_t s_stream_time_last_sent_s;
 //! Uptime at which a pause's flush gives up (prv_pause_drain_locked), 0 when none is running.
 static uint32_t s_pause_flush_until_s;
+//! A stream that is to end once what it holds has gone out (prv_end_stream_after_flush_locked):
+//! its stop reason, 0 when none.
+static uint8_t s_stream_end_reason;
+
+// Held delivery: the receiver asked for audio at most every max_hold_seconds (RECEIVER_OPTIONS).
+static bool s_bursting;           //!< what was held is going out
+static bool s_burst_heard;        //!< the receiver has said something since the burst began
+static bool s_burst_post_pending; //!< the mic path asked for an early burst
+static uint32_t s_hold_armed_s;   //!< max_hold_seconds the hold timer was armed with
+static bool s_any_sent;           //!< this stream has sent a frame
+static uint32_t s_highest_sent_sequence;
+static uint64_t s_burst_started_ms; //!< uptime ms
+static uint32_t s_hold_started_s;   //!< uptime s the current hold began, 0 when not holding
+static uint32_t s_bursts;           //!< since boot
+static uint32_t s_longest_burst_ms; //!< since boot
+static uint32_t s_longest_hold_s;   //!< since boot
+static void prv_hold_timer_cb(struct pbl_work *work);
+static struct pbl_delayed_work s_hold_timer = PBL_DELAYED_WORK_INITIALIZER(prv_hold_timer_cb);
 //! The bound receiver has said it places audio by STREAM_TIME. Outlives the link: it is while the
 //! receiver is away that audio waits, and only such a receiver can place what waited.
 static bool s_receiver_places_by_stream_time;
@@ -663,6 +688,14 @@ static bool s_stood_down_at_boot;
 static void prv_reevaluate_locked(void);
 static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, bool force);
 static void prv_send_stream_time_locked(bool force);
+static bool prv_hold_wanted_locked(void);
+static bool prv_holding_locked(void);
+static void prv_update_hold_locked(void);
+static void prv_begin_burst_locked(void);
+static void prv_begin_burst_system_task_cb(void *data);
+static bool prv_end_stream_after_flush_locked(uint8_t stop_reason);
+static void prv_finish_flush_locked(void);
+static void prv_end_stream_locked(uint8_t stop_reason);
 static void prv_update_spool_backing_locked(void);
 static void prv_drain_system_task_cb(void *data);
 static void prv_post_drain_cb(void);
@@ -1059,6 +1092,7 @@ static bool prv_maybe_suppress_silence_locked(const int16_t *samples, size_t sam
 //! arrives. Clears a tripped liveness watchdog.
 static void prv_note_receiver_activity_locked(void) {
   s_last_receiver_activity_ms = prv_uptime_ms();
+  s_burst_heard = true;
   s_offline_since_ms = 0;
   // BUG: this used to assign TIMER_INVALID_ID to the power-save listen and capture-retry handles.
   // That does not stop a timer, it forgets one. The timer stayed scheduled and its slot in
@@ -2336,6 +2370,9 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
   }
   if (recording && suppressed && !ptt) {
     const bool park_suppressed = prv_note_offline_frame_locked();
+    if (prv_holding_locked()) {
+      schedule_drain = false; // the quiet's gap waits for the burst like the audio does
+    }
     pbl_mutex_unlock(&s_lock);
     if (schedule_drain) {
       prv_post_drain_cb();
@@ -2361,6 +2398,7 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
   bool schedule_park = false;
   bool post_loss_alert = false;
   bool spooled = false;
+  bool post_burst = false;
   if (recording && suppressed) {
     schedule_park = prv_note_offline_frame_locked();
   } else if (recording) {
@@ -2379,7 +2417,23 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
                        (audio_companion_spool_frames_pending_send() >= DRAIN_PUSH_THRESHOLD_FRAMES);
     }
     schedule_park = prv_note_offline_frame_locked();
-    if (schedule_drain && prv_session_ready_locked()) {
+    if (prv_holding_locked()) {
+      // Held: nothing goes out until the hold ends, early only if the spool or the gap table
+      // fills toward dropping anything. Counted on what is unsent: audio sent and not yet
+      // confirmed is the receiver's to free, and bursting would not free it.
+      AudioCompanionSpoolStats spool;
+      audio_companion_spool_get_stats(&spool);
+      const bool spool_filling = (uint64_t)spool.current_bytes * 100 >=
+                                     (uint64_t)spool.capacity_bytes * HOLD_SPOOL_BURST_PERCENT &&
+                                 (uint64_t)spool.frames_pending_send * 2 >= spool.frames_queued;
+      const bool gaps_filling = audio_companion_spool_pending_gap_count() * 100 >=
+                                AUDIO_COMPANION_MAX_PENDING_GAPS * HOLD_GAPS_BURST_PERCENT;
+      if ((spool_filling || gaps_filling) && !s_burst_post_pending) {
+        s_burst_post_pending = true;
+        post_burst = true; // not from here: the mic path must not touch the transport
+      }
+      schedule_drain = false;
+    } else if (schedule_drain && prv_session_ready_locked()) {
       prv_start_drain_timer_locked();
     }
     post_loss_alert = prv_maybe_alert_loss_locked();
@@ -2392,6 +2446,9 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
   }
   if (schedule_drain) {
     prv_post_drain_cb();
+  }
+  if (post_burst) {
+    pbl_sys_work_call(prv_begin_burst_system_task_cb, NULL);
   }
   if (schedule_park) {
     pbl_sys_work_call(prv_park_capture_system_task_cb, NULL);
@@ -2529,6 +2586,10 @@ static bool prv_send_data_batch_locked(void) {
   }
   audio_companion_spool_mark_sent_through(first_sequence + frame_count - 1);
   s_sent_frames += frame_count;
+  if (!s_any_sent || first_sequence + frame_count - 1 > s_highest_sent_sequence) {
+    s_highest_sent_sequence = first_sequence + frame_count - 1;
+  }
+  s_any_sent = true;
   return true;
 }
 
@@ -2580,8 +2641,8 @@ static void prv_note_receiver_gone_locked(void) {
 //! the mic stops on its own once the spool saturates.
 static void prv_check_receiver_liveness_locked(void) {
   if (s_state != AudioCompanionServiceStateStreaming || s_receiver_presumed_gone ||
-      s_silence_suppressing) {
-    return;
+      s_silence_suppressing || prv_holding_locked()) {
+    return; // a holding receiver is asleep on purpose; a burst gives it the window afresh
   }
   if ((prv_uptime_ms() - s_last_receiver_activity_ms) < RECEIVER_LIVENESS_TIMEOUT_MS) {
     return;
@@ -2623,16 +2684,34 @@ static void prv_drain_locked(void) {
   audio_companion_spool_apply_pressure_policy();
   if (!prv_session_ready_locked() || !s_stream_active) {
     if (s_state != AudioCompanionServiceStateStreaming) {
-      prv_stop_drain_timer_locked(); // a pause's flush with nobody left to send to
+      // A pause's flush with nobody left to send to. A stop waiting on it keeps its stream for
+      // the receiver's return.
+      prv_stop_drain_timer_locked();
     }
     return;
   }
-  if (s_state != AudioCompanionServiceStateStreaming &&
+  if (prv_holding_locked()) {
+    prv_stop_drain_timer_locked(); // nothing goes out until the hold ends
+    return;
+  }
+  if (s_bursting && !s_burst_heard &&
+      (prv_uptime_ms() - s_burst_started_ms) >= RECEIVER_LIVENESS_TIMEOUT_MS) {
+    // A burst nobody answered: presumed gone, in any state, as the liveness check does.
+    PBL_LOG_WRN("Audio companion: burst unanswered; spooling until the receiver returns");
+    s_bursting = false;
+    s_receiver_presumed_gone = true;
+    s_receiver_gone_count++;
+    prv_note_receiver_gone_locked();
+    prv_reevaluate_locked();
+    return;
+  }
+  if (s_state != AudioCompanionServiceStateStreaming && !s_bursting &&
       time_get_uptime_seconds() >= s_pause_flush_until_s) {
     // A pause's flush that the receiver keeps refusing. The audio stays in the spool.
     PBL_LOG_DBG("Audio companion: pause flush stopped with %" PRIu32 " frames unsent",
                 audio_companion_spool_frames_pending_send());
     prv_stop_drain_timer_locked();
+    prv_finish_flush_locked();
     return;
   }
   if (s_need_stream_start) {
@@ -2642,6 +2721,13 @@ static void prv_drain_locked(void) {
       return; // backpressure; retry on next drain
     }
     prv_send_stream_time_locked(true); // ahead of whatever waited in the spool
+    if (prv_hold_wanted_locked() && !s_bursting && s_hold_started_s == 0) {
+      // Announced to a receiver that wants audio held: what waited goes out first, as a burst,
+      // and the hold begins when it is done. It has just spoken (that is how it got here).
+      s_bursting = true;
+      s_burst_heard = true;
+      s_burst_started_ms = prv_uptime_ms();
+    }
   }
   if (!prv_send_pending_gaps_locked()) {
     prv_update_drain_burst_locked(true, false);
@@ -2667,11 +2753,28 @@ static void prv_drain_locked(void) {
     // Audio just went out, so the receiver is awake: the one time counters cost it nothing.
     prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonPeriodic, false);
   }
-  if (s_state != AudioCompanionServiceStateStreaming &&
+  if (s_bursting && s_burst_heard && audio_companion_spool_frames_pending_send() == 0 &&
+      !audio_companion_spool_has_pending_gap()) {
+    // Everything held has gone out: hold again.
+    const uint64_t took_ms = prv_uptime_ms() - s_burst_started_ms;
+    if (took_ms > s_longest_burst_ms) {
+      s_longest_burst_ms = (uint32_t)PBL_MIN(took_ms, UINT32_MAX);
+    }
+    PBL_LOG_DBG("Audio companion: burst done in %" PRIu32 " ms", (uint32_t)took_ms);
+    s_bursting = false;
+    prv_cancel_catch_up_burst_locked();
+    prv_update_ble_responsiveness_locked();
+    prv_update_hold_locked();
+    if (prv_holding_locked()) {
+      return;
+    }
+  }
+  if (s_state != AudioCompanionServiceStateStreaming && !s_bursting &&
       audio_companion_spool_frames_pending_send() == 0 &&
       !audio_companion_spool_has_pending_gap()) {
     // Capture is paused and what the spool held has gone out (prv_pause_drain_locked).
     prv_stop_drain_timer_locked();
+    prv_finish_flush_locked();
     return;
   }
   if (s_catch_up_burst && audio_companion_spool_frames_pending_send() == 0) {
@@ -2758,8 +2861,9 @@ static void prv_stop_silence_probe_locked(void) {
 static void prv_silence_probe_system_task_cb(void *data) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_state != AudioCompanionServiceStateStreaming || !s_silence_suppressing ||
-      !prv_session_ready_locked()) {
-    // Conditions moved on under us (audio resumed, the session went away). Nothing to probe.
+      !prv_session_ready_locked() || prv_holding_locked()) {
+    // Conditions moved on under us (audio resumed, the session went away, a hold began, which
+    // probes nobody: the receiver is asleep on purpose). Nothing to probe.
     prv_stop_silence_probe_locked();
   } else if (s_silence_probe_outstanding) {
     // We spoke to the receiver and it did not answer within the liveness window. Stop
@@ -2944,6 +3048,9 @@ static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, b
   if (s_owns_mic && s_record_capture) {
     flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_CAPTURING;
   }
+  if (prv_holding_locked()) {
+    flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_HOLDING;
+  }
   AudioCompanionWatchStatsMsg stats = {
     .uptime_s = now_s,
     .kernel_heap_free_bytes = audio_companion_spool_heap_free_bytes(),
@@ -2964,6 +3071,9 @@ static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, b
     .mic_queue_dropped_ms = mic.dropped_ms,
     .mic_overruns = mic.xruns,
     .receiver_gone_count = s_receiver_gone_count,
+    .bursts = s_bursts,
+    .longest_burst_ms = s_longest_burst_ms,
+    .longest_hold_s = s_longest_hold_s,
     .battery_percent = battery_get_charge_state().charge_percent,
     .reason = (uint8_t)reason,
   };
@@ -3059,6 +3169,175 @@ static void prv_pause_drain_locked(void) {
     return;
   }
   prv_stop_drain_timer_locked();
+  prv_finish_flush_locked();
+}
+
+//! A stop that would end the stream with audio still held: send it first, then end the stream
+//! (prv_finish_flush_locked), as a pause does, within the same PAUSE_FLUSH_MAX_S. False when
+//! there is nothing to send or nobody to send it to, so the caller ends the stream now.
+static bool prv_end_stream_after_flush_locked(uint8_t stop_reason) {
+  if (!s_stream_active) {
+    return false;
+  }
+  if (audio_companion_spool_frames_pending_send() == 0 &&
+      !audio_companion_spool_has_pending_gap()) {
+    prv_end_stream_locked(stop_reason);
+    return false;
+  }
+  if (s_stream_end_reason == 0) {
+    // Should recording resume into this stream before it ends, the time off is a gap.
+    prv_record_silence_gap_locked();
+    prv_begin_gap_pause_locked(AudioCompanionGapReasonUserDisabled);
+    PBL_LOG_DBG("Audio companion: sending %" PRIu32 " held frames before the stream ends",
+                audio_companion_spool_frames_pending_send());
+  }
+  s_stream_end_reason = stop_reason;
+  // To a listening receiver now; to an absent one when it returns (or when the stream is ended
+  // another way), since ending it here would discard what it holds.
+  prv_pause_drain_locked();
+  return true;
+}
+
+//! A pause's flush has finished, given up, or lost its receiver: end a stream that was waiting
+//! for it.
+static void prv_finish_flush_locked(void) {
+  if (s_stream_end_reason == 0) {
+    return;
+  }
+  const uint8_t reason = s_stream_end_reason;
+  s_stream_end_reason = 0;
+  prv_end_stream_locked(reason);
+  prv_update_spool_backing_locked();
+}
+
+//! The receiver asked for audio at most every max_hold_seconds, it places audio by STREAM_TIME,
+//! and the spool has the room (external RAM). Only while recording to a listening receiver.
+static bool prv_hold_wanted_locked(void) {
+  // A stationary mute pauses capture every couple of minutes all night; flushing at each one
+  // would wake the receiver as often as streaming did, so the hold carries through it.
+  const bool recording_or_muted = s_state == AudioCompanionServiceStateStreaming ||
+                                  (s_state == AudioCompanionServiceStatePausedPowerSave &&
+                                   s_runlevel == RunLevel_Stationary && s_stream_end_reason == 0);
+  return recording_or_muted && prv_session_ready_locked() && s_stream_active &&
+         !s_need_stream_start && s_session.max_hold_seconds > 0 &&
+         (s_session.features & AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME) != 0 &&
+         audio_companion_spool_uses_external_region();
+}
+
+//! Audio is being held right now: nothing goes out until the hold ends.
+static bool prv_holding_locked(void) {
+  return !s_bursting && s_hold_started_s != 0 && prv_hold_wanted_locked();
+}
+
+//! Brings delivery in line with what the receiver asked for and what the watch can do: begins a
+//! hold when one is wanted, and ends it (sending what it held at once) when it no longer is.
+static void prv_update_hold_locked(void) {
+  if (prv_hold_wanted_locked()) {
+    const uint32_t now_s = time_get_uptime_seconds();
+    if (s_bursting) {
+      return;
+    }
+    if (s_hold_started_s != 0) {
+      if (s_session.max_hold_seconds < s_hold_armed_s) {
+        // Asked for a shorter hold: it ends at the new limit, counted from when it began.
+        const uint32_t held_s = now_s - s_hold_started_s;
+        const uint32_t left_s =
+            (held_s < s_session.max_hold_seconds) ? (s_session.max_hold_seconds - held_s) : 0;
+        s_hold_armed_s = s_session.max_hold_seconds;
+        pbl_delayed_work_reschedule(&pbl_sys_workq, &s_hold_timer, PBL_MSEC(left_s * 1000));
+      }
+      return;
+    }
+    if (audio_companion_spool_frames_pending_send() > 0 ||
+        audio_companion_spool_has_pending_gap()) {
+      // What already waits goes first; the hold begins when it is out.
+      prv_begin_burst_locked();
+      return;
+    }
+    s_hold_started_s = now_s ? now_s : 1;
+    s_hold_armed_s = s_session.max_hold_seconds;
+    pbl_delayed_work_reschedule(&pbl_sys_workq, &s_hold_timer,
+                                PBL_MSEC((uint32_t)s_session.max_hold_seconds * 1000));
+    prv_stop_drain_timer_locked();
+    prv_stop_silence_probe_locked();
+    prv_cancel_catch_up_burst_locked();
+    prv_update_ble_responsiveness_locked();
+    PBL_LOG_DBG("Audio companion: holding audio for up to %u s",
+                (unsigned)s_session.max_hold_seconds);
+    return;
+  }
+  if (!s_bursting && s_hold_started_s == 0) {
+    return;
+  }
+  // No longer holding: back to sending as captured, starting with what was held.
+  pbl_delayed_work_cancel(&s_hold_timer);
+  s_hold_started_s = 0;
+  s_bursting = false;
+  if (s_state == AudioCompanionServiceStateStreaming && prv_session_ready_locked() &&
+      s_stream_active) {
+    // It has been quiet on purpose; give it the liveness window from now.
+    prv_note_receiver_activity_locked();
+    prv_start_drain_timer_locked();
+  }
+  PBL_LOG_DBG("Audio companion: hold ended; sending as captured");
+}
+
+//! The hold is over: everything held goes out now, as fast as the link takes it, and the hold
+//! begins again once it has (prv_drain_locked).
+static void prv_begin_burst_locked(void) {
+  if (s_bursting || !prv_hold_wanted_locked()) {
+    return;
+  }
+  const uint32_t now_s = time_get_uptime_seconds();
+  if (s_hold_started_s != 0 && (now_s - s_hold_started_s) > s_longest_hold_s) {
+    s_longest_hold_s = now_s - s_hold_started_s;
+  }
+  pbl_delayed_work_cancel(&s_hold_timer);
+  s_hold_started_s = 0;
+  s_bursting = true;
+  s_burst_started_ms = prv_uptime_ms();
+  s_bursts++;
+  // The receiver has been asleep on purpose: the liveness window starts now, and the burst
+  // does not end until it has answered (prv_drain_locked). A burst with nothing held carries no
+  // audio to checkpoint, so it asks, as the silence probe does.
+  s_last_receiver_activity_ms = s_burst_started_ms;
+  s_burst_heard = false;
+  prv_send_state_changed_locked();
+  prv_begin_catch_up_burst_locked();
+  prv_send_stream_time_locked(true);
+  prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonBurst, false);
+  prv_start_drain_timer_locked();
+  PBL_LOG_DBG("Audio companion: burst of %" PRIu32 " held frames",
+              audio_companion_spool_frames_pending_send());
+}
+
+static void prv_hold_timer_system_task_cb(void *data) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  if (prv_holding_locked()) {
+    // Even with nothing held (all quiet), the burst's probe and STREAM_TIME check in.
+    prv_begin_burst_locked();
+  } else {
+    // Fired while something else had the floor (a mic conflict, say): forget this hold, and let
+    // a new one start, with its own timer, whenever one is wanted.
+    s_hold_started_s = 0;
+    prv_update_hold_locked();
+  }
+  pbl_mutex_unlock(&s_lock);
+  prv_apply_pending();
+}
+
+static void prv_begin_burst_system_task_cb(void *data) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  s_burst_post_pending = false;
+  if (prv_holding_locked()) {
+    prv_begin_burst_locked();
+  }
+  pbl_mutex_unlock(&s_lock);
+  prv_apply_pending();
+}
+
+static void prv_hold_timer_cb(struct pbl_work *work) {
+  prv_hold_timer_system_task_cb(NULL);
 }
 
 // ---- State machine ----
@@ -3078,6 +3357,8 @@ static void prv_begin_stream_locked(void) {
   s_offline_baseline_dropped = 0;
   s_alert_baseline_dropped = 0;
   s_pending_resume_gap_reason = 0; // a fresh stream carries no pending gap
+  s_any_sent = false;
+  s_highest_sent_sequence = 0;
   s_last_frame_end_ticks = pbl_uptime_ticks();
   prv_reset_silence_suppression_locked();
   audio_companion_spool_reset();
@@ -3111,12 +3392,15 @@ static void prv_end_stream_locked(uint8_t stop_reason) {
   }
   prv_record_silence_gap_locked();
   if (prv_session_ready_locked() && !s_need_stream_start) {
+    // Audio still waiting to be sent is about to be discarded with the spool: say so.
+    audio_companion_spool_report_unsent_as_lost(s_any_sent, s_highest_sent_sequence);
     // Flush all of them: the spool reset below discards whatever is left, so a record held back
     // here is loss the receiver never hears about.
     prv_send_pending_gaps_locked();
   }
   prv_send_stream_stop_locked(stop_reason);
   s_stream_active = false;
+  s_stream_end_reason = 0;
   s_need_stream_start = false;
   s_pending_resume_gap_reason = 0;
   prv_reset_silence_suppression_locked();
@@ -3153,10 +3437,12 @@ static void prv_reevaluate_recording_locked(void) {
   }
 
   if (!s_enabled) {
+    const bool flushing = prv_end_stream_after_flush_locked(AudioCompanionStopReasonUserDisabled);
     prv_stop_capture_locked();
-    prv_end_stream_locked(AudioCompanionStopReasonUserDisabled);
-    prv_stop_drain_timer_locked();
     prv_set_state_locked(AudioCompanionServiceStateDisabled);
+    if (!flushing) {
+      prv_stop_drain_timer_locked();
+    }
     return;
   }
 
@@ -3187,14 +3473,14 @@ static void prv_reevaluate_recording_locked(void) {
     return;
   }
 
-  if (s_receiver_pause_requested) {
+  if (s_receiver_pause_requested || s_receiver_flags_pause) {
     if (s_owns_mic) {
       prv_record_silence_gap_locked();
       prv_begin_gap_pause_locked(AudioCompanionGapReasonUserDisabled);
     }
     prv_stop_capture_locked();
-    prv_stop_drain_timer_locked();
     prv_set_state_locked(AudioCompanionServiceStatePausedPolicy);
+    prv_pause_drain_locked(); // the receiver asked, so it is awake: what is held goes now
     return;
   }
 
@@ -3205,11 +3491,15 @@ static void prv_reevaluate_recording_locked(void) {
     }
     prv_stop_capture_locked();
     prv_set_state_locked(AudioCompanionServiceStatePausedPowerSave);
-    prv_pause_drain_locked();
+    if (!prv_hold_wanted_locked()) {
+      prv_pause_drain_locked();
+    }
     return;
   }
 
   if (prv_session_ready_locked()) {
+    s_stream_end_reason = 0; // recording again before a stop's flush finished: same stream
+    s_pause_flush_until_s = 0;
     if (!s_stream_active) {
       prv_begin_stream_locked();
     } else {
@@ -3249,6 +3539,7 @@ static void prv_reevaluate_locked(void) {
   prv_reevaluate_recording_locked();
   s_record_capture = s_capture_wanted;
   prv_update_spool_backing_locked();
+  prv_update_hold_locked();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
   if (!s_initialized) {
     return;
@@ -3456,13 +3747,14 @@ static void prv_handle_checkpoint_locked(const AudioCompanionCheckpointMsg *chec
   audio_companion_spool_trim_through(checkpoint->highest_contiguous_sequence_persisted);
   audio_companion_spool_apply_pressure_policy();
   prv_update_spool_backing_locked();
+  prv_update_hold_locked();
 
   const bool pause_requested =
       (checkpoint->receiver_flags & (AUDIO_COMPANION_RECEIVER_FLAG_PAUSE_REQUESTED |
                                      AUDIO_COMPANION_RECEIVER_FLAG_LOW_STORAGE)) != 0;
   prv_send_ack_locked(checkpoint->request_token, AudioCompanionAckStatusOk);
-  if (pause_requested != s_receiver_pause_requested) {
-    s_receiver_pause_requested = pause_requested;
+  if (pause_requested != s_receiver_flags_pause) {
+    s_receiver_flags_pause = pause_requested;
     prv_reevaluate_locked();
   }
 }
@@ -3510,13 +3802,14 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
         break;
       }
       prv_send_ack_locked(msg->pause_request.request_token, AudioCompanionAckStatusOk);
+      s_receiver_pause_requested = true;
       if (msg->pause_request.reason == AudioCompanionPauseReasonUser) {
         // Explicit user stop: end the stream so the next resume opens a fresh segment instead
-        // of replaying the pre-stop spool. Policy/low-storage pauses keep the stream so a
-        // transient pause resumes the same recording.
-        prv_end_stream_locked(AudioCompanionStopReasonUserDisabled);
+        // of replaying the pre-stop spool, once what it holds has gone out. Policy/low-storage
+        // pauses keep the stream so a transient pause resumes the same recording.
+        prv_end_stream_after_flush_locked(AudioCompanionStopReasonUserDisabled);
+        prv_stop_capture_locked();
       }
-      s_receiver_pause_requested = true;
       prv_reevaluate_locked();
       break;
     case AudioCompanionCtrlMsgIdResumeRequest:
@@ -3525,8 +3818,9 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
         break;
       }
       prv_send_ack_locked(msg->resume_request.request_token, AudioCompanionAckStatusOk);
-      if (s_receiver_pause_requested) {
+      if (s_receiver_pause_requested || s_receiver_flags_pause) {
         s_receiver_pause_requested = false;
+        s_receiver_flags_pause = false;
         prv_reevaluate_locked();
       }
       break;
@@ -3543,6 +3837,7 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
           (s_session.features & AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME) != 0;
       prv_send_ack_locked(msg->receiver_options.request_token, AudioCompanionAckStatusOk);
       prv_update_spool_backing_locked();
+      prv_update_hold_locked();
       prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonSessionStart, true);
       prv_send_stream_time_locked(true);
       break;
@@ -3778,6 +4073,7 @@ static void prv_disconnect_system_task_cb(void *data) {
   // stranded in PausedPolicy once the receiver is gone. The phone re-asserts pause on reconnect
   // if it still wants one (declarative reconcile on the app side).
   s_receiver_pause_requested = false;
+  s_receiver_flags_pause = false;
   s_receiver_presumed_gone = false;
   if (s_consent.pending) {
     s_consent.pending = false;
@@ -4507,6 +4803,14 @@ bool audio_companion_test_drain_timer_running(void) {
   return s_drain_timer_running;
 }
 
+struct pbl_delayed_work *audio_companion_test_get_drain_timer(void) {
+  return &s_drain_timer;
+}
+
+struct pbl_delayed_work *audio_companion_test_get_hold_timer(void) {
+  return &s_hold_timer;
+}
+
 struct pbl_delayed_work *audio_companion_test_get_power_save_listen_timer(void) {
   return &s_power_save_listen_timer;
 }
@@ -4538,6 +4842,20 @@ void audio_companion_test_reset(void) {
   s_stream_time_last_sent_s = 0;
   s_receiver_places_by_stream_time = false;
   s_pause_flush_until_s = 0;
+  s_stream_end_reason = 0;
+  s_receiver_flags_pause = false;
+  s_burst_heard = false;
+  s_burst_post_pending = false;
+  s_hold_armed_s = 0;
+  s_any_sent = false;
+  s_highest_sent_sequence = 0;
+  s_bursting = false;
+  s_burst_started_ms = 0;
+  s_hold_started_s = 0;
+  s_bursts = 0;
+  s_longest_burst_ms = 0;
+  s_longest_hold_s = 0;
+  pbl_delayed_work_cancel(&s_hold_timer);
   pbl_mutex_init(&s_lock);
   pbl_mutex_init(&s_capture_lock);
   pbl_mutex_init(&s_drain_post_lock);

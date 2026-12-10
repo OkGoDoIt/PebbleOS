@@ -906,6 +906,51 @@ bool audio_companion_spool_has_pending_gap(void) {
   return s_pending_gap_count > 0;
 }
 
+uint32_t audio_companion_spool_pending_gap_count(void) {
+  return s_pending_gap_count;
+}
+
+void audio_companion_spool_report_unsent_as_lost(bool any_sent, uint32_t sent_through) {
+  SpoolChunk *chunk = s_drain_chunk;
+  SpoolCursor cur = s_drain;
+  uint32_t run_first_seq = 0;
+  uint64_t run_first_sample = 0;
+  uint32_t run_frames = 0;
+  while (chunk) {
+    if (cur.index >= chunk->records) {
+      chunk = chunk->next;
+      cur = (SpoolCursor){0};
+      continue;
+    }
+    SpoolRecordHeader header;
+    if (!prv_read_header(chunk, &cur, &header)) {
+      // The rest of this chunk cannot be walked; its bookkeeping reports it.
+      prv_merge_gap(run_first_seq, run_frames, run_first_sample,
+                    AudioCompanionGapReasonSpoolOverflow);
+      run_frames = 0;
+      prv_discard_from(chunk, &cur);
+      continue;
+    }
+    if (any_sent && header.sequence <= sent_through) {
+      prv_cursor_advance(&cur, &header); // may already be on the receiver
+      continue;
+    }
+    if (run_frames > 0 && header.sequence != run_first_seq + run_frames) {
+      prv_merge_gap(run_first_seq, run_frames, run_first_sample,
+                    AudioCompanionGapReasonSpoolOverflow);
+      run_frames = 0;
+    }
+    if (run_frames == 0) {
+      run_first_seq = header.sequence;
+      run_first_sample = header.sample_index;
+    }
+    run_frames++;
+    s_dropped_overflow_frames++;
+    prv_cursor_advance(&cur, &header);
+  }
+  prv_merge_gap(run_first_seq, run_frames, run_first_sample, AudioCompanionGapReasonSpoolOverflow);
+}
+
 uint32_t audio_companion_spool_frames_pending_send(void) {
   return s_frames_unsent;
 }

@@ -156,6 +156,8 @@ struct pbl_mutex *audio_companion_test_get_lock(void);
 struct pbl_delayed_work *audio_companion_test_get_silence_probe_timer(void);
 bool audio_companion_test_stream_reannounce_pending(void);
 bool audio_companion_test_drain_timer_running(void);
+struct pbl_delayed_work *audio_companion_test_get_drain_timer(void);
+struct pbl_delayed_work *audio_companion_test_get_hold_timer(void);
 
 // The Info snapshot now carries the running firmware version; the host build has no metadata.
 void version_get_major_minor_patch(unsigned int *major, unsigned int *minor,
@@ -1599,7 +1601,12 @@ void test_audio_companion__pause_resume_records_explicit_gap(void) {
   prv_send_control(buf, length);
   cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStatePausedPolicy);
   cl_assert(!s_mic_running);
+  // The frame captured before the pause still goes out; then nothing is left running.
+  stub_new_timer_invoke(1);
+  fake_system_task_callbacks_invoke_pending();
+  cl_assert(prv_find_data_msg(AudioCompanionDataMsgIdStreamData));
   cl_assert(stub_new_timer_get_next() == TIMER_INVALID_ID);
+  s_data_count = 0;
 
   s_uptime_seconds += 2;
   prv_build_resume(buf, &length, 0x31);
@@ -4466,6 +4473,16 @@ void test_audio_companion__ptt_dictation_ends_a_question(void) {
 #endif
 }
 
+//! Runs the drain timer until it stops itself (at most 200 slices).
+static uint32_t prv_run_drain_until_idle(void) {
+  uint32_t slices = 0;
+  while (slices < 200 && stub_new_timer_fire(audio_companion_test_get_drain_timer())) {
+    fake_system_task_callbacks_invoke_pending();
+    slices++;
+  }
+  return slices;
+}
+
 // ---- External RAM trial (memory_trial.h) ----
 //
 // The trial rides on capture and must never be able to change it. Its own behaviour is covered in
@@ -4530,10 +4547,12 @@ void test_audio_companion__memory_trial_writes_its_ring_only_while_recording(voi
   cl_assert(status.written_bytes > 0);
   cl_assert_equal_i(status.bad_words, 0);
 
-  // Recording switched off ends the stream: the ring stops and nothing is left using the memory.
+  // Recording switched off: the ring stops at once; the stream ends once its last frames are out,
+  // and then nothing is left using the memory.
   audio_companion_set_enabled(false);
   cl_assert(!s_mic_running);
   cl_assert_equal_i(prv_trial_state(), AudioCompanionMemoryTrialStateWaiting);
+  prv_run_drain_until_idle();
   cl_assert(!fake_ram_in_use());
 }
 
@@ -5144,4 +5163,277 @@ void test_audio_companion__stream_time_follows_a_stream_start_ahead_of_the_audio
   cl_assert(start != UINT32_MAX && time != UINT32_MAX && data != UINT32_MAX);
   cl_assert(start < time);
   cl_assert(time < data);
+}
+
+// ---- Held delivery ----
+
+#define TEST_HOLD_S (300)
+
+static uint32_t prv_data_frames_sent(void) {
+  uint32_t frames = 0;
+  for (uint32_t i = 0; i < s_data_count; i++) {
+    if (s_data_notifications[i].data[0] == AudioCompanionDataMsgIdStreamData) {
+      AudioCompanionStreamDataHeader header;
+      memcpy(&header, s_data_notifications[i].data, sizeof(header));
+      frames += header.frame_count;
+    }
+  }
+  return frames;
+}
+
+//! Recording to today's app with the memory trial on, then the app asks to hold. The stream's
+//! announcement and the audio already waiting go out first; the hold begins after them.
+static uint32_t s_held_stream_id;
+
+static void prv_start_holding(void) {
+  prv_start_recording_after_boot();
+  cl_assert(prv_spool_is_external());
+  prv_send_receiver_options(0x40, TEST_ALL_RECEIVER_FEATURES, TEST_HOLD_S);
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+  s_held_stream_id = prv_current_stream_id();
+  cl_assert(stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+  s_data_count = 0;
+}
+
+void test_audio_companion__a_hold_sends_nothing_until_it_ends(void) {
+  prv_start_holding();
+  cl_assert(stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+  cl_assert_equal_i(stub_new_timer_timeout(audio_companion_test_get_hold_timer()),
+                    TEST_HOLD_S * 1000);
+
+  // A minute of mostly quiet room with a little speech (kept small: the suite captures 64
+  // notifications), and a phone saying nothing: nothing goes out, nobody is presumed gone.
+  for (int i = 0; i < 60; i++) {
+    s_uptime_seconds += 1;
+    prv_feed_frames(5);
+  }
+  cl_assert_equal_i(s_data_count, 0);
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+  cl_assert(!audio_companion_test_drain_timer_running());
+  AudioCompanionSpoolStats stats;
+  audio_companion_spool_get_stats(&stats);
+  cl_assert_equal_i(stats.frames_pending_send, 300);
+  cl_assert_equal_i(stats.dropped_overflow_frames, 0);
+
+  // The hold ends: the clock reading first, then every held frame, then a hold again.
+  s_uptime_seconds += TEST_HOLD_S;
+  cl_assert(stub_new_timer_fire(audio_companion_test_get_hold_timer()));
+  fake_system_task_callbacks_invoke_pending();
+  cl_assert(audio_companion_test_drain_timer_running());
+  cl_assert_equal_i(s_data_notifications[0].data[0], AudioCompanionDataMsgIdStreamTime);
+  // The receiver wakes and answers within the window.
+  uint8_t buf[sizeof(AudioCompanionCheckpointMsg)];
+  size_t length = 0;
+  prv_build_checkpoint(buf, &length, 0x41, s_held_stream_id, 0);
+  prv_send_control(buf, length);
+  prv_run_drain_until_idle();
+  cl_assert_equal_i(prv_data_frames_sent(), 300);
+  cl_assert(!audio_companion_test_drain_timer_running());
+  cl_assert(stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+
+  AudioCompanionWatchStatsMsg stats_msg = prv_last_watch_stats();
+  cl_assert_equal_i(stats_msg.bursts, 1);
+  cl_assert(stats_msg.longest_hold_s >= 60);
+}
+
+void test_audio_companion__a_burst_the_receiver_never_answers_is_presumed_gone(void) {
+  prv_start_holding();
+  prv_feed_frames(500);
+  s_uptime_seconds += TEST_HOLD_S;
+  cl_assert(stub_new_timer_fire(audio_companion_test_get_hold_timer()));
+  fake_system_task_callbacks_invoke_pending();
+
+  // Sixteen seconds of bursting into silence.
+  s_uptime_seconds += 16;
+  prv_run_drain_until_idle();
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  stub_new_timer_fire(audio_companion_test_get_drain_timer());
+  fake_system_task_callbacks_invoke_pending();
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateAuthorizedIdle);
+  // Still recording into the spool, for when it comes back.
+  cl_assert(s_mic_running);
+}
+
+void test_audio_companion__a_filling_spool_ends_the_hold_early(void) {
+  prv_start_holding();
+  AudioCompanionSpoolStats stats;
+  audio_companion_spool_get_stats(&stats);
+  // Half the room, in this suite's small frames.
+  uint32_t fed = 0;
+  while (s_data_count == 0 && fed < 200000) {
+    prv_feed_frames(100);
+    fed += 100;
+  }
+  // The burst began: its clock reading is out and the drain is sending the rest.
+  cl_assert_equal_i(prv_count_data_msgs(AudioCompanionDataMsgIdStreamTime), 1);
+  cl_assert(audio_companion_test_drain_timer_running());
+  cl_assert(!stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+  audio_companion_spool_get_stats(&stats);
+  cl_assert(stats.high_water_bytes * 100 >= stats.capacity_bytes * 50);
+  cl_assert(stats.high_water_bytes * 100 < stats.capacity_bytes * 60); // early, not at the edge
+  cl_assert_equal_i(stats.dropped_overflow_frames, 0);
+}
+
+void test_audio_companion__asking_to_stop_holding_sends_what_was_held_at_once(void) {
+  prv_start_holding();
+  prv_feed_frames(300);
+  cl_assert_equal_i(s_data_count, 0);
+  prv_send_receiver_options(0x41, TEST_ALL_RECEIVER_FEATURES, 0);
+  cl_assert(!stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+  prv_run_drain_until_idle();
+  cl_assert_equal_i(prv_data_frames_sent(), 300);
+  // And live again after that.
+  s_data_count = 0;
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  cl_assert(prv_data_frames_sent() > 0);
+}
+
+void test_audio_companion__no_hold_without_the_room_for_it(void) {
+  // Trial off: the spool is on the heap and holds seconds, so the request is ignored.
+  prv_start_recording_after_boot_with_trial(false);
+  prv_send_receiver_options(0x40, TEST_ALL_RECEIVER_FEATURES, TEST_HOLD_S);
+  cl_assert(!stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+  s_data_count = 0;
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  cl_assert(prv_data_frames_sent() > 0);
+}
+
+void test_audio_companion__no_hold_for_a_receiver_that_places_by_arrival(void) {
+  prv_start_recording_after_boot();
+  prv_send_receiver_options(0x40, AUDIO_COMPANION_RECEIVER_FEATURE_WATCH_STATS, TEST_HOLD_S);
+  cl_assert(!stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+}
+
+void test_audio_companion__switching_recording_off_sends_what_was_held_first(void) {
+  prv_start_holding();
+  prv_feed_frames(300);
+  cl_assert_equal_i(s_data_count, 0);
+  audio_companion_set_enabled(false);
+  cl_assert(!s_mic_running);
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateDisabled);
+  prv_run_drain_until_idle();
+  cl_assert_equal_i(prv_data_frames_sent(), 300);
+  // Then the stream ends, after its audio.
+  const CapturedNotification *stop = prv_find_data_msg(AudioCompanionDataMsgIdStreamStop);
+  cl_assert(stop);
+  cl_assert(stop > prv_find_data_msg(AudioCompanionDataMsgIdStreamData));
+  cl_assert(!prv_spool_is_external());
+  cl_assert(!fake_ram_in_use());
+}
+
+void test_audio_companion__what_cannot_be_sent_at_a_stop_is_reported_lost(void) {
+  prv_start_holding();
+  prv_feed_frames(300);
+  s_notify_data_succeeds = false; // the link refuses everything from here on
+  audio_companion_set_enabled(false);
+  s_uptime_seconds += 121;
+  prv_send_receiver_health(0x42);
+  s_notify_data_succeeds = true;
+  prv_run_drain_until_idle();
+  // The flush gave up; the stream ended with its unsent audio reported as loss, not dropped.
+  const CapturedNotification *gap = prv_find_data_msg(AudioCompanionDataMsgIdStreamGap);
+  cl_assert(gap);
+  AudioCompanionStreamGapMsg gap_msg;
+  memcpy(&gap_msg, gap->data, sizeof(gap_msg));
+  cl_assert_equal_i(gap_msg.reason, AudioCompanionGapReasonSpoolOverflow);
+  cl_assert_equal_i(gap_msg.missing_frame_count, 300);
+  cl_assert(prv_find_data_msg(AudioCompanionDataMsgIdStreamStop));
+}
+
+void test_audio_companion__a_quiet_hold_still_checks_in(void) {
+  // Nothing worth sending all hold long: the burst is a question and the clock reading.
+  prv_start_holding();
+  const uint32_t probes_before = prv_count_control_msgs(AudioCompanionCtrlMsgIdStateChanged);
+  s_uptime_seconds += TEST_HOLD_S;
+  cl_assert(stub_new_timer_fire(audio_companion_test_get_hold_timer()));
+  fake_system_task_callbacks_invoke_pending();
+  cl_assert_equal_i(prv_count_data_msgs(AudioCompanionDataMsgIdStreamTime), 1);
+  cl_assert_equal_i(prv_count_control_msgs(AudioCompanionCtrlMsgIdStateChanged), probes_before + 1);
+
+  // It does not hold again until the receiver has answered.
+  stub_new_timer_fire(audio_companion_test_get_drain_timer());
+  fake_system_task_callbacks_invoke_pending();
+  cl_assert(!stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+  prv_send_receiver_health(0x43);
+  prv_run_drain_until_idle();
+  cl_assert(stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+}
+
+void test_audio_companion__a_quiet_burst_nobody_answers_is_presumed_gone(void) {
+  prv_start_holding();
+  s_uptime_seconds += TEST_HOLD_S;
+  cl_assert(stub_new_timer_fire(audio_companion_test_get_hold_timer()));
+  fake_system_task_callbacks_invoke_pending();
+  s_uptime_seconds += 16;
+  prv_run_drain_until_idle();
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateAuthorizedIdle);
+  cl_assert(s_mic_running);
+  cl_assert(!audio_companion_test_drain_timer_running());
+}
+
+void test_audio_companion__checkpoints_during_a_stop_do_not_undo_it(void) {
+  prv_start_holding();
+  prv_feed_frames(200);
+  uint8_t buf[sizeof(AudioCompanionPauseRequestMsg)];
+  size_t length = 0;
+  prv_build_pause(buf, &length, 0x44, AudioCompanionPauseReasonUser);
+  prv_send_control(buf, length);
+  cl_assert(!s_mic_running);
+
+  // The receiver stores the flushed audio and checkpoints it, with no pause flag of its own.
+  stub_new_timer_fire(audio_companion_test_get_drain_timer());
+  fake_system_task_callbacks_invoke_pending();
+  uint8_t cp[sizeof(AudioCompanionCheckpointMsg)];
+  size_t cp_length = 0;
+  prv_build_checkpoint(cp, &cp_length, 0x45, s_held_stream_id, 30);
+  prv_send_control(cp, cp_length);
+  cl_assert(!s_mic_running);
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStatePausedPolicy);
+
+  prv_run_drain_until_idle();
+  cl_assert(prv_find_data_msg(AudioCompanionDataMsgIdStreamStop));
+  cl_assert(!s_mic_running);
+}
+
+void test_audio_companion__recording_again_before_a_stop_finishes_keeps_the_time_off_as_a_gap(
+    void) {
+  prv_start_holding();
+  prv_feed_frames(200);
+  audio_companion_set_enabled(false);
+  cl_assert(!s_mic_running);
+
+  // Back on a few seconds later, before the held audio is out: the same stream carries on.
+  s_uptime_seconds += 5;
+  prv_send_receiver_health(0x46);
+  audio_companion_set_enabled(true);
+  cl_assert(s_mic_running);
+  cl_assert(!prv_find_data_msg(AudioCompanionDataMsgIdStreamStop));
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+  bool found = false;
+  for (uint32_t i = 0; i < s_data_count; i++) {
+    if (s_data_notifications[i].data[0] != AudioCompanionDataMsgIdStreamGap) {
+      continue;
+    }
+    AudioCompanionStreamGapMsg gap;
+    memcpy(&gap, s_data_notifications[i].data, sizeof(gap));
+    if (gap.reason == AudioCompanionGapReasonUserDisabled) {
+      found = true;
+      cl_assert(gap.missing_frame_count >= 5 * 50 - 50);
+    }
+  }
+  cl_assert(found);
+}
+
+void test_audio_companion__a_firmware_update_sends_what_is_held_first(void) {
+  prv_start_holding();
+  prv_feed_frames(200);
+  cl_assert_equal_i(s_data_count, 0);
+  audio_companion_set_runlevel(RunLevel_FirmwareUpdate);
+  cl_assert(!s_mic_running);
+  prv_run_drain_until_idle();
+  cl_assert_equal_i(prv_data_frames_sent(), 200);
 }

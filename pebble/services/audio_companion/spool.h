@@ -119,6 +119,15 @@ void audio_companion_spool_record_gap(uint32_t first_missing_sequence, uint32_t 
 bool audio_companion_spool_take_pending_gap(AudioCompanionSpoolPendingGap *gap_out);
 bool audio_companion_spool_has_pending_gap(void);
 
+//! Gap records waiting to be sent.
+uint32_t audio_companion_spool_pending_gap_count(void);
+
+//! Records every frame not yet sent as overflow loss, one gap per contiguous run, for a stream
+//! about to end with audio the receiver will never get. Only frames after `sent_through` when
+//! `any_sent`: a rewind makes frames the receiver may already hold count as unsent again. The
+//! frames stay until the caller resets the spool.
+void audio_companion_spool_report_unsent_as_lost(bool any_sent, uint32_t sent_through);
+
 //! Enforce the heap-reserve policy against already-allocated optional chunks.
 //! This may drop the oldest retained audio down to the configured floor.
 void audio_companion_spool_apply_pressure_policy(void);
