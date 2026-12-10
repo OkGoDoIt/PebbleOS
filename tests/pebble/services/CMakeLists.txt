@@ -539,15 +539,37 @@ pbl_clar_test(test_audio_companion_auth
   OVERRIDES dummy_board
 )
 
+# The external RAM trial against the fake memory, which forgets everything each time it is powered
+# on. A 4 KiB ring and a 64 KiB check block, so a test goes round the ring in a few hundred frames.
+set(audio_companion_memory_trial_defines
+  CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL=1
+  CONFIG_SCRATCH_HEAP_SIZE=131072
+  AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES=4096
+  AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES=65536
+)
+
+pbl_clar_test(test_audio_companion_memory_trial
+  SOURCES
+    pebble/services/audio_companion/memory_trial.c
+  DEFINES
+    CONFIG_SERVICE_AUDIO_COMPANION=1
+    ${audio_companion_memory_trial_defines}
+  OVERRIDES dummy_board
+)
+
 pbl_clar_test(test_audio_companion
   SOURCES
     pebble/services/audio_companion/audio_companion.c
     pebble/services/mic_manager/mic_manager.c
+    pebble/services/audio_companion/memory_trial.c
     pebble/services/audio_companion/protocol.c
     pebble/services/audio_companion/reboot_trace.c
     pebble/services/audio_companion/spool.c
   # Real watchdog API declarations, so the test can fake the SoC's reset cause.
-  DEFINES CONFIG_WATCHDOG=1 CONFIG_SERVICE_AUDIO_COMPANION=1
+  DEFINES
+    CONFIG_WATCHDOG=1
+    CONFIG_SERVICE_AUDIO_COMPANION=1
+    ${audio_companion_memory_trial_defines}
   OVERRIDES dummy_board
 )
 
@@ -559,6 +581,7 @@ pbl_clar_test(test_audio_companion_ptt
     pebble/services/audio_companion/audio_companion.c
     pebble/services/mic_manager/mic_manager.c
     pebble/services/audio_companion/assistant_view.c
+    pebble/services/audio_companion/memory_trial.c
     pebble/services/audio_companion/protocol.c
     pebble/services/audio_companion/reboot_trace.c
     pebble/services/audio_companion/spool.c
@@ -567,6 +590,7 @@ pbl_clar_test(test_audio_companion_ptt
     CONFIG_WATCHDOG=1
     CONFIG_SERVICE_AUDIO_COMPANION_PTT=1
     CONFIG_SERVICE_AUDIO_COMPANION=1
+    ${audio_companion_memory_trial_defines}
   OVERRIDES dummy_board
 )
 

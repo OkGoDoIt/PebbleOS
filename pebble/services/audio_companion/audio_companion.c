@@ -9,6 +9,7 @@
 #endif
 
 #include "auth.h"
+#include "memory_trial.h"
 #include "reboot_trace.h"
 #include "spool.h"
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
@@ -1282,6 +1283,7 @@ static void prv_stop_capture_locked(void) {
 //! Bookkeeping for a mic that stopped, released or taken. s_capture_lock held, s_lock not.
 static void prv_note_mic_stopped(void) {
   s_mic_started = false;
+  audio_companion_memory_trial_capture_stopped();
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_mic_on_since_ms != 0) {
     s_mic_on_ms_total += prv_uptime_ms() - s_mic_on_since_ms;
@@ -1358,6 +1360,7 @@ static void prv_apply_capture(void) {
       // would read as zero; nudge the origin so a stopped run always counts at least a moment.
       s_mic_on_since_ms = prv_uptime_ms() ? prv_uptime_ms() : 1;
       pbl_mutex_unlock(&s_lock);
+      audio_companion_memory_trial_capture_started();
       PBL_LOG_INFO("Audio companion: capture started");
       continue;
     }
@@ -2319,9 +2322,11 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
 
   bool schedule_park = false;
   bool post_loss_alert = false;
+  bool spooled = false;
   if (recording && suppressed) {
     schedule_park = prv_note_offline_frame_locked();
   } else if (recording) {
+    spooled = true;
     const uint32_t sequence = s_next_sequence++;
     const uint64_t sample_index = s_next_sample_index;
     s_next_sample_index += expected_samples;
@@ -2343,6 +2348,10 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
   }
   pbl_mutex_unlock(&s_lock);
 
+  if (spooled) {
+    // Outside s_lock: the trial has a lock of its own, and nothing it does is the recording's.
+    audio_companion_memory_trial_note_frame((size_t)encoded_bytes);
+  }
   if (schedule_drain) {
     prv_post_drain_cb();
   }
@@ -3786,6 +3795,9 @@ static void prv_record_boot_reboot_trace(void) {
     PBL_LOG_INFO("Audio companion: previous restart reason: %s",
                  audio_companion_reboot_trace_reason_name(reason));
   }
+
+  // After the trace: a fault restart since the trial was switched on is what switches it off.
+  audio_companion_memory_trial_boot(trace.total_error_reboots);
 }
 
 void audio_companion_init(void) {

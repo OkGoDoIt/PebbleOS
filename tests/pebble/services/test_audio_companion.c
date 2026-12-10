@@ -5,6 +5,7 @@
 #include "clar.h"
 #include "fake_mutex.h"
 #include "fake_pbl_malloc.h"
+#include "fake_ram.h"
 #include "kernel/pebble_tasks.h"
 #include "pbl/bluetooth/audio_companion.h"
 #include "pebble/services/audio_companion.h"
@@ -12,6 +13,7 @@
 #include "pebble/services/battery/battery_state.h"
 #include "pebble/services/runlevel_impl.h"
 #include "services/audio_companion/auth.h"
+#include "services/audio_companion/memory_trial.h"
 #include "services/audio_companion/reboot_trace.h"
 #include "services/audio_companion/spool.h"
 #include "stubs_logging.h"
@@ -23,9 +25,9 @@
 
 #include <pbl/drivers/watchdog.h>
 #include <pbl/kernel/time.h>
-#include <pebble/services/mic_manager.h>
 #include <pbl/task_wdt/task_wdt.h>
 
+#include <pebble/services/mic_manager.h>
 #include <services/mic_manager/mic_source.h>
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
@@ -383,6 +385,24 @@ void audio_companion_reboot_trace_load(AudioCompanionRebootTrace *trace) {
 
 void audio_companion_reboot_trace_save(const AudioCompanionRebootTrace *trace) {
   s_saved_reboot_trace = *trace;
+}
+
+// The memory trial's switch, kept across simulated boots like the trace.
+static AudioCompanionMemoryTrialRecord s_trial_record;
+static bool s_trial_record_present;
+
+bool audio_companion_memory_trial_storage_load(AudioCompanionMemoryTrialRecord *record_out) {
+  if (!s_trial_record_present) {
+    return false;
+  }
+  *record_out = s_trial_record;
+  return true;
+}
+
+bool audio_companion_memory_trial_storage_save(const AudioCompanionMemoryTrialRecord *record) {
+  s_trial_record = *record;
+  s_trial_record_present = true;
+  return true;
 }
 
 // Task watchdog channel map persisted by the boot that reset, and the SoC's reset cause.
@@ -850,6 +870,10 @@ void test_audio_companion__initialize(void) {
     s_wdt_threads[i] = PebbleTask_Unknown;
   }
   audio_companion_spool_test_set_heap_free_bytes(UINT32_MAX);
+  s_trial_record_present = false;
+  audio_companion_memory_trial_test_reset();
+  memset(&s_fake_ram_state, 0, sizeof(s_fake_ram_state));
+  fake_ram_set_get_result(0);
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
   s_launcher_callback_count = 0;
   s_alarm_succeeds = true;
@@ -869,6 +893,7 @@ void test_audio_companion__initialize(void) {
 
 void test_audio_companion__cleanup(void) {
   audio_companion_test_reset();
+  audio_companion_memory_trial_test_reset();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
   fake_system_task_callbacks_invoke_pending();
   prv_run_launcher_callbacks(); // frees what queued work owns
@@ -4431,4 +4456,108 @@ void test_audio_companion__ptt_dictation_ends_a_question(void) {
   fake_system_task_callbacks_invoke_pending();
   cl_assert(!mic_manager_is_busy());
 #endif
+}
+
+// ---- External RAM trial (memory_trial.h) ----
+//
+// The trial rides on capture and must never be able to change it. Its own behaviour is covered in
+// test_audio_companion_memory_trial.c; these pin where the service drives it.
+
+#define TRIAL_WARMUP_FRAMES (30 * 50)
+
+static void prv_start_recording_after_boot(void) {
+  audio_companion_handle_prefs_loaded();
+  audio_companion_set_enabled(true);
+  prv_subscribe(true, true);
+  prv_authenticate();
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+}
+
+void test_audio_companion__memory_trial_holds_the_memory_only_while_recording(void) {
+  prv_start_recording_after_boot();
+  cl_assert(!fake_ram_in_use());
+
+  // Thirty seconds of spooled audio in, it takes the memory and writes at the spool's rate.
+  prv_feed_frames(TRIAL_WARMUP_FRAMES - 1);
+  cl_assert(!fake_ram_in_use());
+  prv_feed_frames(1);
+  cl_assert(fake_ram_in_use());
+  prv_feed_frames(100);
+  AudioCompanionMemoryTrialStatus status;
+  audio_companion_memory_trial_get_status(&status);
+  cl_assert_equal_i(status.state, AudioCompanionMemoryTrialStateRunning);
+  cl_assert(status.written_bytes > 0);
+  cl_assert_equal_i(status.bad_words, 0);
+
+  // The microphone stopping, for any reason, lets it go.
+  audio_companion_set_enabled(false);
+  cl_assert(!s_mic_running);
+  cl_assert(!fake_ram_in_use());
+}
+
+void test_audio_companion__memory_trial_lets_go_when_another_client_takes_the_mic(void) {
+  prv_start_recording_after_boot();
+  prv_feed_frames(TRIAL_WARMUP_FRAMES);
+  cl_assert(fake_ram_in_use());
+
+  audio_companion_mic_conflict_begin();
+  fake_system_task_callbacks_invoke_pending();
+  cl_assert(!s_mic_running);
+  cl_assert(!fake_ram_in_use());
+}
+
+void test_audio_companion__memory_trial_does_not_write_frames_skipped_as_silence(void) {
+  s_pref_silence_mode = AudioCompanionSilenceModeAggressive;
+  prv_start_recording_after_boot();
+  prv_feed_frames(TRIAL_WARMUP_FRAMES);
+  AudioCompanionMemoryTrialStatus before;
+  audio_companion_memory_trial_get_status(&before);
+
+  // Quiet that the detector skips never reaches the spool, so it is not the trial's either.
+  prv_feed_frames_at_level(0, 20 * 50);
+  AudioCompanionDiagnostics diag;
+  audio_companion_get_diagnostics(&diag);
+  cl_assert(diag.suppressed_silence_frames > 0);
+  AudioCompanionMemoryTrialStatus after;
+  audio_companion_memory_trial_get_status(&after);
+  const uint64_t spooled_frames = (20 * 50) - diag.suppressed_silence_frames;
+  cl_assert(after.written_bytes - before.written_bytes <= spooled_frames * 20);
+}
+
+void test_audio_companion__memory_trial_stays_off_after_a_fault_restart(void) {
+  // The trial was on, and the watch then restarted on a fault.
+  s_trial_record = (AudioCompanionMemoryTrialRecord){
+    .version = AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION,
+    .enabled = 1,
+    .armed_error_reboots = 0,
+  };
+  s_trial_record_present = true;
+  s_last_reboot_reason = RebootReasonCode_Watchdog;
+  s_last_reboot_reason_full.code = RebootReasonCode_Watchdog;
+
+  prv_start_recording_after_boot();
+  prv_feed_frames(TRIAL_WARMUP_FRAMES * 2);
+  cl_assert(!fake_ram_in_use());
+  cl_assert_equal_i(s_fake_ram_state.power_cycles, 0);
+  AudioCompanionMemoryTrialStatus status;
+  audio_companion_memory_trial_get_status(&status);
+  cl_assert_equal_i(status.state, AudioCompanionMemoryTrialStateStoppedAfterFault);
+  // The recording itself carried on.
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+  cl_assert(s_data_count > 0);
+}
+
+void test_audio_companion__memory_that_will_not_power_does_not_touch_the_recording(void) {
+  fake_ram_set_get_result(-5);
+  prv_start_recording_after_boot();
+  const uint32_t sent_before = s_data_count;
+  prv_feed_frames(TRIAL_WARMUP_FRAMES + 200);
+  cl_assert(!fake_ram_in_use());
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+  cl_assert(s_mic_running);
+  cl_assert(s_data_count > sent_before);
+  AudioCompanionDiagnostics diag;
+  audio_companion_get_diagnostics(&diag);
+  cl_assert_equal_i(diag.captured_frames, TRIAL_WARMUP_FRAMES + 200);
+  cl_assert_equal_i(diag.dropped_overflow_frames, 0);
 }
