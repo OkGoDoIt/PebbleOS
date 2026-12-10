@@ -133,6 +133,10 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! out of Bluetooth range and back — while still not running the microphone all night for a phone
 //! that has been switched off.
 #define OFFLINE_CAPTURE_PARK_MS (10 * 60 * 1000)
+//! With the spool in the external RAM the park waits an hour, about what the spool holds of
+//! continuous speech: a phone out of range that long loses nothing, and one gone for good costs
+//! fifty more minutes of microphone once.
+#define OFFLINE_CAPTURE_PARK_EXTRAM_MS (60 * 60 * 1000)
 //! How long the microphone stays off between listen windows while muted for stationary.
 //!
 //! The cost of being wrong in this direction is bounded and small — a couple of minutes at the
@@ -1583,7 +1587,10 @@ static bool prv_note_offline_frame_locked(void) {
   if (s_offline_since_ms == 0) {
     s_offline_since_ms = prv_uptime_ms();
   }
-  return (prv_uptime_ms() - s_offline_since_ms) >= OFFLINE_CAPTURE_PARK_MS;
+  const uint32_t park_ms = audio_companion_spool_uses_external_region()
+                               ? OFFLINE_CAPTURE_PARK_EXTRAM_MS
+                               : OFFLINE_CAPTURE_PARK_MS;
+  return (prv_uptime_ms() - s_offline_since_ms) >= park_ms;
 }
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT

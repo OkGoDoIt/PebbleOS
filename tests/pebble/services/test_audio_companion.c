@@ -5523,3 +5523,31 @@ void test_audio_companion__a_firmware_update_sends_what_is_held_first(void) {
   prv_run_drain_until_idle();
   cl_assert_equal_i(prv_data_frames_sent(), 200);
 }
+
+//! With the spool in the external RAM a phone out of range for half an hour loses nothing: the
+//! microphone parks only after an hour away, about what the spool holds of continuous speech.
+void test_audio_companion__external_spool_keeps_capturing_an_hour_away(void) {
+  prv_start_recording_after_boot();
+  cl_assert(prv_spool_is_external());
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+
+  // The receiver goes quiet past the liveness window. The mic keeps running.
+  s_uptime_seconds += 16;
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateAuthorizedIdle);
+  cl_assert(s_mic_running);
+
+  // Past the heap spool's ten minutes, and half an hour away: still capturing, nothing shed.
+  s_uptime_seconds += 30 * 60;
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  cl_assert(s_mic_running);
+  AudioCompanionSpoolStats stats;
+  audio_companion_spool_get_stats(&stats);
+  cl_assert_equal_i(stats.dropped_overflow_frames, 0);
+
+  // An hour away: the phone is not coming back soon, and the mic parks.
+  s_uptime_seconds += 30 * 60;
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  cl_assert(!s_mic_running);
+}
