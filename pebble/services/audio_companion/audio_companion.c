@@ -3048,8 +3048,8 @@ static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, b
   if (s_owns_mic && s_record_capture) {
     flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_CAPTURING;
   }
-  if (prv_holding_locked()) {
-    flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_HOLDING;
+  if (prv_hold_wanted_locked() && (s_hold_started_s != 0 || s_bursting)) {
+    flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_HOLDING; // held delivery in effect, bursts included
   }
   AudioCompanionWatchStatsMsg stats = {
     .uptime_s = now_s,

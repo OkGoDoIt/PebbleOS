@@ -566,8 +566,8 @@ only to a session that set `features` bit0.
 | 102 | 2 | `reserved`, 0 |
 
 `flags`: bit0 the spool is in external RAM; bit1 memory trial running; bit2 memory trial stopped
-after a fault restart; bit3 microphone capturing for the recording; bit4 delivery is being held
-right now; bit5 memory trial switched on. Other bits reserved.
+after a fault restart; bit3 microphone capturing for the recording; bit4 held delivery is in
+effect (holding, or a burst between holds); bit5 memory trial switched on. Other bits reserved.
 
 `reason`: 1 session start (after `RECEIVER_OPTIONS`), 2 periodic, 3 capture stopped, 4 a burst
 began. Receivers log unknown values as numbers.

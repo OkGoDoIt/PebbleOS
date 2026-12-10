@@ -5234,6 +5234,8 @@ void test_audio_companion__a_hold_sends_nothing_until_it_ends(void) {
   cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
 
   AudioCompanionWatchStatsMsg stats_msg = prv_last_watch_stats();
+  cl_assert_equal_i(stats_msg.reason, AudioCompanionWatchStatsReasonBurst);
+  cl_assert(stats_msg.flags & AUDIO_COMPANION_WATCH_STATS_FLAG_HOLDING);
   cl_assert_equal_i(stats_msg.bursts, 1);
   cl_assert(stats_msg.longest_hold_s >= 60);
 }
