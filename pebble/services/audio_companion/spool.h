@@ -6,13 +6,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
-//! Bounded, heap-backed spool of encoded audio frames for the audio companion
-//! service. Frames are stored packed (14-byte record header + variable payload)
-//! in a FIFO of dynamically allocated chunks. The spool grows toward
-//! CONFIG_AUDIO_COMPANION_SPOOL_MAX_BYTES while kernel heap headroom allows,
-//! is always allowed to reach CONFIG_AUDIO_COMPANION_SPOOL_MIN_BYTES, and
-//! drops the oldest frames (recording an explicit gap) when it cannot grow or
-//! when heap pressure makes already-allocated optional chunks unsafe to keep.
+//! Bounded spool of encoded audio frames for the audio companion service. Frames are stored
+//! packed (16-byte record header with a CRC-16 check + variable payload) in a FIFO of chunks.
+//!
+//! Heap backing (default): 4 KB chunks from the kernel heap. The spool grows toward
+//! CONFIG_AUDIO_COMPANION_SPOOL_MAX_BYTES while kernel heap headroom allows, is always allowed to
+//! reach CONFIG_AUDIO_COMPANION_SPOOL_MIN_BYTES, and drops the oldest frames (recording an
+//! explicit gap) when it cannot grow or when heap pressure makes optional chunks unsafe to keep.
+//!
+//! External backing (audio_companion_spool_set_external_region): chunk data lives in a region the
+//! service owns (PSRAM), in larger chunks; all navigation state stays in internal RAM. It grows
+//! into free chunks of the region and then drops the oldest; heap pressure does not apply.
+//!
+//! Every record read to be sent or recycled is validated against the internal bookkeeping and its
+//! check. A bad record makes the rest of its chunk untrusted: those frames are dropped, the unsent
+//! ones reported as one overflow gap, and check_failures counts the event.
 //!
 //! Two cursors: the *drain* cursor tracks the next frame to notify to the
 //! receiver; the *trim* point tracks frames released by receiver checkpoints.
@@ -20,10 +28,17 @@
 //! are kept for resend after a reconnect (audio_companion_spool_rewind_unsent).
 //! Not thread-safe; callers hold the service lock.
 
+//! Heap chunk allocation size.
+#define AUDIO_COMPANION_SPOOL_HEAP_CHUNK_BYTES (4096)
+//! External chunk size. Larger than a heap chunk so the per-chunk bookkeeping kept in internal
+//! RAM stays small: 24 bytes per 16 KB, 3 KB for a 2 MiB region.
+#define AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES (16384)
+
 //! Gap records waiting to be notified as STREAM_GAP. Silence-suppression, overflow and pause gaps
-//! interleave while the link is stalled, so a handful of slots fills within seconds; 12 (384 B of
-//! static RAM) keeps the last-resort fold in prv_coalesce_cheapest_pair() genuinely rare.
-#define AUDIO_COMPANION_MAX_PENDING_GAPS (12)
+//! interleave while the link is stalled, and minutes of held audio can carry many of them, so a
+//! small table would force the lossy fold in prv_coalesce_cheapest_pair(). 48 slots cost about
+//! 1.5 KB of static RAM.
+#define AUDIO_COMPANION_MAX_PENDING_GAPS (48)
 
 typedef struct {
   bool valid;
@@ -45,13 +60,26 @@ typedef struct {
   uint32_t frames_pending_send; //!< frames at/after the drain cursor
   uint32_t current_bytes;       //!< currently allocated chunk bytes
   uint32_t high_water_bytes;
+  //! Most the spool may hold in its current backing: the configured ceiling on the heap, or
+  //! whole chunks of the external region.
+  uint32_t capacity_bytes;
+  uint32_t check_failures; //!< chunks found corrupt since init; not cleared by reset
+  bool external;           //!< chunk data is in the external region
 } AudioCompanionSpoolStats;
 
 void audio_companion_spool_init(void);
-//! Frees all chunks and clears all state.
+//! Frees all chunks, clears all state, and detaches any external region.
 void audio_companion_spool_deinit(void);
-//! Clears frames, cursors, pending gap, and counters; keeps no memory.
+//! Clears frames, cursors, pending gaps, and counters (except check_failures); keeps no heap
+//! chunks. An attached external region stays attached.
 void audio_companion_spool_reset(void);
+
+//! Keep chunk data in [base, base + bytes), or go back to the kernel heap with NULL/0. Allowed
+//! only while no frames are queued (any empty chunk is released); pending gaps and counters are
+//! left as they are. Attaching needs room for two external chunks and one kernel-heap allocation
+//! for the bookkeeping. Returns false, changing nothing, when refused.
+bool audio_companion_spool_set_external_region(void *base, size_t bytes);
+bool audio_companion_spool_uses_external_region(void);
 
 //! Append one encoded frame. On overflow the oldest chunk is dropped and each
 //! contiguous run of lost sequences becomes (or extends) a pending gap record.
@@ -64,6 +92,8 @@ bool audio_companion_spool_push(uint32_t sequence, uint64_t sample_index, const 
 //! length-prefixed entries into payload_buf, limited so that header_size plus
 //! payload stays within max_message_bytes and frame count stays within
 //! AUDIO_COMPANION_MAX_FRAMES_PER_DATA_MSG. Returns false when nothing to send.
+//! A corrupt record found here is dropped with the rest of its chunk (see above)
+//! and the batch carries on from the next chunk.
 bool audio_companion_spool_peek_batch(size_t max_message_bytes, size_t header_size,
                                       uint32_t *out_first_sequence,
                                       uint64_t *out_first_sample_index, uint8_t *out_frame_count,
@@ -103,4 +133,6 @@ void audio_companion_spool_get_stats(AudioCompanionSpoolStats *stats_out);
 #ifdef UNITTEST
 //! Test seam: simulated free kernel-heap bytes used by the growth policy.
 void audio_companion_spool_test_set_heap_free_bytes(uint32_t bytes);
+//! Test seam: data of the index-th chunk from the oldest, or NULL.
+uint8_t *audio_companion_spool_test_chunk_data(uint32_t index);
 #endif

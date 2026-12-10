@@ -8,13 +8,16 @@
 
 #include <string.h>
 
-// Spool geometry used below: chunks are 4096-byte allocations holding packed
-// records of (14-byte header + payload). With 50-byte payloads each record is
-// 64 bytes, so one chunk holds 63 frames. CONFIG defaults in host tests are
-// min 8192 (2 chunks), max 131072 (32 chunks), reserve 32768.
+// Spool geometry used below: heap chunks are 4096-byte allocations holding their
+// bookkeeping and packed records of (16-byte header + payload). With 50-byte
+// payloads each record is 66 bytes, so one heap chunk holds 61 frames (63 before
+// the record gained its 2-byte check). External chunks are 16 KB of pure data:
+// 248 frames. CONFIG defaults in host tests are min 8192 (2 chunks), max 131072
+// (32 chunks), reserve 32768.
 
 #define TEST_PAYLOAD_LEN         (50)
-#define FRAMES_PER_CHUNK         (63)
+#define RECORD_BYTES             (16 + TEST_PAYLOAD_LEN)
+#define FRAMES_PER_CHUNK         (61)
 #define SPOOL_FLOOR_BYTES        (8192)
 #define SPOOL_CEILING_BYTES      (131072)
 #define SPOOL_HEAP_RESERVE_BYTES (32768)
@@ -75,6 +78,7 @@ void test_audio_companion_spool__initialize(void) {
 }
 
 void test_audio_companion_spool__cleanup(void) {
+  fake_malloc_set_largest_free_block(~(size_t)0);
   audio_companion_spool_deinit();
   fake_pbl_malloc_check_net_allocs();
 }
@@ -150,13 +154,13 @@ void test_audio_companion_spool__overflow_drops_oldest_and_merges_gap(void) {
   // Cap the spool at its floor: heap has no headroom beyond the reserve.
   audio_companion_spool_test_set_heap_free_bytes(0);
 
-  // Floor is 2 chunks = 126 frames; push 200 so 74+ oldest frames must drop.
+  // Floor is 2 chunks = 122 frames; push 200 so 78+ oldest frames must drop.
   prv_push_range(0, 200);
 
   AudioCompanionSpoolStats stats;
   audio_companion_spool_get_stats(&stats);
   cl_assert(stats.current_bytes <= SPOOL_FLOOR_BYTES);
-  cl_assert(stats.dropped_overflow_frames >= 74);
+  cl_assert(stats.dropped_overflow_frames >= 78);
 
   AudioCompanionSpoolPendingGap gap;
   cl_assert(audio_companion_spool_take_pending_gap(&gap));
@@ -289,7 +293,7 @@ void test_audio_companion_spool__explicit_gap_records_merge(void) {
 void test_audio_companion_spool__overflow_gap_splits_at_sequence_holes(void) {
   audio_companion_spool_test_set_heap_free_bytes(0); // pin the spool at its 2-chunk floor
 
-  // Three runs separated by 1000-sequence holes, 100 frames each. Only the newest ~126 frames
+  // Three runs separated by 1000-sequence holes, 100 frames each. Only the newest ~122 frames
   // survive, so the first run and part of the second are dropped by the ring.
   for (uint32_t run = 0; run < 3; run++) {
     prv_push_range(run * 1000, 100);
@@ -324,19 +328,19 @@ void test_audio_companion_spool__overflow_gap_splits_at_sequence_holes(void) {
 //! Loss that arrives while the pending table is full must keep its own range instead of being
 //! added to whatever record happens to be newest.
 void test_audio_companion_spool__full_gap_table_keeps_ranges_truthful(void) {
-  // 12 slots, all distinct reasons-and-ranges, none abutting: fill the table.
+  // Every slot holds a distinct reason-and-range, none abutting: fill the table.
   const uint8_t reasons[] = {
     AudioCompanionGapReasonMicConflict,    AudioCompanionGapReasonUserDisabled,
     AudioCompanionGapReasonLowBattery,     AudioCompanionGapReasonCodecError,
     AudioCompanionGapReasonTransportReset, AudioCompanionGapReasonPowerSave,
   };
-  for (uint32_t i = 0; i < 12; i++) {
+  for (uint32_t i = 0; i < AUDIO_COMPANION_MAX_PENDING_GAPS; i++) {
     const uint32_t start = 100 + i * 100;
     audio_companion_spool_record_gap(start, 5, prv_sample_index(start), reasons[i % 6]);
   }
 
   // One more, far away from everything already queued.
-  audio_companion_spool_record_gap(9000, 7, prv_sample_index(9000),
+  audio_companion_spool_record_gap(90000, 7, prv_sample_index(90000),
                                    AudioCompanionGapReasonSpoolOverflow);
 
   bool found_new = false;
@@ -346,12 +350,12 @@ void test_audio_companion_spool__full_gap_table_keeps_ranges_truthful(void) {
     cl_assert(gap.first_missing_sequence >= previous_end);
     previous_end = gap.first_missing_sequence + gap.missing_frame_count;
     if (gap.reason != AudioCompanionGapReasonSpoolOverflow) {
-      // No pre-existing record may be stretched over the new loss at 9000.
-      cl_assert(previous_end <= 9000);
+      // No pre-existing record may be stretched over the new loss at 90000.
+      cl_assert(previous_end <= 90000);
       continue;
     }
     // The new loss kept its own range exactly.
-    cl_assert_equal_i(gap.first_missing_sequence, 9000);
+    cl_assert_equal_i(gap.first_missing_sequence, 90000);
     cl_assert_equal_i(gap.missing_frame_count, 7);
     found_new = true;
   }
@@ -366,14 +370,14 @@ void test_audio_companion_spool__full_gap_table_keeps_ranges_truthful(void) {
 //! Suppressed silence must never absorb genuine loss: the phone renders silence as "quiet" and
 //! hides it from the coverage timeline, so a fold in that direction would erase real loss.
 void test_audio_companion_spool__fold_never_reports_loss_as_silence(void) {
-  for (uint32_t i = 0; i < 12; i++) {
+  for (uint32_t i = 0; i < AUDIO_COMPANION_MAX_PENDING_GAPS; i++) {
     const uint32_t start = 100 + i * 100;
     // The newest slot holds a silence record: that is the one the old code dumped onto.
     audio_companion_spool_record_gap(start, 5, prv_sample_index(start),
                                      (i % 2 == 1) ? AudioCompanionGapReasonSilenceSuppressed
                                                   : AudioCompanionGapReasonSpoolOverflow);
   }
-  audio_companion_spool_record_gap(9000, 7, prv_sample_index(9000),
+  audio_companion_spool_record_gap(90000, 7, prv_sample_index(90000),
                                    AudioCompanionGapReasonMicConflict);
 
   // Sum the frames each reason claims. Folding may widen a loss record over a silence record,
@@ -385,7 +389,7 @@ void test_audio_companion_spool__fold_never_reports_loss_as_silence(void) {
       silence_frames += gap.missing_frame_count;
     }
   }
-  cl_assert(silence_frames <= 6 * 5);
+  cl_assert(silence_frames <= (AUDIO_COMPANION_MAX_PENDING_GAPS / 2) * 5);
 }
 
 //! Records that abut each other merge exactly, regardless of which slot holds the neighbour and
@@ -523,4 +527,465 @@ void test_audio_companion_spool__recycling_reports_only_the_unsent_tail(void) {
   // The drain resumes at the first surviving frame: the start of the second chunk.
   cl_assert(prv_drain_batch(1 << 20, &first_seq) > 0);
   cl_assert_equal_i(first_seq, FRAMES_PER_CHUNK);
+}
+
+// ---------------------------------------------------------------------------------------------
+// External backing
+
+#define EXT_CHUNK_BYTES      AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES
+#define EXT_SLOTS            (16)
+#define EXT_FRAMES_PER_CHUNK (EXT_CHUNK_BYTES / RECORD_BYTES) // 248
+#define EXT_CAPACITY_FRAMES  (EXT_SLOTS * EXT_FRAMES_PER_CHUNK)
+#define RECORD_SEQUENCE_AT   (0)
+#define RECORD_LENGTH_AT     (12)
+#define RECORD_PAYLOAD_AT    (16)
+
+static uint8_t s_region[EXT_SLOTS * EXT_CHUNK_BYTES];
+static uint32_t s_delivered[8192];
+
+static void prv_attach(void) {
+  cl_assert(audio_companion_spool_set_external_region(s_region, sizeof(s_region)));
+  cl_assert(audio_companion_spool_uses_external_region());
+}
+
+//! Record k of external slot `slot` (slots fill in order from 0; every record is RECORD_BYTES).
+static uint8_t *prv_ext_record(uint32_t slot, uint32_t k) {
+  return &s_region[slot * EXT_CHUNK_BYTES + k * RECORD_BYTES];
+}
+
+static uint8_t *prv_heap_record(uint32_t chunk, uint32_t k) {
+  uint8_t *data = audio_companion_spool_test_chunk_data(chunk);
+  cl_assert(data != NULL);
+  return data + k * RECORD_BYTES;
+}
+
+static void prv_flip_payload(uint8_t *record) {
+  record[RECORD_PAYLOAD_AT + 5] ^= 0xff;
+}
+
+static void prv_corrupt_length(uint8_t *record) {
+  const uint16_t huge = 0xffff;
+  memcpy(&record[RECORD_LENGTH_AT], &huge, sizeof(huge));
+}
+
+//! Drains everything (marking it sent) into s_delivered; batches never cross a sequence hole.
+static uint32_t prv_drain_all(void) {
+  uint32_t n = 0;
+  uint32_t first_seq = 0;
+  uint8_t count;
+  while ((count = prv_drain_batch(1 << 20, &first_seq)) > 0) {
+    for (uint8_t i = 0; i < count; i++) {
+      cl_assert(n < (sizeof(s_delivered) / sizeof(s_delivered[0])));
+      s_delivered[n++] = first_seq + i;
+    }
+  }
+  return n;
+}
+
+static void prv_assert_delivered(uint32_t at, uint32_t first_seq, uint32_t count) {
+  for (uint32_t i = 0; i < count; i++) {
+    cl_assert_equal_i(s_delivered[at + i], first_seq + i);
+  }
+}
+
+static void prv_assert_gap(uint32_t first_seq, uint32_t count) {
+  AudioCompanionSpoolPendingGap gap;
+  cl_assert(audio_companion_spool_take_pending_gap(&gap));
+  cl_assert_equal_i(gap.reason, AudioCompanionGapReasonSpoolOverflow);
+  cl_assert_equal_i(gap.first_missing_sequence, first_seq);
+  cl_assert_equal_i(gap.missing_frame_count, count);
+  cl_assert(gap.first_missing_sample_index == prv_sample_index(first_seq));
+}
+
+static AudioCompanionSpoolStats prv_stats(void) {
+  AudioCompanionSpoolStats stats;
+  audio_companion_spool_get_stats(&stats);
+  return stats;
+}
+
+void test_audio_companion_spool__external_attach_and_detach_rules(void) {
+  cl_assert(!audio_companion_spool_uses_external_region());
+  cl_assert(!prv_stats().external);
+  cl_assert_equal_i(prv_stats().capacity_bytes, SPOOL_CEILING_BYTES);
+
+  // Not while frames are queued, in either direction.
+  prv_push_one(0);
+  cl_assert(!audio_companion_spool_set_external_region(s_region, sizeof(s_region)));
+  cl_assert(!audio_companion_spool_uses_external_region());
+
+  // Sent and checkpointed: the heap keeps an empty tail chunk, which the switch releases.
+  prv_drain_all();
+  audio_companion_spool_trim_through(0);
+  audio_companion_spool_record_gap(50, 2, prv_sample_index(50), AudioCompanionGapReasonMicConflict);
+  const AudioCompanionSpoolStats before = prv_stats();
+  cl_assert_equal_i(before.frames_queued, 0);
+  cl_assert(before.current_bytes > 0);
+
+  // Too small: two whole external chunks are needed.
+  cl_assert(!audio_companion_spool_set_external_region(s_region, 2 * EXT_CHUNK_BYTES - 1));
+  cl_assert(!audio_companion_spool_uses_external_region());
+
+  prv_attach();
+  AudioCompanionSpoolStats after = prv_stats();
+  cl_assert(after.external);
+  cl_assert_equal_i(after.capacity_bytes, sizeof(s_region));
+  cl_assert_equal_i(after.current_bytes, 0);
+  // Counters and pending gaps survive the switch.
+  cl_assert_equal_i(after.pushed_frames, before.pushed_frames);
+  cl_assert_equal_i(after.gap_records, before.gap_records);
+  cl_assert_equal_i(after.high_water_bytes, before.high_water_bytes);
+  cl_assert(audio_companion_spool_has_pending_gap());
+
+  prv_push_one(1);
+  cl_assert(!audio_companion_spool_set_external_region(NULL, 0));
+  cl_assert(audio_companion_spool_uses_external_region());
+  prv_drain_all();
+  audio_companion_spool_trim_through(1);
+  cl_assert(audio_companion_spool_set_external_region(NULL, 0));
+  cl_assert(!audio_companion_spool_uses_external_region());
+  cl_assert_equal_i(prv_stats().pushed_frames, 2);
+  cl_assert(audio_companion_spool_has_pending_gap());
+
+  // The bookkeeping allocation can fail: stay on the heap.
+  fake_malloc_set_largest_free_block(16);
+  cl_assert(!audio_companion_spool_set_external_region(s_region, sizeof(s_region)));
+  cl_assert(!audio_companion_spool_uses_external_region());
+  fake_malloc_set_largest_free_block(~(size_t)0);
+
+  // Still works on the heap afterwards.
+  prv_push_range(10, 3);
+  cl_assert_equal_i(prv_drain_all(), 3);
+}
+
+void test_audio_companion_spool__external_holds_more_than_heap_and_ignores_pressure(void) {
+  audio_companion_spool_test_set_heap_free_bytes(0); // the heap backing would sit at its floor
+  prv_attach();
+  prv_push_range(0, EXT_CAPACITY_FRAMES);
+
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.dropped_overflow_frames, 0);
+  cl_assert_equal_i(stats.frames_queued, EXT_CAPACITY_FRAMES);
+  cl_assert_equal_i(stats.current_bytes, sizeof(s_region));
+  cl_assert(stats.current_bytes > SPOOL_CEILING_BYTES);
+  cl_assert_equal_i(stats.high_water_bytes, sizeof(s_region));
+
+  audio_companion_spool_apply_pressure_policy();
+  stats = prv_stats();
+  cl_assert_equal_i(stats.frames_queued, EXT_CAPACITY_FRAMES);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+
+  cl_assert_equal_i(prv_drain_all(), EXT_CAPACITY_FRAMES);
+  prv_assert_delivered(0, 0, EXT_CAPACITY_FRAMES);
+}
+
+void test_audio_companion_spool__external_full_drops_oldest_unsent_as_gap(void) {
+  prv_attach();
+  prv_push_range(0, EXT_CAPACITY_FRAMES + 10);
+
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.dropped_overflow_frames, EXT_FRAMES_PER_CHUNK);
+  cl_assert_equal_i(stats.frames_queued, EXT_CAPACITY_FRAMES + 10 - EXT_FRAMES_PER_CHUNK);
+  cl_assert_equal_i(stats.frames_pending_send, stats.frames_queued);
+  cl_assert_equal_i(stats.current_bytes, sizeof(s_region));
+  prv_assert_gap(0, EXT_FRAMES_PER_CHUNK);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+
+  const uint32_t n = prv_drain_all();
+  cl_assert_equal_i(n, stats.frames_queued);
+  prv_assert_delivered(0, EXT_FRAMES_PER_CHUNK, n);
+}
+
+void test_audio_companion_spool__external_full_drops_sent_frames_silently(void) {
+  prv_attach();
+  prv_push_range(0, EXT_CAPACITY_FRAMES);
+
+  // Partly sent head chunk: the unsent tail of it is the gap.
+  for (int i = 0; i < 4; i++) {
+    cl_assert_equal_i(prv_drain_batch(1 << 20, NULL), 32); // 0..127 sent
+  }
+  prv_push_one(EXT_CAPACITY_FRAMES);
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.dropped_overflow_frames, EXT_FRAMES_PER_CHUNK - 128);
+  cl_assert_equal_i(stats.frames_queued, EXT_CAPACITY_FRAMES - EXT_FRAMES_PER_CHUNK + 1);
+  cl_assert_equal_i(stats.frames_pending_send, stats.frames_queued);
+  prv_assert_gap(128, EXT_FRAMES_PER_CHUNK - 128);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+
+  // Head chunk fully sent (and some of the next): recycling it is no loss.
+  for (int i = 0; i < 8; i++) {
+    cl_assert_equal_i(prv_drain_batch(1 << 20, NULL), 32); // 248..503 sent
+  }
+  // Fill the recycled tail (it holds one frame), then one more recycles the head.
+  prv_push_range(EXT_CAPACITY_FRAMES + 1, EXT_FRAMES_PER_CHUNK);
+  stats = prv_stats();
+  cl_assert_equal_i(stats.dropped_overflow_frames, EXT_FRAMES_PER_CHUNK - 128);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+  cl_assert_equal_i(stats.frames_queued, EXT_CAPACITY_FRAMES - EXT_FRAMES_PER_CHUNK + 1);
+  cl_assert_equal_i(stats.frames_pending_send, stats.frames_queued - (504 - 496));
+
+  const uint32_t n = prv_drain_all();
+  cl_assert_equal_i(n, stats.frames_pending_send);
+  prv_assert_delivered(0, 504, n);
+}
+
+void test_audio_companion_spool__external_trim_rewind_and_batches_across_chunks(void) {
+  prv_attach();
+  prv_push_range(0, 1000); // five chunks
+
+  uint32_t first_seq = 0;
+  for (uint32_t i = 0; i < 20; i++) {
+    cl_assert_equal_i(prv_drain_batch(1 << 20, &first_seq), 32);
+    cl_assert_equal_i(first_seq, i * 32); // contiguous across chunk boundaries
+  }
+
+  audio_companion_spool_trim_through(500);
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.frames_queued, 499);
+  cl_assert_equal_i(stats.frames_pending_send, 360);
+  cl_assert_equal_i(stats.current_bytes, 3 * EXT_CHUNK_BYTES); // two emptied chunks released
+
+  audio_companion_spool_rewind_unsent();
+  cl_assert_equal_i(audio_companion_spool_frames_pending_send(), 499);
+  cl_assert_equal_i(prv_drain_all(), 499);
+  prv_assert_delivered(0, 501, 499);
+
+  // Fully checkpointed: chunks go back to the region and are reused.
+  audio_companion_spool_trim_through(999);
+  cl_assert_equal_i(prv_stats().frames_queued, 0);
+  prv_push_range(2000, EXT_CAPACITY_FRAMES);
+  stats = prv_stats();
+  cl_assert_equal_i(stats.dropped_overflow_frames, 0);
+  cl_assert_equal_i(prv_drain_all(), EXT_CAPACITY_FRAMES);
+  prv_assert_delivered(0, 2000, EXT_CAPACITY_FRAMES);
+}
+
+void test_audio_companion_spool__external_reset_keeps_region(void) {
+  prv_attach();
+  prv_push_range(0, 1000);
+  audio_companion_spool_reset();
+
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert(stats.external);
+  cl_assert_equal_i(stats.frames_queued, 0);
+  cl_assert_equal_i(stats.current_bytes, 0);
+  cl_assert_equal_i(stats.pushed_frames, 0);
+
+  prv_push_range(5000, EXT_CAPACITY_FRAMES);
+  cl_assert_equal_i(prv_stats().dropped_overflow_frames, 0);
+  cl_assert_equal_i(prv_drain_all(), EXT_CAPACITY_FRAMES);
+  prv_assert_delivered(0, 5000, EXT_CAPACITY_FRAMES);
+}
+
+//! Runs of 100 frames 1000 sequences apart: runs straddle chunk boundaries, chunks hold several
+//! runs, and the ring overflows.
+void test_audio_companion_spool__external_sequence_holes_within_and_across_chunks(void) {
+  prv_attach();
+  const uint32_t runs = 50;
+  for (uint32_t run = 0; run < runs; run++) {
+    prv_push_range(run * 1000, 100);
+  }
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert(stats.dropped_overflow_frames > 0);
+  cl_assert_equal_i(stats.dropped_overflow_frames + stats.frames_queued, runs * 100);
+
+  uint32_t reported = 0;
+  uint32_t previous_end = 0;
+  AudioCompanionSpoolPendingGap gap;
+  while (audio_companion_spool_take_pending_gap(&gap)) {
+    cl_assert_equal_i(gap.reason, AudioCompanionGapReasonSpoolOverflow);
+    cl_assert(gap.first_missing_sequence % 1000 + gap.missing_frame_count <= 100);
+    cl_assert(gap.first_missing_sequence >= previous_end);
+    cl_assert(gap.first_missing_sample_index == prv_sample_index(gap.first_missing_sequence));
+    previous_end = gap.first_missing_sequence + gap.missing_frame_count;
+    reported += gap.missing_frame_count;
+  }
+  cl_assert_equal_i(reported, stats.dropped_overflow_frames);
+
+  // Batches never cross a hole, and everything retained arrives.
+  uint32_t delivered = 0;
+  uint32_t first_seq = 0;
+  uint8_t count;
+  while ((count = prv_drain_batch(1 << 20, &first_seq)) > 0) {
+    cl_assert_equal_i(first_seq / 1000, (first_seq + count - 1) / 1000);
+    delivered += count;
+  }
+  cl_assert_equal_i(delivered, stats.frames_queued);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Corruption
+
+void test_audio_companion_spool__external_corrupt_payload_while_sending(void) {
+  prv_attach();
+  prv_push_range(0, 3 * EXT_FRAMES_PER_CHUNK); // chunks 0..2, chunk 2 is the tail
+
+  // The drain cursor is mid-chunk when the bad record is reached.
+  const size_t five = DATA_HEADER_SIZE + 5 * (sizeof(uint16_t) + TEST_PAYLOAD_LEN);
+  cl_assert_equal_i(prv_drain_batch(five, NULL), 5);
+  prv_flip_payload(prv_ext_record(0, 10));
+  prv_flip_payload(prv_ext_record(2, 100));
+
+  const uint32_t n = prv_drain_all();
+  cl_assert_equal_i(n, 5 + EXT_FRAMES_PER_CHUNK + 100);
+  prv_assert_delivered(0, 5, 5);
+  prv_assert_delivered(5, EXT_FRAMES_PER_CHUNK, EXT_FRAMES_PER_CHUNK + 100);
+
+  prv_assert_gap(10, EXT_FRAMES_PER_CHUNK - 10);
+  prv_assert_gap(2 * EXT_FRAMES_PER_CHUNK + 100, EXT_FRAMES_PER_CHUNK - 100);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.check_failures, 2);
+  cl_assert_equal_i(stats.dropped_overflow_frames, 2 * EXT_FRAMES_PER_CHUNK - 110);
+  cl_assert_equal_i(stats.frames_queued, 3 * EXT_FRAMES_PER_CHUNK - stats.dropped_overflow_frames);
+  cl_assert_equal_i(stats.frames_pending_send, 0);
+
+  // The truncated tail takes new frames and they deliver.
+  prv_push_range(1000, 50);
+  cl_assert_equal_i(prv_drain_all(), 50);
+  prv_assert_delivered(0, 1000, 50);
+  audio_companion_spool_trim_through(1049);
+  cl_assert_equal_i(prv_stats().frames_queued, 0);
+}
+
+void test_audio_companion_spool__external_corrupt_length_of_first_record_while_sending(void) {
+  prv_attach();
+  prv_push_range(0, 3 * EXT_FRAMES_PER_CHUNK);
+  prv_corrupt_length(prv_ext_record(1, 0));
+
+  const uint32_t n = prv_drain_all();
+  cl_assert_equal_i(n, 2 * EXT_FRAMES_PER_CHUNK);
+  prv_assert_delivered(0, 0, EXT_FRAMES_PER_CHUNK);
+  prv_assert_delivered(EXT_FRAMES_PER_CHUNK, 2 * EXT_FRAMES_PER_CHUNK, EXT_FRAMES_PER_CHUNK);
+  prv_assert_gap(EXT_FRAMES_PER_CHUNK, EXT_FRAMES_PER_CHUNK);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.check_failures, 1);
+  cl_assert_equal_i(stats.dropped_overflow_frames, EXT_FRAMES_PER_CHUNK);
+  cl_assert_equal_i(stats.frames_queued, 2 * EXT_FRAMES_PER_CHUNK);
+  cl_assert_equal_i(stats.frames_pending_send, 0);
+}
+
+void test_audio_companion_spool__external_corrupt_first_record_of_recycled_chunk(void) {
+  prv_attach();
+  prv_push_range(0, EXT_CAPACITY_FRAMES);
+  prv_flip_payload(prv_ext_record(0, 0));
+
+  prv_push_one(EXT_CAPACITY_FRAMES); // recycles chunk 0
+  prv_assert_gap(0, EXT_FRAMES_PER_CHUNK);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.check_failures, 1);
+  cl_assert_equal_i(stats.dropped_overflow_frames, EXT_FRAMES_PER_CHUNK);
+  cl_assert_equal_i(stats.frames_queued, EXT_CAPACITY_FRAMES - EXT_FRAMES_PER_CHUNK + 1);
+  cl_assert_equal_i(stats.frames_pending_send, stats.frames_queued);
+
+  cl_assert_equal_i(prv_drain_all(), stats.frames_queued);
+  prv_assert_delivered(0, EXT_FRAMES_PER_CHUNK, stats.frames_queued);
+}
+
+//! A bad record in the middle of a recycled chunk makes the rest of it one gap through the
+//! chunk's last sequence, holes included, instead of the per-run gaps a clean walk reports.
+void test_audio_companion_spool__external_corrupt_middle_record_of_recycled_chunk(void) {
+  prv_attach();
+  prv_push_range(0, 100);
+  prv_push_range(1000, EXT_FRAMES_PER_CHUNK - 100); // chunk 0 ends at 1147
+  prv_push_range(2000, EXT_CAPACITY_FRAMES - EXT_FRAMES_PER_CHUNK);
+  const size_t ten = DATA_HEADER_SIZE + 10 * (sizeof(uint16_t) + TEST_PAYLOAD_LEN);
+  cl_assert_equal_i(prv_drain_batch(ten, NULL), 10); // 0..9 sent
+  prv_corrupt_length(prv_ext_record(0, 50));
+
+  prv_push_one(9000); // recycles chunk 0
+  prv_assert_gap(10, 1147 - 10 + 1);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.check_failures, 1);
+  cl_assert_equal_i(stats.dropped_overflow_frames, EXT_FRAMES_PER_CHUNK - 10);
+  cl_assert_equal_i(stats.frames_queued, EXT_CAPACITY_FRAMES - EXT_FRAMES_PER_CHUNK + 1);
+  cl_assert_equal_i(stats.frames_pending_send, stats.frames_queued);
+
+  const uint32_t n = prv_drain_all();
+  cl_assert_equal_i(n, stats.frames_queued);
+  prv_assert_delivered(0, 2000, n - 1);
+  cl_assert_equal_i(s_delivered[n - 1], 9000);
+}
+
+//! A record the receiver already has goes bad before its checkpoint: counted, never a gap.
+void test_audio_companion_spool__external_corrupt_sent_record_on_trim(void) {
+  prv_attach();
+  prv_push_range(0, 300);
+  cl_assert_equal_i(prv_drain_all(), 300);
+  prv_flip_payload(prv_ext_record(0, 5));
+
+  audio_companion_spool_trim_through(299);
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.check_failures, 1);
+  cl_assert_equal_i(stats.frames_queued, 0);
+  cl_assert_equal_i(stats.frames_pending_send, 0);
+  cl_assert_equal_i(stats.dropped_overflow_frames, 0);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+
+  prv_push_range(300, 5);
+  cl_assert_equal_i(prv_drain_all(), 5);
+  prv_assert_delivered(0, 300, 5);
+}
+
+void test_audio_companion_spool__heap_corrupt_record_while_sending(void) {
+  prv_push_range(0, 3 * FRAMES_PER_CHUNK);
+  prv_flip_payload(prv_heap_record(0, 3));
+
+  const uint32_t n = prv_drain_all();
+  cl_assert_equal_i(n, 3 + 2 * FRAMES_PER_CHUNK);
+  prv_assert_delivered(0, 0, 3);
+  prv_assert_delivered(3, FRAMES_PER_CHUNK, 2 * FRAMES_PER_CHUNK);
+  prv_assert_gap(3, FRAMES_PER_CHUNK - 3);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.check_failures, 1);
+  cl_assert_equal_i(stats.dropped_overflow_frames, FRAMES_PER_CHUNK - 3);
+  cl_assert_equal_i(stats.frames_queued, 3 + 2 * FRAMES_PER_CHUNK);
+
+  // check_failures counts since init, not since reset.
+  audio_companion_spool_reset();
+  cl_assert_equal_i(prv_stats().check_failures, 1);
+}
+
+// A record that changes in the external RAM after it was read for sending, and before the batch
+// is marked sent, is audio the receiver already has: it must not come back as a loss.
+void test_audio_companion_spool__external_change_after_a_batch_was_read_is_not_loss(void) {
+  prv_attach();
+  prv_push_range(0, 20);
+  uint32_t first_seq = 0;
+  uint64_t first_sample = 0;
+  uint8_t frame_count = 0;
+  uint8_t payload[4096];
+  size_t payload_len = 0;
+  cl_assert(audio_companion_spool_peek_batch(1 << 20, DATA_HEADER_SIZE, &first_seq, &first_sample,
+                                             &frame_count, payload, sizeof(payload), &payload_len));
+  cl_assert_equal_i(frame_count, 20);
+  prv_flip_payload(prv_ext_record(0, 7));
+  audio_companion_spool_mark_sent_through(first_seq + frame_count - 1);
+
+  AudioCompanionSpoolStats stats = prv_stats();
+  cl_assert_equal_i(stats.frames_pending_send, 0);
+  cl_assert_equal_i(stats.dropped_overflow_frames, 0);
+  cl_assert(!audio_companion_spool_has_pending_gap());
+
+  // Frames pushed after it, into the same chunk, still go out.
+  prv_push_range(20, 5);
+  cl_assert_equal_i(prv_drain_all(), 5);
+  prv_assert_delivered(0, 20, 5);
+}
+
+// A batch that empties the spool leaves the drain on the tail, so frames pushed next are sent.
+void test_audio_companion_spool__a_batch_that_empties_the_spool_keeps_draining_new_frames(void) {
+  prv_push_range(0, 10);
+  cl_assert_equal_i(prv_drain_all(), 10);
+  prv_push_range(10, 3);
+  cl_assert_equal_i(prv_stats().frames_pending_send, 3);
+  cl_assert_equal_i(prv_drain_all(), 3);
+  prv_assert_delivered(0, 10, 3);
 }
