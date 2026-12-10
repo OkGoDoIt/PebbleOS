@@ -31,11 +31,15 @@
 #include "pebble/services/music.h"
 #include "pebble/services/runlevel.h"
 #include "pebble/services/voice/voice_speex.h"
+#include "services/mic_manager/mic_source.h"
 #include "shell/prefs.h"
 #include "system/reboot_reason.h"
 #include "system/version.h"
 
 #include <pbl/bluetooth/audio_companion.h>
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+#include <pbl/drivers/ram.h>
+#endif
 #include <pbl/kernel/time.h>
 #include <pebble/services/time.h>
 #include <pbl/task_wdt/task_wdt.h>
@@ -208,6 +212,15 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! Alert when this many frames have been lost since the last alert (30 s of audio).
 #define LOSS_ALERT_THRESHOLD_FRAMES     (30 * 1000 / AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS)
 #define LOSS_ALERT_MIN_INTERVAL_SECONDS (6 * 60 * 60)
+//! Least time between two WATCH_STATS that nobody asked for. They are only ever sent alongside
+//! traffic that has the receiver awake anyway (audio going out, or a state change), so this
+//! bounds the log's size, not the phone's wake-ups.
+#define WATCH_STATS_MIN_INTERVAL_S (5 * 60)
+//! How often STREAM_TIME rides with audio, after the one that follows every STREAM_START.
+#define STREAM_TIME_INTERVAL_S (30)
+//! The longest a watch-side pause keeps draining what is held. What is still left then waits in
+//! the spool for capture to resume, rather than waking the watch for a receiver that refuses it.
+#define PAUSE_FLUSH_MAX_S (120)
 //! Silence suppression: how the watch decides nobody is talking.
 //!
 //! Two properties of the measured statistic, both easy to get wrong:
@@ -322,6 +335,9 @@ typedef struct {
   bool authorized;
   uint8_t receiver_id[AUDIO_COMPANION_RECEIVER_ID_BYTES];
   uint8_t granted_proto_version;
+  //! RECEIVER_OPTIONS, for this session only: zero until the receiver sends one.
+  uint32_t features;
+  uint16_t max_hold_seconds;
 } ReceiverSession;
 
 typedef struct {
@@ -587,6 +603,21 @@ static bool s_error;
 static uint32_t s_captured_frames;
 static uint32_t s_sent_frames;
 static uint32_t s_send_backpressure_events;
+//! Times a receiver was presumed gone without a disconnect (liveness, or an unanswered probe).
+static uint32_t s_receiver_gone_count;
+//! Uptime of the last WATCH_STATS, 0 if none this session.
+static uint32_t s_stats_last_sent_s;
+//! Uptime of the last STREAM_TIME, 0 if none this session.
+static uint32_t s_stream_time_last_sent_s;
+//! Uptime at which a pause's flush gives up (prv_pause_drain_locked), 0 when none is running.
+static uint32_t s_pause_flush_until_s;
+//! The bound receiver has said it places audio by STREAM_TIME. Outlives the link: it is while the
+//! receiver is away that audio waits, and only such a receiver can place what waited.
+static bool s_receiver_places_by_stream_time;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+static bool s_spool_holds_ram;  //!< the spool's chunks are in the external RAM, which we keep on
+static bool s_spool_ram_failed; //!< it would not power on or attach; not asked again this stream
+#endif
 static uint32_t s_mic_conflicts;
 static uint32_t s_suppressed_silence_frames;
 static uint32_t s_loss_alerts_posted;
@@ -630,6 +661,9 @@ static bool s_reboot_trace_recorded;
 static bool s_stood_down_at_boot;
 
 static void prv_reevaluate_locked(void);
+static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, bool force);
+static void prv_send_stream_time_locked(bool force);
+static void prv_update_spool_backing_locked(void);
 static void prv_drain_system_task_cb(void *data);
 static void prv_post_drain_cb(void);
 static void prv_start_drain_timer_locked(void);
@@ -1332,6 +1366,10 @@ static void prv_apply_capture(void) {
       prv_release_speex_ref();
       prv_note_mic_stopped();
       PBL_LOG_INFO("Audio companion: capture stopped");
+      // The state change that stopped it has the receiver awake; its numbers can ride along.
+      pbl_mutex_lock(&s_lock, PBL_FOREVER);
+      prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonCaptureStopped, false);
+      pbl_mutex_unlock(&s_lock);
       continue; // intent may have flipped again while the driver call ran
     }
 
@@ -2551,6 +2589,7 @@ static void prv_check_receiver_liveness_locked(void) {
   PBL_LOG_WRN("Audio companion: no receiver activity for %ums; spooling until it returns",
               (unsigned)RECEIVER_LIVENESS_TIMEOUT_MS);
   s_receiver_presumed_gone = true;
+  s_receiver_gone_count++;
   prv_note_receiver_gone_locked();
   prv_reevaluate_locked(); // session no longer ready -> AuthorizedIdle, drain timer stops
 }
@@ -2583,6 +2622,17 @@ static void prv_drain_locked(void) {
   prv_check_receiver_liveness_locked();
   audio_companion_spool_apply_pressure_policy();
   if (!prv_session_ready_locked() || !s_stream_active) {
+    if (s_state != AudioCompanionServiceStateStreaming) {
+      prv_stop_drain_timer_locked(); // a pause's flush with nobody left to send to
+    }
+    return;
+  }
+  if (s_state != AudioCompanionServiceStateStreaming &&
+      time_get_uptime_seconds() >= s_pause_flush_until_s) {
+    // A pause's flush that the receiver keeps refusing. The audio stays in the spool.
+    PBL_LOG_DBG("Audio companion: pause flush stopped with %" PRIu32 " frames unsent",
+                audio_companion_spool_frames_pending_send());
+    prv_stop_drain_timer_locked();
     return;
   }
   if (s_need_stream_start) {
@@ -2591,6 +2641,7 @@ static void prv_drain_locked(void) {
       prv_update_drain_burst_locked(true, false);
       return; // backpressure; retry on next drain
     }
+    prv_send_stream_time_locked(true); // ahead of whatever waited in the spool
   }
   if (!prv_send_pending_gaps_locked()) {
     prv_update_drain_burst_locked(true, false);
@@ -2599,6 +2650,9 @@ static void prv_drain_locked(void) {
   const uint32_t burst_cap = s_drain_burst_cap;
   uint32_t batches_sent = 0;
   bool refused = false;
+  if (audio_companion_spool_frames_pending_send() > 0) {
+    prv_send_stream_time_locked(false);
+  }
   while (audio_companion_spool_frames_pending_send() > 0) {
     if (!prv_send_data_batch_locked()) {
       refused = true; // BLE backpressure: the drain timer will retry shortly
@@ -2609,6 +2663,17 @@ static void prv_drain_locked(void) {
     }
   }
   prv_update_drain_burst_locked(refused, batches_sent >= burst_cap);
+  if (batches_sent > 0) {
+    // Audio just went out, so the receiver is awake: the one time counters cost it nothing.
+    prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonPeriodic, false);
+  }
+  if (s_state != AudioCompanionServiceStateStreaming &&
+      audio_companion_spool_frames_pending_send() == 0 &&
+      !audio_companion_spool_has_pending_gap()) {
+    // Capture is paused and what the spool held has gone out (prv_pause_drain_locked).
+    prv_stop_drain_timer_locked();
+    return;
+  }
   if (s_catch_up_burst && audio_companion_spool_frames_pending_send() == 0) {
     s_catch_up_burst = false;
     pbl_delayed_work_cancel(&s_catch_up_timer);
@@ -2680,6 +2745,7 @@ static void prv_start_drain_timer_locked(void) {
 
 static void prv_stop_drain_timer_locked(void) {
   s_drain_timer_running = false;
+  s_pause_flush_until_s = 0;
   pbl_delayed_work_cancel(&s_drain_timer);
 }
 
@@ -2704,6 +2770,7 @@ static void prv_silence_probe_system_task_cb(void *data) {
     PBL_LOG_WRN("Audio companion: silence probe unanswered; spooling until the receiver returns");
     s_silence_probe_outstanding = false;
     s_receiver_presumed_gone = true;
+    s_receiver_gone_count++;
     prv_note_receiver_gone_locked();
     prv_reevaluate_locked();
   } else {
@@ -2812,6 +2879,188 @@ static void prv_arm_silence_probe_locked(uint32_t delay_ms) {
   pbl_delayed_work_reschedule(&pbl_sys_workq, &s_silence_probe_timer, PBL_MSEC(delay_ms));
 }
 
+// ---- Watch statistics, receiver options, and where the spool keeps its audio ----
+
+static void prv_clear_receiver_options_locked(void) {
+  s_session.features = 0;
+  s_session.max_hold_seconds = 0;
+  s_stats_last_sent_s = 0;
+  s_stream_time_last_sent_s = 0;
+}
+
+//! Where the stream's capture clock stands against the watch's wall clock, for a receiver that
+//! places audio by it: what waited in the spool then lands when it was recorded, not when it
+//! arrived. Sent after every STREAM_START, when the receiver asks, and every
+//! STREAM_TIME_INTERVAL_S riding with audio.
+static void prv_send_stream_time_locked(bool force) {
+  if (!prv_session_ready_locked() || !s_stream_active || s_need_stream_start ||
+      (s_session.features & AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME) == 0) {
+    return;
+  }
+  const uint32_t now_s = time_get_uptime_seconds();
+  if (!force && s_stream_time_last_sent_s != 0 &&
+      (now_s - s_stream_time_last_sent_s) < STREAM_TIME_INTERVAL_S) {
+    return;
+  }
+  // The counters and s_last_frame_end_ticks advance together, a frame at a time, so the pair
+  // holds whether the microphone is running, skipping quiet or paused.
+  const uint64_t since_ms = (pbl_uptime_ticks() - s_last_frame_end_ticks) * 1000 / PBL_TICK_HZ;
+  const uint64_t wall_ms = prv_wall_clock_ms();
+  const AudioCompanionStreamTimeMsg params = {
+    .stream_id = s_stream_id,
+    .sequence = s_next_sequence,
+    .sample_index = s_next_sample_index,
+    .wall_ms = (wall_ms > since_ms) ? (wall_ms - since_ms) : 0,
+  };
+  uint8_t buf[sizeof(AudioCompanionStreamTimeMsg)];
+  const size_t len = audio_companion_protocol_build_stream_time(buf, sizeof(buf), &params);
+  if (pbl_bt_audio_companion_notify_data(buf, len)) {
+    s_stream_time_last_sent_s = now_s ? now_s : 1; // never 0 once sent
+  }
+}
+
+//! The watch's own counters, for the receiver's log. Unasked ones (`force` false) go out at most
+//! every WATCH_STATS_MIN_INTERVAL_S, and callers only offer them when the receiver is awake
+//! anyway. Sent only to a session that asked (RECEIVER_OPTIONS).
+static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, bool force) {
+  if (!s_session.authorized || !s_session.control_subscribed ||
+      (s_session.features & AUDIO_COMPANION_RECEIVER_FEATURE_WATCH_STATS) == 0) {
+    return;
+  }
+  const uint32_t now_s = time_get_uptime_seconds();
+  if (!force && s_stats_last_sent_s != 0 &&
+      (now_s - s_stats_last_sent_s) < WATCH_STATS_MIN_INTERVAL_S) {
+    return;
+  }
+
+  AudioCompanionSpoolStats spool;
+  audio_companion_spool_get_stats(&spool);
+  struct mic_source_drop_stats mic;
+  mic_source_get_drop_stats(&mic);
+  uint16_t flags = 0;
+  if (spool.external) {
+    flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_SPOOL_EXTERNAL;
+  }
+  if (s_owns_mic && s_record_capture) {
+    flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_CAPTURING;
+  }
+  AudioCompanionWatchStatsMsg stats = {
+    .uptime_s = now_s,
+    .kernel_heap_free_bytes = audio_companion_spool_heap_free_bytes(),
+    .spool_capacity_bytes = spool.capacity_bytes,
+    .spool_bytes = spool.current_bytes,
+    .spool_high_water_bytes = spool.high_water_bytes,
+    .spool_frames_queued = spool.frames_queued,
+    .spool_frames_unsent = spool.frames_pending_send,
+    .spool_dropped_frames = spool.dropped_overflow_frames,
+    .spool_check_failures = spool.check_failures,
+    .captured_frames = s_captured_frames,
+    .sent_frames = s_sent_frames,
+    .suppressed_silence_frames = s_suppressed_silence_frames,
+    .send_backpressure_events = s_send_backpressure_events,
+    .mic_on_seconds =
+        (s_mic_on_ms_total + (s_mic_on_since_ms ? (prv_uptime_ms() - s_mic_on_since_ms) : 0)) /
+        1000,
+    .mic_queue_dropped_ms = mic.dropped_ms,
+    .mic_overruns = mic.xruns,
+    .receiver_gone_count = s_receiver_gone_count,
+    .battery_percent = battery_get_charge_state().charge_percent,
+    .reason = (uint8_t)reason,
+  };
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  AudioCompanionMemoryTrialStatus trial;
+  audio_companion_memory_trial_get_status(&trial);
+  if (trial.state == AudioCompanionMemoryTrialStateRunning) {
+    flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_TRIAL_RUNNING;
+  }
+  if (trial.state == AudioCompanionMemoryTrialStateStoppedAfterFault) {
+    flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_TRIAL_STOPPED;
+  }
+  if (trial.state == AudioCompanionMemoryTrialStateRunning ||
+      trial.state == AudioCompanionMemoryTrialStateWaiting) {
+    flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_TRIAL_ON;
+  }
+  stats.memory_trial_sessions = trial.sessions;
+  stats.memory_trial_written_kib = (uint32_t)(trial.written_bytes / 1024);
+  stats.memory_trial_verified_kib = (uint32_t)(trial.verified_bytes / 1024);
+  stats.memory_trial_bad_words = trial.bad_words;
+#endif
+  stats.flags = flags;
+
+  uint8_t buf[sizeof(AudioCompanionWatchStatsMsg)];
+  const size_t len = audio_companion_protocol_build_watch_stats(buf, sizeof(buf), &stats);
+  if ((size_t)pbl_bt_audio_companion_get_effective_mtu() < len + 3) {
+    return; // a notification longer than the link's would arrive cut short
+  }
+  if (pbl_bt_audio_companion_notify_control(buf, len)) {
+    // Never 0 once sent: 0 means "none yet this session".
+    s_stats_last_sent_s = now_s ? now_s : 1;
+  }
+}
+
+//! Moves an EMPTY spool between the kernel heap and the external RAM. In the external RAM it
+//! holds minutes instead of seconds, so a receiver that is out of reach for a while loses
+//! nothing. It goes there only while capture runs, the memory trial is on (the same switch, and
+//! the same stop after a fault restart) and the receiver places audio by STREAM_TIME: one that
+//! places it by arrival would file minutes of waiting audio at the wrong time. It comes back as
+//! soon as a paused capture's audio has been confirmed, so the memory is not kept powered through
+//! a night with the microphone off; audio nobody has confirmed keeps it powered until it is.
+static void prv_update_spool_backing_locked(void) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  AudioCompanionSpoolStats spool;
+  audio_companion_spool_get_stats(&spool);
+  if (spool.frames_queued != 0) {
+    return; // what it holds cannot move
+  }
+  const bool want = s_stream_active && s_capture_wanted && !s_spool_ram_failed &&
+                    s_receiver_places_by_stream_time && audio_companion_memory_trial_is_on();
+  if (want && !s_spool_holds_ram) {
+    if (pbl_ram_get(EXTRAM) != 0) {
+      s_spool_ram_failed = true;
+      PBL_LOG_WRN("Audio companion: the external RAM did not power on; spooling on the heap");
+      return;
+    }
+    uintptr_t base;
+    size_t size;
+    pbl_ram_get_region(EXTRAM, &base, &size);
+    if (size >= (AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET + AUDIO_COMPANION_EXTRAM_SPOOL_BYTES) &&
+        audio_companion_spool_set_external_region(
+            (void *)(base + AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET),
+            AUDIO_COMPANION_EXTRAM_SPOOL_BYTES)) {
+      s_spool_holds_ram = true;
+      PBL_LOG_DBG("Audio companion: spool in the external RAM");
+    } else {
+      pbl_ram_put(EXTRAM);
+      s_spool_ram_failed = true;
+      PBL_LOG_WRN("Audio companion: the spool could not use the external RAM");
+    }
+  } else if (!want && s_spool_holds_ram) {
+    if (audio_companion_spool_set_external_region(NULL, 0)) {
+      pbl_ram_put(EXTRAM);
+      s_spool_holds_ram = false;
+      PBL_LOG_DBG("Audio companion: spool back on the heap");
+    }
+  }
+#endif
+}
+
+//! Capture is pausing for a reason of the watch's own. What the spool still holds goes out to a
+//! listening receiver first, and the drain stops itself once it is empty (prv_drain_locked).
+static void prv_pause_drain_locked(void) {
+  if (prv_session_ready_locked() && s_stream_active &&
+      (audio_companion_spool_frames_pending_send() > 0 ||
+       audio_companion_spool_has_pending_gap())) {
+    if (!s_drain_timer_running) {
+      prv_start_drain_timer_locked();
+    }
+    if (s_pause_flush_until_s == 0) {
+      s_pause_flush_until_s = time_get_uptime_seconds() + PAUSE_FLUSH_MAX_S;
+    }
+    return;
+  }
+  prv_stop_drain_timer_locked();
+}
+
 // ---- State machine ----
 
 static void prv_begin_stream_locked(void) {
@@ -2832,6 +3081,9 @@ static void prv_begin_stream_locked(void) {
   s_last_frame_end_ticks = pbl_uptime_ticks();
   prv_reset_silence_suppression_locked();
   audio_companion_spool_reset();
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  s_spool_ram_failed = false; // a new stream asks the external RAM again
+#endif
   s_stream_active = true;
   s_need_stream_start = true;
   s_stream_resumed = false;            // a fresh stream begins at sequence 0
@@ -2930,8 +3182,8 @@ static void prv_reevaluate_recording_locked(void) {
       prv_begin_gap_pause_locked(AudioCompanionGapReasonLowBattery);
     }
     prv_stop_capture_locked();
-    prv_stop_drain_timer_locked();
     prv_set_state_locked(AudioCompanionServiceStatePausedLowBattery);
+    prv_pause_drain_locked();
     return;
   }
 
@@ -2952,8 +3204,8 @@ static void prv_reevaluate_recording_locked(void) {
       prv_begin_gap_pause_locked(AudioCompanionGapReasonPowerSave);
     }
     prv_stop_capture_locked();
-    prv_stop_drain_timer_locked();
     prv_set_state_locked(AudioCompanionServiceStatePausedPowerSave);
+    prv_pause_drain_locked();
     return;
   }
 
@@ -2996,6 +3248,7 @@ static void prv_reevaluate_recording_locked(void) {
 static void prv_reevaluate_locked(void) {
   prv_reevaluate_recording_locked();
   s_record_capture = s_capture_wanted;
+  prv_update_spool_backing_locked();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
   if (!s_initialized) {
     return;
@@ -3202,6 +3455,7 @@ static void prv_handle_checkpoint_locked(const AudioCompanionCheckpointMsg *chec
   }
   audio_companion_spool_trim_through(checkpoint->highest_contiguous_sequence_persisted);
   audio_companion_spool_apply_pressure_policy();
+  prv_update_spool_backing_locked();
 
   const bool pause_requested =
       (checkpoint->receiver_flags & (AUDIO_COMPANION_RECEIVER_FLAG_PAUSE_REQUESTED |
@@ -3225,6 +3479,7 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
         s_moments_count = 0;
         prv_end_stream_locked(AudioCompanionStopReasonPolicy);
         s_session.authorized = false;
+        prv_clear_receiver_options_locked();
         do_not_disturb_set_phone_focus(false);
         prv_send_revoked_locked(AudioCompanionRevokedReasonAppRequested);
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MUSE
@@ -3274,6 +3529,22 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
         s_receiver_pause_requested = false;
         prv_reevaluate_locked();
       }
+      break;
+    case AudioCompanionCtrlMsgIdReceiverOptions:
+      if (!s_session.authorized) {
+        prv_send_error_locked(AudioCompanionErrorCodeUnauthorized, 0);
+        break;
+      }
+      s_session.features = msg->receiver_options.features;
+      s_session.max_hold_seconds = msg->receiver_options.max_hold_seconds;
+      PBL_LOG_INFO("Audio receiver options: features 0x%" PRIx32 ", hold %u s", s_session.features,
+                   (unsigned)s_session.max_hold_seconds);
+      s_receiver_places_by_stream_time =
+          (s_session.features & AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME) != 0;
+      prv_send_ack_locked(msg->receiver_options.request_token, AudioCompanionAckStatusOk);
+      prv_update_spool_backing_locked();
+      prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonSessionStart, true);
+      prv_send_stream_time_locked(true);
       break;
     case AudioCompanionCtrlMsgIdReceiverHealth:
       if (!s_session.authorized) {
@@ -3466,6 +3737,9 @@ static void prv_subscription_system_task_cb(void *data) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_session.data_subscribed = (packed & 1) != 0;
   s_session.control_subscribed = (packed & 2) != 0;
+  if (!s_session.control_subscribed) {
+    prv_clear_receiver_options_locked(); // the options were that subscription's
+  }
   PBL_LOG_INFO("Audio companion subscriptions: data=%u control=%u",
                (unsigned)s_session.data_subscribed, (unsigned)s_session.control_subscribed);
   if (s_session.data_subscribed || s_session.control_subscribed) {
@@ -3495,6 +3769,7 @@ static void prv_disconnect_system_task_cb(void *data) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   PBL_LOG_INFO("Audio companion: receiver disconnected; session reset");
   s_session.authorized = false;
+  prv_clear_receiver_options_locked();
   do_not_disturb_set_phone_focus(false);
   s_session.data_subscribed = false;
   s_session.control_subscribed = false;
@@ -3565,8 +3840,9 @@ void audio_companion_fill_info(uint8_t *buf, size_t *length_in_out) {
   }
   const AudioCompanionRebootTraceEntry *newest =
       audio_companion_reboot_trace_newest(&s_reboot_trace);
-  uint32_t capabilities =
-      AUDIO_COMPANION_CAPABILITY_DURABLE_MOMENTS | AUDIO_COMPANION_CAPABILITY_PHONE_FOCUS;
+  uint32_t capabilities = AUDIO_COMPANION_CAPABILITY_DURABLE_MOMENTS |
+                          AUDIO_COMPANION_CAPABILITY_PHONE_FOCUS |
+                          AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS;
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MUSE
   capabilities |= AUDIO_COMPANION_CAPABILITY_MUSE_SETUP;
 #endif
@@ -4044,6 +4320,9 @@ void audio_companion_get_diagnostics(AudioCompanionDiagnostics *diag_out) {
     .silence_suppressing = s_silence_suppressing,
     .spool_bytes = stats.current_bytes,
     .spool_high_water_bytes = stats.high_water_bytes,
+    .spool_capacity_bytes = stats.capacity_bytes,
+    .spool_check_failures = stats.check_failures,
+    .spool_external = stats.external,
     .loss_alerts_posted = s_loss_alerts_posted,
     .kernel_heap_free_bytes = audio_companion_spool_heap_free_bytes(),
     .mic_on_seconds =
@@ -4179,9 +4458,11 @@ void audio_companion_forget_receiver(void) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   audio_companion_auth_forget_receiver();
   s_moments_count = 0;
+  s_receiver_places_by_stream_time = false; // the next receiver speaks for itself
   prv_end_stream_locked(AudioCompanionStopReasonPolicy);
   if (s_session.authorized) {
     s_session.authorized = false;
+    prv_clear_receiver_options_locked();
     do_not_disturb_set_phone_focus(false);
     prv_send_revoked_locked(AudioCompanionRevokedReasonUserOnWatch);
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MUSE
@@ -4222,6 +4503,10 @@ bool audio_companion_test_stream_reannounce_pending(void) {
   return s_need_stream_start;
 }
 
+bool audio_companion_test_drain_timer_running(void) {
+  return s_drain_timer_running;
+}
+
 struct pbl_delayed_work *audio_companion_test_get_power_save_listen_timer(void) {
   return &s_power_save_listen_timer;
 }
@@ -4240,6 +4525,19 @@ struct pbl_delayed_work *audio_companion_test_get_ptt_quiet_timer(void) {
 void audio_companion_test_reset(void) {
   s_holds_speex_ref = false;
   audio_companion_spool_reset();
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  if (s_spool_holds_ram) {
+    audio_companion_spool_set_external_region(NULL, 0);
+    pbl_ram_put(EXTRAM);
+  }
+  s_spool_holds_ram = false;
+  s_spool_ram_failed = false;
+#endif
+  s_receiver_gone_count = 0;
+  s_stats_last_sent_s = 0;
+  s_stream_time_last_sent_s = 0;
+  s_receiver_places_by_stream_time = false;
+  s_pause_flush_until_s = 0;
   pbl_mutex_init(&s_lock);
   pbl_mutex_init(&s_capture_lock);
   pbl_mutex_init(&s_drain_post_lock);

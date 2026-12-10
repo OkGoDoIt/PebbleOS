@@ -65,6 +65,10 @@ typedef struct {
   //! a watch parked in Stationary stops handing the official app its analytics heartbeat -- which
   //! is what an unexplained "0%" on that app's Battery screen looks like from the cloud side.
   RunLevel runlevel;
+  //! Where the spool keeps its audio and how much it may hold; records that failed their check.
+  uint32_t spool_capacity_bytes;
+  uint32_t spool_check_failures;
+  bool spool_external;
 } AudioCompanionDiagnostics;
 
 void audio_companion_init(void);

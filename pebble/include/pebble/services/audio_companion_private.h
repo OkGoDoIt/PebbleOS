@@ -47,6 +47,7 @@ typedef enum {
   AudioCompanionCtrlMsgIdWatchAction = 0x0E,
   AudioCompanionCtrlMsgIdMomentSaved = 0x0F,
   AudioCompanionCtrlMsgIdPhoneFocusState = 0x10,
+  AudioCompanionCtrlMsgIdReceiverOptions = 0x11,
 } AudioCompanionCtrlMsgId;
 
 //! Watch -> phone control message ids (notifications on the Control characteristic).
@@ -62,6 +63,7 @@ typedef enum {
   AudioCompanionCtrlMsgIdPttEvent = 0x49,
   AudioCompanionCtrlMsgIdWatchActionResult = 0x4A,
   AudioCompanionCtrlMsgIdMomentMark = 0x4B,
+  AudioCompanionCtrlMsgIdWatchStats = 0x4C,
 } AudioCompanionCtrlOutMsgId;
 
 //! Watch -> phone data message ids (notifications on the Data characteristic).
@@ -71,6 +73,7 @@ typedef enum {
   AudioCompanionDataMsgIdStreamGap = 0x82,
   AudioCompanionDataMsgIdStreamStop = 0x83,
   AudioCompanionDataMsgIdPttAudio = 0x84,
+  AudioCompanionDataMsgIdStreamTime = 0x85,
 } AudioCompanionDataMsgId;
 
 //! Service states surfaced in the Info snapshot and STATE_CHANGED.
@@ -174,6 +177,33 @@ typedef enum {
 #define AUDIO_COMPANION_CAPABILITY_CONVERSATION (1u << 5)
 #define AUDIO_COMPANION_CAPABILITY_DURABLE_MOMENTS (1u << 6)
 #define AUDIO_COMPANION_CAPABILITY_PHONE_FOCUS (1u << 7)
+//! RECEIVER_OPTIONS is understood, and WATCH_STATS and STREAM_TIME are sent to a receiver that
+//! asks for them with it.
+#define AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS (1u << 8)
+
+//! RECEIVER_OPTIONS `features` bits. The options belong to the session and start at zero.
+//! Send WATCH_STATS.
+#define AUDIO_COMPANION_RECEIVER_FEATURE_WATCH_STATS (1u << 0)
+//! The receiver places audio by STREAM_TIME; only then may the watch hold audio back.
+#define AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME (1u << 1)
+
+//! WATCH_STATS `flags` bits.
+#define AUDIO_COMPANION_WATCH_STATS_FLAG_SPOOL_EXTERNAL (1u << 0)
+#define AUDIO_COMPANION_WATCH_STATS_FLAG_TRIAL_RUNNING  (1u << 1)
+#define AUDIO_COMPANION_WATCH_STATS_FLAG_TRIAL_STOPPED  (1u << 2)
+#define AUDIO_COMPANION_WATCH_STATS_FLAG_CAPTURING      (1u << 3)
+#define AUDIO_COMPANION_WATCH_STATS_FLAG_HOLDING        (1u << 4)
+#define AUDIO_COMPANION_WATCH_STATS_FLAG_TRIAL_ON       (1u << 5)
+
+#define AUDIO_COMPANION_WATCH_STATS_VERSION (1)
+
+//! WATCH_STATS `reason`: why this one was sent.
+typedef enum {
+  AudioCompanionWatchStatsReasonSessionStart = 1,
+  AudioCompanionWatchStatsReasonPeriodic = 2,
+  AudioCompanionWatchStatsReasonCaptureStopped = 3,
+  AudioCompanionWatchStatsReasonBurst = 4,
+} AudioCompanionWatchStatsReason;
 
 // ---- Push-to-talk (Section 4.4) ----
 
@@ -458,6 +488,51 @@ typedef struct PBL_PACKED {
   uint8_t reason;
 } AudioCompanionPauseRequestMsg;
 
+//! What the receiver can take and wants, for this session.
+typedef struct PBL_PACKED {
+  uint8_t msg_id;
+  uint8_t request_token;
+  uint32_t features; //!< AUDIO_COMPANION_RECEIVER_FEATURE_*
+  //! 0: send audio as it is captured. Otherwise the watch may hold it this long, if the receiver
+  //! also set AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME.
+  uint16_t max_hold_seconds;
+  uint16_t reserved;
+} AudioCompanionReceiverOptionsMsg;
+
+//! The watch's own counters, for the receiver's log. Since boot unless noted.
+typedef struct PBL_PACKED {
+  uint8_t msg_id;
+  uint8_t stats_version;
+  uint16_t flags; //!< AUDIO_COMPANION_WATCH_STATS_FLAG_*
+  uint32_t uptime_s;
+  uint32_t kernel_heap_free_bytes;
+  uint32_t spool_capacity_bytes;
+  uint32_t spool_bytes;
+  uint32_t spool_high_water_bytes;
+  uint32_t spool_frames_queued;
+  uint32_t spool_frames_unsent;
+  uint32_t spool_dropped_frames; //!< this stream
+  uint32_t spool_check_failures;
+  uint32_t captured_frames;
+  uint32_t sent_frames;
+  uint32_t suppressed_silence_frames;
+  uint32_t send_backpressure_events;
+  uint32_t mic_on_seconds;
+  uint32_t mic_queue_dropped_ms;
+  uint32_t mic_overruns;
+  uint32_t receiver_gone_count;
+  uint32_t bursts;
+  uint32_t longest_burst_ms;
+  uint32_t longest_hold_s;
+  uint32_t memory_trial_sessions;
+  uint32_t memory_trial_written_kib;
+  uint32_t memory_trial_verified_kib;
+  uint32_t memory_trial_bad_words;
+  uint8_t battery_percent;
+  uint8_t reason; //!< AudioCompanionWatchStatsReason
+  uint16_t reserved;
+} AudioCompanionWatchStatsMsg;
+
 typedef struct PBL_PACKED {
   uint8_t msg_id;
   uint8_t request_token;
@@ -692,6 +767,17 @@ typedef struct PBL_PACKED {
   uint32_t counters_crc_or_zero;
 } AudioCompanionStreamStopMsg;
 
+//! Where the stream's capture clock stands on the watch's own clock: the next sequence and
+//! sample index it will count, and the wall clock when the sample before that was captured.
+typedef struct PBL_PACKED {
+  uint8_t msg_id;
+  uint32_t stream_id;
+  uint32_t sequence;
+  uint64_t sample_index;
+  uint64_t wall_ms; //!< Unix ms; before 2020 means the watch's clock was not set
+  uint8_t flags;
+} AudioCompanionStreamTimeMsg;
+
 // ---- Parsed control message (phone -> watch) ----
 
 typedef enum {
@@ -750,6 +836,7 @@ typedef struct {
     AudioCompanionEnableRequestMsg enable_request;
     AudioCompanionPhoneMediaStateMsg phone_media_state;
     AudioCompanionPhoneFocusStateMsg phone_focus_state;
+    AudioCompanionReceiverOptionsMsg receiver_options;
   };
 } AudioCompanionControlMsg;
 
@@ -808,3 +895,8 @@ size_t audio_companion_protocol_build_stream_gap(uint8_t *buf, size_t buf_size,
                                                  const AudioCompanionStreamGapMsg *params);
 size_t audio_companion_protocol_build_stream_stop(uint8_t *buf, size_t buf_size,
                                                   const AudioCompanionStreamStopMsg *params);
+size_t audio_companion_protocol_build_stream_time(uint8_t *buf, size_t buf_size,
+                                                  const AudioCompanionStreamTimeMsg *params);
+//! Sets msg_id and stats_version; the caller fills in the rest.
+size_t audio_companion_protocol_build_watch_stats(uint8_t *buf, size_t buf_size,
+                                                  const AudioCompanionWatchStatsMsg *params);

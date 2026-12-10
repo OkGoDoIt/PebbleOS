@@ -36,6 +36,9 @@ _Static_assert(sizeof(AudioCompanionStreamStartMsg) == 40, "stream start size");
 _Static_assert(sizeof(AudioCompanionStreamDataHeader) == 20, "stream data header size");
 _Static_assert(sizeof(AudioCompanionStreamGapMsg) == 26, "stream gap size");
 _Static_assert(sizeof(AudioCompanionStreamStopMsg) == 22, "stream stop size");
+_Static_assert(sizeof(AudioCompanionReceiverOptionsMsg) == 10, "receiver options size");
+_Static_assert(sizeof(AudioCompanionWatchStatsMsg) == 104, "watch stats size");
+_Static_assert(sizeof(AudioCompanionStreamTimeMsg) == 26, "stream time size");
 
 AudioCompanionParseResult audio_companion_protocol_parse_control(
     const uint8_t *data, size_t length, AudioCompanionControlMsg *msg_out) {
@@ -94,6 +97,12 @@ AudioCompanionParseResult audio_companion_protocol_parse_control(
         return AudioCompanionParseResultMalformed;
       }
       memcpy(&msg_out->pause_request, data, sizeof(msg_out->pause_request));
+      break;
+    case AudioCompanionCtrlMsgIdReceiverOptions:
+      if (length < sizeof(AudioCompanionReceiverOptionsMsg)) {
+        return AudioCompanionParseResultMalformed;
+      }
+      memcpy(&msg_out->receiver_options, data, sizeof(msg_out->receiver_options));
       break;
     case AudioCompanionCtrlMsgIdResumeRequest:
       if (length < sizeof(AudioCompanionResumeRequestMsg)) {
@@ -458,6 +467,29 @@ size_t audio_companion_protocol_build_stream_stop(uint8_t *buf, size_t buf_size,
   }
   AudioCompanionStreamStopMsg msg = *params;
   msg.msg_id = AudioCompanionDataMsgIdStreamStop;
+  memcpy(buf, &msg, sizeof(msg));
+  return sizeof(msg);
+}
+
+size_t audio_companion_protocol_build_stream_time(uint8_t *buf, size_t buf_size,
+                                                  const AudioCompanionStreamTimeMsg *params) {
+  if (!buf || !params || buf_size < sizeof(*params)) {
+    return 0;
+  }
+  AudioCompanionStreamTimeMsg msg = *params;
+  msg.msg_id = AudioCompanionDataMsgIdStreamTime;
+  memcpy(buf, &msg, sizeof(msg));
+  return sizeof(msg);
+}
+
+size_t audio_companion_protocol_build_watch_stats(uint8_t *buf, size_t buf_size,
+                                                  const AudioCompanionWatchStatsMsg *params) {
+  if (!buf || !params || buf_size < sizeof(*params)) {
+    return 0;
+  }
+  AudioCompanionWatchStatsMsg msg = *params;
+  msg.msg_id = AudioCompanionCtrlMsgIdWatchStats;
+  msg.stats_version = AUDIO_COMPANION_WATCH_STATS_VERSION;
   memcpy(buf, &msg, sizeof(msg));
   return sizeof(msg);
 }

@@ -22,6 +22,16 @@
 //! deliberate restart, and a trial must never be able to turn one into a run of them. Nothing but
 //! the switch can start it: a record that is missing, unreadable or of another version means off.
 
+//! How the external RAM is laid out. The trial's ring is at its start and the hand-run check's
+//! block follows it (memory_trial.c); the spool's region is the service's (audio_companion.c).
+#ifndef AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET
+#define AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET (8U * 1024U * 1024U)
+#endif
+//! Two megabytes is about seventeen minutes of spooled audio.
+#ifndef AUDIO_COMPANION_EXTRAM_SPOOL_BYTES
+#define AUDIO_COMPANION_EXTRAM_SPOOL_BYTES (2U * 1024U * 1024U)
+#endif
+
 typedef enum {
   //! Switched off by hand.
   AudioCompanionMemoryTrialStateOff = 0,
@@ -129,6 +139,9 @@ static inline void audio_companion_memory_trial_capture_started(void) {
 static inline void audio_companion_memory_trial_capture_stopped(void) {
 }
 static inline void audio_companion_memory_trial_note_frame(size_t encoded_bytes) {
+}
+static inline bool audio_companion_memory_trial_is_on(void) {
+  return false;
 }
 
 #endif // CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL

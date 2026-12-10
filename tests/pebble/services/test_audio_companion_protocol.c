@@ -597,3 +597,86 @@ void test_audio_companion_protocol__build_push_to_talk_out(void) {
   }
   prv_assert_builder_matches("ptt_audio_2frames", audio, len);
 }
+
+// ---- Receiver options, watch statistics and stream time ----
+
+void test_audio_companion_protocol__parse_receiver_options(void) {
+  AudioCompanionControlMsg msg;
+  cl_assert_equal_i(prv_parse_fixture("receiver_options_stats_only", &msg),
+                    AudioCompanionParseResultOk);
+  cl_assert_equal_i(msg.msg_id, AudioCompanionCtrlMsgIdReceiverOptions);
+  cl_assert_equal_i(msg.receiver_options.request_token, 0x31);
+  cl_assert_equal_i(msg.receiver_options.features, AUDIO_COMPANION_RECEIVER_FEATURE_WATCH_STATS);
+  cl_assert_equal_i(msg.receiver_options.max_hold_seconds, 0);
+
+  cl_assert_equal_i(prv_parse_fixture("receiver_options_held", &msg), AudioCompanionParseResultOk);
+  cl_assert_equal_i(msg.receiver_options.request_token, 0x32);
+  cl_assert_equal_i(
+      msg.receiver_options.features,
+      AUDIO_COMPANION_RECEIVER_FEATURE_WATCH_STATS | AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME);
+  cl_assert_equal_i(msg.receiver_options.max_hold_seconds, 300);
+
+  cl_assert_equal_i(prv_parse_fixture("receiver_options_truncated", &msg),
+                    AudioCompanionParseResultMalformed);
+
+  // A later app may send more than this firmware knows: the part it knows is used.
+  const ProtocolFixture *held = prv_find_fixture("receiver_options_held");
+  uint8_t longer[16] = {0};
+  memcpy(longer, held->data, held->length);
+  cl_assert_equal_i(audio_companion_protocol_parse_control(longer, sizeof(longer), &msg),
+                    AudioCompanionParseResultOk);
+  cl_assert_equal_i(msg.receiver_options.max_hold_seconds, 300);
+}
+
+void test_audio_companion_protocol__build_watch_stats(void) {
+  uint8_t buf[128];
+  const AudioCompanionWatchStatsMsg stats = {
+    .flags = AUDIO_COMPANION_WATCH_STATS_FLAG_SPOOL_EXTERNAL |
+             AUDIO_COMPANION_WATCH_STATS_FLAG_TRIAL_RUNNING |
+             AUDIO_COMPANION_WATCH_STATS_FLAG_CAPTURING | AUDIO_COMPANION_WATCH_STATS_FLAG_TRIAL_ON,
+    .uptime_s = 86400,
+    .kernel_heap_free_bytes = 41232,
+    .spool_capacity_bytes = 2097152,
+    .spool_bytes = 65536,
+    .spool_high_water_bytes = 1048576,
+    .spool_frames_queued = 1500,
+    .spool_frames_unsent = 1200,
+    .spool_dropped_frames = 0,
+    .spool_check_failures = 0,
+    .captured_frames = 2500000,
+    .sent_frames = 2498500,
+    .suppressed_silence_frames = 120000,
+    .send_backpressure_events = 17,
+    .mic_on_seconds = 50000,
+    .mic_queue_dropped_ms = 0,
+    .mic_overruns = 0,
+    .receiver_gone_count = 3,
+    .bursts = 0,
+    .longest_burst_ms = 0,
+    .longest_hold_s = 0,
+    .memory_trial_sessions = 12,
+    .memory_trial_written_kib = 9000,
+    .memory_trial_verified_kib = 17000,
+    .memory_trial_bad_words = 0,
+    .battery_percent = 87,
+    .reason = AudioCompanionWatchStatsReasonPeriodic,
+  };
+  const size_t len = audio_companion_protocol_build_watch_stats(buf, sizeof(buf), &stats);
+  cl_assert_equal_i(len, 104);
+  prv_assert_builder_matches("watch_stats_v1", buf, len);
+  cl_assert_equal_i(audio_companion_protocol_build_watch_stats(buf, 103, &stats), 0);
+}
+
+void test_audio_companion_protocol__build_stream_time(void) {
+  uint8_t buf[32];
+  const AudioCompanionStreamTimeMsg anchor = {
+    .stream_id = 0x2A,
+    .sequence = 15000,
+    .sample_index = 4800000,
+    .wall_ms = 1788193751778ULL,
+  };
+  const size_t len = audio_companion_protocol_build_stream_time(buf, sizeof(buf), &anchor);
+  cl_assert_equal_i(len, 26);
+  prv_assert_builder_matches("stream_time_anchor", buf, len);
+  cl_assert_equal_i(audio_companion_protocol_build_stream_time(buf, 25, &anchor), 0);
+}

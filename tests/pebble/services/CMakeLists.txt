@@ -543,9 +543,12 @@ pbl_clar_test(test_audio_companion_auth
 # on. A 4 KiB ring and a 64 KiB check block, so a test goes round the ring in a few hundred frames.
 set(audio_companion_memory_trial_defines
   CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL=1
-  CONFIG_SCRATCH_HEAP_SIZE=131072
+  CONFIG_SCRATCH_HEAP_SIZE=262144
   AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES=4096
   AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES=65536
+  # The spool's region in the fake external RAM, clear of the ring and the check block.
+  AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET=131072
+  AUDIO_COMPANION_EXTRAM_SPOOL_BYTES=131072
 )
 
 pbl_clar_test(test_audio_companion_memory_trial
