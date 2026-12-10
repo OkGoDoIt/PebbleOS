@@ -223,6 +223,13 @@ static void prv_show_diagnostics(SettingsAudioCompanionData *data) {
                         "\nMic queue lost: %" PRIu32 " ms\nMic overruns: %" PRIu32,
                         drops.dropped_ms, drops.xruns);
   }
+  // Where audio waits for the phone: the kernel heap holds seconds, the external RAM minutes.
+  if (written > 0 && written < DETAIL_TEXT_MAX_LEN) {
+    written += snprintf(text + written, DETAIL_TEXT_MAX_LEN - written,
+                        "\nSpool: %s, room %" PRIu32 " KiB\nSpool bad records: %" PRIu32,
+                        diag.spool_external ? "memory" : "heap", diag.spool_capacity_bytes / 1024,
+                        diag.spool_check_failures);
+  }
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
   AudioCompanionMemoryTrialStatus trial;
   audio_companion_memory_trial_get_status(&trial);
@@ -518,10 +525,12 @@ static void prv_draw_row_cb(SettingsCallbacks *context, GContext *ctx, const Lay
             break;
           }
           // The two numbers that matter: how much has been through it, and whether any came
-          // back wrong.
-          snprintf(memory_summary, sizeof(memory_summary), "%s%" PRIu32 " MB, %" PRIu32 " bad",
+          // back wrong. Kilobytes until the first megabyte, which is nine minutes of speech away.
+          const bool in_mb = trial.written_bytes >= (1024 * 1024);
+          snprintf(memory_summary, sizeof(memory_summary), "%s%" PRIu32 " %s, %" PRIu32 " bad",
                    (trial.state == AudioCompanionMemoryTrialStateRunning) ? "On: " : "Waiting: ",
-                   (uint32_t)(trial.written_bytes / (1024 * 1024)), trial.bad_words);
+                   (uint32_t)(trial.written_bytes / (in_mb ? (1024 * 1024) : 1024)),
+                   in_mb ? "MB" : "KB", trial.bad_words);
           subtitle = memory_summary;
           subtitle_is_composed = true;
           break;
