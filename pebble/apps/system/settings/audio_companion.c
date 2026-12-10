@@ -600,7 +600,7 @@ static void prv_select_click_cb(SettingsCallbacks *context, uint16_t row) {
     }
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
     case AudioCompanionSettingsMemoryTrial:
-      audio_companion_memory_trial_set_enabled(!audio_companion_memory_trial_is_enabled());
+      audio_companion_memory_trial_set_enabled(!audio_companion_memory_trial_is_on());
       settings_menu_reload_data(SettingsMenuItemAudioCompanion);
       settings_menu_mark_dirty(SettingsMenuItemAudioCompanion);
       break;

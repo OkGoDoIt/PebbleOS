@@ -85,7 +85,9 @@ void audio_companion_memory_trial_boot(uint16_t total_error_reboots);
 
 //! The switch on the settings screen. Switching on starts over from the current fault count.
 void audio_companion_memory_trial_set_enabled(bool enabled);
-bool audio_companion_memory_trial_is_enabled(void);
+//! Whether the trial may run: switched on, and not stopped by a fault restart since. A trial that
+//! stopped itself reads as off, so the same press that would switch it off switches it back on.
+bool audio_companion_memory_trial_is_on(void);
 
 //! The microphone really started, or stopped (released, taken, or failed). Any task; must not be
 //! called with the service lock held, since stopping may wait for a frame being written.

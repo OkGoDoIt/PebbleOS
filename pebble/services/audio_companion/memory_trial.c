@@ -276,11 +276,11 @@ void audio_companion_memory_trial_set_enabled(bool enabled) {
   PBL_LOG_INFO("Audio companion memory trial: switched %s", enabled ? "on" : "off");
 }
 
-bool audio_companion_memory_trial_is_enabled(void) {
+bool audio_companion_memory_trial_is_on(void) {
   pbl_mutex_lock(&s_trial_lock, PBL_FOREVER);
-  const bool enabled = s_enabled;
+  const bool on = s_armed;
   pbl_mutex_unlock(&s_trial_lock);
-  return enabled;
+  return on;
 }
 
 void audio_companion_memory_trial_capture_started(void) {

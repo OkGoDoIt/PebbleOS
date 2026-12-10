@@ -112,7 +112,7 @@ void test_audio_companion_memory_trial__first_boot_switches_on_and_remembers_the
   cl_assert_equal_i(s_stored.version, AUDIO_COMPANION_MEMORY_TRIAL_RECORD_VERSION);
   cl_assert_equal_i(s_stored.enabled, 1);
   cl_assert_equal_i(s_stored.armed_error_reboots, 7);
-  cl_assert(audio_companion_memory_trial_is_enabled());
+  cl_assert(audio_companion_memory_trial_is_on());
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateWaiting);
 }
 
@@ -141,6 +141,8 @@ void test_audio_companion_memory_trial__a_fault_restart_stops_it_until_switched_
   // The fault count moved since it was switched on: whatever caused it, the trial stands down.
   audio_companion_memory_trial_boot(4);
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateStoppedAfterFault);
+  // It reads as off, so the press that toggles it switches it back on, not off.
+  cl_assert(!audio_companion_memory_trial_is_on());
   audio_companion_memory_trial_capture_started();
   prv_feed_frames(WARMUP_FRAMES * 2);
   cl_assert(!fake_ram_in_use());
@@ -165,13 +167,13 @@ void test_audio_companion_memory_trial__a_switch_that_cannot_be_saved_stays_off(
   s_save_succeeds = false;
   audio_companion_memory_trial_boot(0);
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateUnavailable);
-  cl_assert(!audio_companion_memory_trial_is_enabled());
+  cl_assert(!audio_companion_memory_trial_is_on());
   audio_companion_memory_trial_capture_started();
   prv_feed_frames(WARMUP_FRAMES * 2);
   cl_assert(!fake_ram_in_use());
 
   audio_companion_memory_trial_set_enabled(true);
-  cl_assert(!audio_companion_memory_trial_is_enabled());
+  cl_assert(!audio_companion_memory_trial_is_on());
   cl_assert_equal_i(prv_status().state, AudioCompanionMemoryTrialStateUnavailable);
 }
 
