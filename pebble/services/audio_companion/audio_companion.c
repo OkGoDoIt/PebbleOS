@@ -188,6 +188,29 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 #define STATIONARY_VERDICT_RELAX_1_PERMILLE (950)
 #define STATIONARY_VERDICT_RELAX_2_MS       (90 * 60 * 1000)
 #define STATIONARY_VERDICT_RELAX_2_PERMILLE (900)
+//! The speech latch: how a still wrist decides once it has heard people talking.
+//!
+//! The plain verdict asks every 30 s whether the last few seconds were quiet, and the pause
+//! between two turns of a conversation answers yes: the mic went off for two minutes, a listen
+//! window heard the conversation still going, and 35 s later the next pause cut it again. So a
+//! stretch that began with a listen window hearing voices latches once a recheck finds LATCH of
+//! the detector's window loud, and a latched stretch mutes only after RELEASE_BINS whole rechecks,
+//! all heard, are RELEASE_QUIET quiet. A loud listen window right after a latched stretch latches
+//! again at once. Aggressive keeps the plain verdict: it is the mode that trades speech for
+//! battery.
+#define SILENCE_MODE_LIGHT_LATCH_LOUD_PERMILLE         (400)
+#define SILENCE_MODE_LIGHT_RELEASE_BINS                (4)
+#define SILENCE_MODE_LIGHT_RELEASE_QUIET_PERMILLE      (930)
+#define SILENCE_MODE_BALANCED_LATCH_LOUD_PERMILLE      (400)
+#define SILENCE_MODE_BALANCED_RELEASE_BINS             (3)
+#define SILENCE_MODE_BALANCED_RELEASE_QUIET_PERMILLE   (900)
+#define SILENCE_MODE_AGGRESSIVE_LATCH_LOUD_PERMILLE    (0)
+#define SILENCE_MODE_AGGRESSIVE_RELEASE_BINS           (0)
+#define SILENCE_MODE_AGGRESSIVE_RELEASE_QUIET_PERMILLE (0)
+//! Rechecks the release can look back over, which sizes its ring.
+#define STATIONARY_RELEASE_MAX_BINS (4)
+//! Frames a release may be short of its whole rechecks, for timer slack and mic startup.
+#define STATIONARY_RELEASE_SLACK_FRAMES (100)
 //! Mic-conflict retry backoff. Starts quickly, because the common cause -- dictation holding the
 //! microphone -- clears in seconds; settles slowly, because the other cause is heap pressure and
 //! retrying hard under that makes it worse.
@@ -382,7 +405,28 @@ typedef struct {
   //! the rule degenerates into a per-frame transmit gate that suppresses the pauses between words
   //! ~2,700 times an hour.
   uint32_t rearm_quiet_frames;
+  //! Stationary speech latch: loud share of the detector window, per mille, that latches the
+  //! long release; 0 keeps the plain verdict.
+  uint32_t latch_loud_permille;
+  //! Whole 30 s rechecks a latched release looks back over, and the quiet share it needs.
+  uint32_t release_bins;
+  uint32_t release_quiet_permille;
 } SilenceModeConfig;
+
+//! What the stationary verdict remembers between rechecks for the speech latch. A bin is what
+//! the microphone heard between two verdicts: frames, and frames at or above the quiet threshold.
+typedef struct {
+  bool listening;    //!< the listen timer is timing a listen window, not a recheck
+  bool heard_voices; //!< this stretch with the mic on began with a listen window that heard voices
+  bool latched;
+  bool was_latched; //!< the last stretch with the mic on ended latched
+  uint16_t bin_heard;
+  uint16_t bin_loud;
+  uint16_t bins_heard[STATIONARY_RELEASE_MAX_BINS];
+  uint16_t bins_loud[STATIONARY_RELEASE_MAX_BINS];
+  uint8_t bins_head;
+  uint8_t bins_count;
+} StationaryLatch;
 
 static PBL_MUTEX_DEFINE(s_lock);
 static bool s_initialized;
@@ -597,6 +641,7 @@ static void prv_assistant_drop_before_locked(void);
 #endif
 static bool s_stationary_muted; //!< stationary AND quiet: the mic is off to save the PDM rails
 static uint32_t s_stationary_since_ms; //!< uptime the Stationary runlevel was entered; 0 outside it
+static StationaryLatch s_stationary_latch;
 static struct pbl_delayed_work s_power_save_listen_timer =
     PBL_DELAYED_WORK_INITIALIZER(prv_power_save_listen_timer_cb);
 static struct pbl_delayed_work s_capture_retry_timer =
@@ -726,6 +771,7 @@ static void prv_update_ble_responsiveness_locked(void);
 static void prv_apply_pending(void);
 static const SilenceModeConfig *prv_silence_mode_config(AudioCompanionSilenceMode mode);
 static bool prv_room_is_quiet_locked(void);
+static bool prv_stationary_verdict_locked(void);
 
 // ---- Small helpers ----
 
@@ -797,12 +843,13 @@ static void prv_update_stationary_mute_locked(void) {
     if (s_stationary_muted) {
       s_stationary_muted = false;
     }
+    memset(&s_stationary_latch, 0, sizeof(s_stationary_latch));
     prv_stop_power_save_listen_locked();
     return;
   }
   // Quiet as well as still: mute and start the slow listen cadence. Speech in the room means this
   // is a false positive for "nothing worth recording", so keep capturing and check again later.
-  s_stationary_muted = prv_room_is_quiet_locked();
+  s_stationary_muted = prv_stationary_verdict_locked();
   prv_arm_power_save_listen_locked(s_stationary_muted ? POWER_SAVE_LISTEN_INTERVAL_MS
                                                       : POWER_SAVE_RECHECK_MS);
 }
@@ -817,6 +864,9 @@ static const SilenceModeConfig *prv_silence_mode_config(AudioCompanionSilenceMod
           .quiet_permille = SILENCE_MODE_LIGHT_QUIET_PERMILLE,
           .rearm_quiet_frames =
               SILENCE_MODE_LIGHT_REARM_MS / AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS,
+          .latch_loud_permille = SILENCE_MODE_LIGHT_LATCH_LOUD_PERMILLE,
+          .release_bins = SILENCE_MODE_LIGHT_RELEASE_BINS,
+          .release_quiet_permille = SILENCE_MODE_LIGHT_RELEASE_QUIET_PERMILLE,
         },
     [AudioCompanionSilenceModeBalanced] =
         {
@@ -827,6 +877,9 @@ static const SilenceModeConfig *prv_silence_mode_config(AudioCompanionSilenceMod
           .quiet_permille = SILENCE_MODE_BALANCED_QUIET_PERMILLE,
           .rearm_quiet_frames =
               SILENCE_MODE_BALANCED_REARM_MS / AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS,
+          .latch_loud_permille = SILENCE_MODE_BALANCED_LATCH_LOUD_PERMILLE,
+          .release_bins = SILENCE_MODE_BALANCED_RELEASE_BINS,
+          .release_quiet_permille = SILENCE_MODE_BALANCED_RELEASE_QUIET_PERMILLE,
         },
     [AudioCompanionSilenceModeAggressive] = {
       .quiet_threshold = SILENCE_MODE_AGGRESSIVE_QUIET_THRESHOLD,
@@ -836,8 +889,15 @@ static const SilenceModeConfig *prv_silence_mode_config(AudioCompanionSilenceMod
       .quiet_permille = SILENCE_MODE_AGGRESSIVE_QUIET_PERMILLE,
       .rearm_quiet_frames =
           SILENCE_MODE_AGGRESSIVE_REARM_MS / AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS,
+      .latch_loud_permille = SILENCE_MODE_AGGRESSIVE_LATCH_LOUD_PERMILLE,
+      .release_bins = SILENCE_MODE_AGGRESSIVE_RELEASE_BINS,
+      .release_quiet_permille = SILENCE_MODE_AGGRESSIVE_RELEASE_QUIET_PERMILLE,
     },
   };
+  _Static_assert(SILENCE_MODE_LIGHT_RELEASE_BINS <= STATIONARY_RELEASE_MAX_BINS &&
+                     SILENCE_MODE_BALANCED_RELEASE_BINS <= STATIONARY_RELEASE_MAX_BINS &&
+                     SILENCE_MODE_AGGRESSIVE_RELEASE_BINS <= STATIONARY_RELEASE_MAX_BINS,
+                 "the release looks back further than its ring holds");
   _Static_assert(
       SILENCE_MODE_LIGHT_RESUME_THRESHOLD <= SILENCE_MODE_LIGHT_QUIET_THRESHOLD &&
           SILENCE_MODE_BALANCED_RESUME_THRESHOLD <= SILENCE_MODE_BALANCED_QUIET_THRESHOLD &&
@@ -962,6 +1022,110 @@ static bool prv_room_is_quiet_locked(void) {
          ((uint32_t)s_silence_window_filled * prv_stationary_quiet_permille_locked(config));
 }
 
+//! One frame for the speech latch's current bin. Stationary only, so a bin never outgrows its
+//! counters between two verdicts.
+static void prv_stationary_count_frame_locked(bool loud) {
+  if (s_runlevel != RunLevel_Stationary || s_stationary_latch.bin_heard == UINT16_MAX) {
+    return;
+  }
+  s_stationary_latch.bin_heard++;
+  if (loud) {
+    s_stationary_latch.bin_loud++;
+  }
+}
+
+static void prv_stationary_push_bin_locked(void) {
+  StationaryLatch *const latch = &s_stationary_latch;
+  latch->bins_heard[latch->bins_head] = latch->bin_heard;
+  latch->bins_loud[latch->bins_head] = latch->bin_loud;
+  latch->bins_head = (uint8_t)((latch->bins_head + 1u) % STATIONARY_RELEASE_MAX_BINS);
+  if (latch->bins_count < STATIONARY_RELEASE_MAX_BINS) {
+    latch->bins_count++;
+  }
+  latch->bin_heard = 0;
+  latch->bin_loud = 0;
+}
+
+//! A listen window is opening: its verdict, and any release after it, count from here.
+static void prv_stationary_listen_opening_locked(void) {
+  StationaryLatch *const latch = &s_stationary_latch;
+  latch->listening = true;
+  latch->bin_heard = 0;
+  latch->bin_loud = 0;
+  latch->bins_head = 0;
+  latch->bins_count = 0;
+}
+
+//! At least `latch_loud_permille` of what the detector's window holds is at or above the quiet
+//! threshold: people are talking, not a breath between two quiet stretches.
+static bool prv_stationary_window_loud_locked(const SilenceModeConfig *config) {
+  const uint32_t filled = s_silence_window_filled;
+  if (filled < POWER_SAVE_LISTEN_MIN_FRAMES) {
+    return false;
+  }
+  return (filled - s_silence_window_quiet) * 1000u >= filled * config->latch_loud_permille;
+}
+
+//! The latched release: the last `release_bins` rechecks were all heard, nearly frame for frame,
+//! and at most (1000 - release_quiet_permille) of their frames were loud.
+static bool prv_stationary_release_quiet_locked(const SilenceModeConfig *config) {
+  const StationaryLatch *const latch = &s_stationary_latch;
+  const uint32_t bins = config->release_bins;
+  if (bins == 0 || latch->bins_count < bins) {
+    return false;
+  }
+  uint32_t heard = 0;
+  uint32_t loud = 0;
+  for (uint32_t i = 0; i < bins; i++) {
+    const uint32_t j =
+        (latch->bins_head + STATIONARY_RELEASE_MAX_BINS - 1u - i) % STATIONARY_RELEASE_MAX_BINS;
+    heard += latch->bins_heard[j];
+    loud += latch->bins_loud[j];
+  }
+  const uint32_t recheck_frames = POWER_SAVE_RECHECK_MS / AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS;
+  if (heard + STATIONARY_RELEASE_SLACK_FRAMES < bins * recheck_frames) {
+    return false;
+  }
+  return loud * 1000u <= heard * (1000u - config->release_quiet_permille);
+}
+
+//! The stationary mute's verdict, each time the listen timer finds the microphone on: at the end
+//! of a listen window, on a 30 s recheck, and on entering Stationary. The speech latch (see
+//! SILENCE_MODE_*_LATCH_*) sits on top of prv_room_is_quiet_locked().
+static bool prv_stationary_verdict_locked(void) {
+  StationaryLatch *const latch = &s_stationary_latch;
+  const SilenceModeConfig *config = prv_silence_mode_config(s_silence_mode);
+  const bool window_closed = latch->listening;
+  latch->listening = false;
+  prv_stationary_push_bin_locked();
+  if (!config || config->latch_loud_permille == 0) {
+    return prv_room_is_quiet_locked();
+  }
+  bool quiet;
+  if (window_closed) {
+    quiet = prv_room_is_quiet_locked();
+    if (!quiet) {
+      latch->heard_voices = true;
+      latch->latched = latch->was_latched;
+    }
+  } else if (latch->heard_voices) {
+    if (!latch->latched && prv_stationary_window_loud_locked(config)) {
+      latch->latched = true;
+      PBL_LOG_DBG("Audio companion: stationary mute latched on speech");
+    }
+    quiet =
+        latch->latched ? prv_stationary_release_quiet_locked(config) : prv_room_is_quiet_locked();
+  } else {
+    quiet = prv_room_is_quiet_locked();
+  }
+  if (quiet) {
+    latch->was_latched = latch->latched;
+    latch->latched = false;
+    latch->heard_voices = false;
+  }
+  return quiet;
+}
+
 //! End the current suppression run WITHOUT touching the trailing window.
 //!
 //! The window deliberately survives a resume. A cough or a door then costs only the frames it
@@ -1054,6 +1218,7 @@ static bool prv_maybe_suppress_silence_locked(const int16_t *samples, size_t sam
   s_silence_last_level = level;
   const bool quiet = (level < config->quiet_threshold);
   s_silence_quiet_run = quiet ? (s_silence_quiet_run + 1) : 0;
+  prv_stationary_count_frame_locked(!quiet);
 
   if (s_silence_suppressing) {
     if (level >= config->resume_threshold) {
@@ -2932,6 +3097,7 @@ static void prv_power_save_listen_system_task_cb(void *data) {
     // Empty the detector before listening: the verdict must come from THIS window's audio, not
     // from whatever was left in the ring when the microphone was switched off.
     prv_reset_silence_suppression_locked();
+    prv_stationary_listen_opening_locked();
     PBL_LOG_DBG("Audio companion: power-save listen window opening");
     s_stationary_muted = false;
     prv_arm_power_save_listen_locked(POWER_SAVE_LISTEN_WINDOW_MS);
@@ -4517,6 +4683,7 @@ void audio_companion_set_runlevel(RunLevel runlevel) {
     // The stillness clock the verdict's bar relaxes on. Uptime is whole seconds, so a boot-time
     // entry is nudged off zero, which means "not stationary".
     s_stationary_since_ms = (runlevel == RunLevel_Stationary) ? PBL_MAX(prv_uptime_ms(), 1u) : 0;
+    memset(&s_stationary_latch, 0, sizeof(s_stationary_latch));
     // Entering or leaving Stationary decides the mute and owns the listen cadence.
     prv_update_stationary_mute_locked();
     prv_reevaluate_locked();
@@ -4954,6 +5121,7 @@ void audio_companion_test_reset(void) {
   s_capture_retry_delay_ms = 0;
   s_stationary_muted = false;
   s_stationary_since_ms = 0;
+  memset(&s_stationary_latch, 0, sizeof(s_stationary_latch));
   s_mic_conflict_active = false;
   s_receiver_pause_requested = false;
   s_low_battery = false;

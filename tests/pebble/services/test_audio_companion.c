@@ -1993,6 +1993,126 @@ void test_audio_companion__a_stationary_mute_reopens_the_mic_to_listen(void) {
   cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
 }
 
+//! Thirty seconds of a room, one loud frame in every `loud_every` (0: none), drained as it goes
+//! so the capture buffer never fills.
+static void prv_feed_stationary_recheck(uint32_t loud_every) {
+  for (uint32_t i = 0; i < TEST_30_SECONDS_OF_FRAMES; i++) {
+    const bool loud = (loud_every != 0) && (i % loud_every == 0);
+    prv_feed_frame_at_level(loud ? 900 : TEST_QUIET_LEVEL);
+    if ((i + 1) % TEST_DRAIN_PUSH_FRAMES == 0) {
+      s_data_count = 0;
+      fake_system_task_callbacks_invoke_pending();
+    }
+  }
+}
+
+static void prv_fire_listen_timer(TimerID listen) {
+  cl_assert_equal_b(stub_new_timer_fire(listen), true);
+  fake_system_task_callbacks_invoke_pending();
+}
+
+//! A still wrist in a quiet room, then people talking: muted, a listen window that hears them,
+//! and a recheck of steady conversation (every other frame loud). Returns the listen timer, now
+//! timing the next recheck with the microphone on.
+static TimerID prv_stationary_conversation(AudioCompanionSilenceMode mode) {
+  audio_companion_set_enabled(true);
+  audio_companion_set_silence_mode(mode);
+  prv_subscribe(true, true);
+  prv_authenticate();
+  prv_feed_silence_frames(1005);
+  audio_companion_set_runlevel(RunLevel_Stationary);
+  cl_assert(!s_mic_running);
+  const TimerID listen = audio_companion_test_get_power_save_listen_timer();
+  cl_assert(listen != TIMER_INVALID_ID);
+
+  prv_fire_listen_timer(listen); // the window opens
+  cl_assert(s_mic_running);
+  prv_feed_frames_at_level(900, TEST_POWER_SAVE_LISTEN_MIN_FRAMES + 50);
+  prv_fire_listen_timer(listen); // ...and hears voices
+  cl_assert(s_mic_running);
+  prv_feed_stationary_recheck(2);
+  prv_fire_listen_timer(listen);
+  cl_assert(s_mic_running);
+  return listen;
+}
+
+// A conversation pauses. The plain verdict re-asked every 30 s whether the last few seconds were
+// quiet, and the pause between two turns answered yes: the watch cut the conversation, heard it
+// still going two minutes later, and cut it again 35 s after that. Once a still wrist has heard
+// people talking, Light now waits for two whole quiet minutes before it switches the mic off.
+void test_audio_companion__a_still_wrist_keeps_listening_through_a_pause_in_talk(void) {
+  const TimerID listen = prv_stationary_conversation(AudioCompanionSilenceModeLight);
+
+  // A minute and a half of quiet: the conversation may still be going. (The third recheck looks
+  // back over two minutes that still hold the talk, 12% of it loud.)
+  for (int i = 0; i < 3; i++) {
+    prv_feed_stationary_recheck(0);
+    prv_fire_listen_timer(listen);
+    cl_assert(s_mic_running);
+  }
+  // Two whole quiet minutes: it is over, and the mic goes off.
+  prv_feed_stationary_recheck(0);
+  prv_fire_listen_timer(listen);
+  cl_assert(!s_mic_running);
+  cl_assert_equal_i(audio_companion_get_state(), AudioCompanionServiceStatePausedPowerSave);
+
+  // A conversation that resumes in the next listen window carries straight on with the latch:
+  // the first quiet recheck after it does not cut it.
+  prv_fire_listen_timer(listen); // the window opens
+  prv_feed_frames_at_level(900, TEST_POWER_SAVE_LISTEN_MIN_FRAMES + 50);
+  prv_fire_listen_timer(listen);
+  cl_assert(s_mic_running);
+  prv_feed_stationary_recheck(0);
+  prv_fire_listen_timer(listen);
+  cl_assert(s_mic_running);
+}
+
+// The latch needs talk, not a sound. A rustle that keeps one listen window open costs one 30 s
+// recheck, as before, rather than two minutes of microphone.
+void test_audio_companion__a_rustle_in_a_listen_window_does_not_latch(void) {
+  audio_companion_set_enabled(true);
+  audio_companion_set_silence_mode(AudioCompanionSilenceModeLight);
+  prv_subscribe(true, true);
+  prv_authenticate();
+  prv_feed_silence_frames(1005);
+  audio_companion_set_runlevel(RunLevel_Stationary);
+  const TimerID listen = audio_companion_test_get_power_save_listen_timer();
+
+  prv_fire_listen_timer(listen); // the window opens
+  for (uint32_t i = 0; i < TEST_POWER_SAVE_LISTEN_MIN_FRAMES + 50; i++) {
+    prv_feed_frame_at_level((i % 15 == 0) ? 900 : TEST_QUIET_LEVEL); // 7% loud: not quiet enough
+  }
+  fake_system_task_callbacks_invoke_pending();
+  prv_fire_listen_timer(listen);
+  cl_assert(s_mic_running);
+
+  prv_feed_stationary_recheck(0);
+  prv_fire_listen_timer(listen);
+  cl_assert(!s_mic_running);
+}
+
+// Each mode keeps its trade. Balanced waits ninety quiet seconds...
+void test_audio_companion__balanced_waits_out_a_shorter_pause(void) {
+  const TimerID listen = prv_stationary_conversation(AudioCompanionSilenceModeBalanced);
+  for (int i = 0; i < 2; i++) {
+    prv_feed_stationary_recheck(0);
+    prv_fire_listen_timer(listen);
+    cl_assert(s_mic_running);
+  }
+  prv_feed_stationary_recheck(0);
+  prv_fire_listen_timer(listen);
+  cl_assert(!s_mic_running);
+}
+
+// ...and Aggressive keeps the plain verdict, switching off at the first quiet recheck: it is the
+// mode that gives up speech for battery.
+void test_audio_companion__aggressive_keeps_the_plain_stationary_verdict(void) {
+  const TimerID listen = prv_stationary_conversation(AudioCompanionSilenceModeAggressive);
+  prv_feed_stationary_recheck(0);
+  prv_fire_listen_timer(listen);
+  cl_assert(!s_mic_running);
+}
+
 // The three runlevels that are not heuristics and pause unconditionally: the panic/reset path, a
 // firmware update, and genuine critical battery.
 void test_audio_companion__the_non_negotiable_runlevels_always_stop_the_mic(void) {
