@@ -102,10 +102,11 @@ static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir di
 }
 
 static void prv_dispatch(void *data) {
-  const uint16_t frame_bytes = s_src.buffer_len * sizeof(int16_t);
   bool more = false;
 
   pbl_mutex_lock(&s_src.lock, PBL_FOREVER);
+  // Under the lock: the last client's frames may have been longer than this one's
+  const uint16_t frame_bytes = s_src.buffer_len * sizeof(int16_t);
 
   for (uint32_t i = 0; i < MAX_FRAMES_PER_CALLBACK && s_src.running; i++) {
     pbl_irq_lock();
