@@ -966,6 +966,27 @@ pebble_unit_test(test_audio_companion_ptt
     ${audio_companion_memory_trial_defines}
 )
 
+# The same suite with the two-microphone test, which only test builds have: every recording test
+# must hold with it present, and its own tests run only here.
+pebble_unit_test(test_audio_companion_dual_mic
+  SOURCE test_audio_companion.c
+  SOURCES
+    pebble/apps/common/services/audio_companion/audio_companion.c
+    pebble/apps/common/services/mic_manager/mic_manager.c
+    pebble/apps/common/services/audio_companion/dual_mic_test.c
+    subsys/crc/crc32.c
+    pebble/apps/common/services/audio_companion/protocol.c
+    pebble/apps/common/services/audio_companion/reboot_trace.c
+    pebble/apps/common/services/audio_companion/spool.c
+  DEFINES
+    CONFIG_WATCHDOG=1
+    CONFIG_SERVICE_AUDIO_COMPANION=1
+    CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
+    CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST=1
+    DUAL_MIC_TEST_EXTRAM_OFFSET=81920
+    ${audio_companion_extram_defines}
+)
+
 pebble_unit_test(test_audio_companion_assistant_view
   SOURCES
     pebble/apps/common/services/audio_companion/assistant_view.c

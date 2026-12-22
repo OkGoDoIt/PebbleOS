@@ -98,6 +98,20 @@ config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
       It is off until switched on from Settings, and switches itself off
       after any fault restart until it is switched on there again.
 
+config SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+    bool "Two-microphone test recordings"
+    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
+    select RAM
+    help
+      Lets the receiver record short clips of both microphones at once,
+      uncompressed, and read them out (PROTOCOL.md 4.9), to compare ways
+      of combining the two microphones on the same sound. A clip is at
+      most 48 s, starts only when the receiver asks, and is kept in the
+      external RAM for ten minutes. The recording pauses for it, with a
+      gap, as it does for any app that uses the microphone.
+
+      A diagnostic for test builds: leave it off in a release.
+
 config AUDIO_COMPANION_SPOOL_MIN_BYTES
     int "Audio companion spool floor (bytes)"
     default 8192

@@ -39,6 +39,9 @@ _Static_assert(sizeof(AudioCompanionStreamStopMsg) == 22, "stream stop size");
 _Static_assert(sizeof(AudioCompanionReceiverOptionsMsg) == 10, "receiver options size");
 _Static_assert(sizeof(AudioCompanionWatchStatsMsg) == 104, "watch stats size");
 _Static_assert(sizeof(AudioCompanionStreamTimeMsg) == 26, "stream time size");
+_Static_assert(sizeof(AudioCompanionDualMicTestMsg) == 16, "dual mic test size");
+_Static_assert(sizeof(AudioCompanionDualMicStateMsg) == 40, "dual mic state size");
+_Static_assert(sizeof(AudioCompanionDualMicAudioHeader) == 11, "dual mic audio header size");
 
 AudioCompanionParseResult audio_companion_protocol_parse_control(
     const uint8_t *data, size_t length, AudioCompanionControlMsg *msg_out) {
@@ -103,6 +106,12 @@ AudioCompanionParseResult audio_companion_protocol_parse_control(
         return AudioCompanionParseResultMalformed;
       }
       memcpy(&msg_out->receiver_options, data, sizeof(msg_out->receiver_options));
+      break;
+    case AudioCompanionCtrlMsgIdDualMicTest:
+      if (length < sizeof(AudioCompanionDualMicTestMsg)) {
+        return AudioCompanionParseResultMalformed;
+      }
+      memcpy(&msg_out->dual_mic_test, data, sizeof(msg_out->dual_mic_test));
       break;
     case AudioCompanionCtrlMsgIdResumeRequest:
       if (length < sizeof(AudioCompanionResumeRequestMsg)) {
@@ -492,4 +501,31 @@ size_t audio_companion_protocol_build_watch_stats(uint8_t *buf, size_t buf_size,
   msg.stats_version = AUDIO_COMPANION_WATCH_STATS_VERSION;
   memcpy(buf, &msg, sizeof(msg));
   return sizeof(msg);
+}
+
+size_t audio_companion_protocol_build_dual_mic_state(uint8_t *buf, size_t buf_size,
+                                                     const AudioCompanionDualMicStateMsg *params) {
+  if (!buf || !params || buf_size < sizeof(*params)) {
+    return 0;
+  }
+  AudioCompanionDualMicStateMsg msg = *params;
+  msg.msg_id = AudioCompanionCtrlMsgIdDualMicState;
+  memcpy(buf, &msg, sizeof(msg));
+  return sizeof(msg);
+}
+
+size_t audio_companion_protocol_build_dual_mic_audio_header(uint8_t *buf, size_t buf_size,
+                                                            uint32_t clip_id, uint32_t offset,
+                                                            uint16_t length) {
+  if (!buf || buf_size < sizeof(AudioCompanionDualMicAudioHeader)) {
+    return 0;
+  }
+  const AudioCompanionDualMicAudioHeader header = {
+    .msg_id = AudioCompanionDataMsgIdDualMicAudio,
+    .clip_id = clip_id,
+    .offset = offset,
+    .length = length,
+  };
+  memcpy(buf, &header, sizeof(header));
+  return sizeof(header);
 }

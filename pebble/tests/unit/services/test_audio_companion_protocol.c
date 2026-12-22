@@ -632,6 +632,48 @@ PBL_TEST(audio_companion_protocol, parse_receiver_options) {
   pbl_test_assert_eq(msg.receiver_options.max_hold_seconds, 300);
 }
 
+PBL_TEST(audio_companion_protocol, dual_mic_messages) {
+  AudioCompanionControlMsg msg;
+  pbl_test_assert_eq(prv_parse_fixture("dual_mic_test_start", &msg), AudioCompanionParseResultOk);
+  pbl_test_assert_eq(msg.msg_id, AudioCompanionCtrlMsgIdDualMicTest);
+  pbl_test_assert_eq(msg.dual_mic_test.request_token, 0x51);
+  pbl_test_assert_eq(msg.dual_mic_test.operation, AudioCompanionDualMicOpStart);
+  pbl_test_assert_eq(msg.dual_mic_test.seconds, 40);
+  pbl_test_assert_eq(msg.dual_mic_test.clip_id, 0x5A5A0001);
+
+  pbl_test_assert_eq(prv_parse_fixture("dual_mic_test_read", &msg), AudioCompanionParseResultOk);
+  pbl_test_assert_eq(msg.dual_mic_test.operation, AudioCompanionDualMicOpRead);
+  pbl_test_assert_eq(msg.dual_mic_test.offset, 65536);
+  pbl_test_assert_eq(msg.dual_mic_test.length, 32768);
+
+  pbl_test_assert_eq(prv_parse_fixture("dual_mic_test_truncated", &msg),
+                     AudioCompanionParseResultMalformed);
+
+  uint8_t buf[64];
+  const AudioCompanionDualMicStateMsg state = {
+    .phase = AudioCompanionDualMicPhaseReady,
+    .detail = AudioCompanionDualMicDetailComplete,
+    .channels = 2,
+    .clip_id = 0x5A5A0001,
+    .sample_rate_hz = 16000,
+    .total_bytes = 2560000,
+    .crc32 = 0x89ABCDEF,
+    .dropped_ms = 40,
+    .overruns = 1,
+    .gain_mdb = 30000,
+    .start_wall_ms = 1798000000123ULL,
+  };
+  size_t len = audio_companion_protocol_build_dual_mic_state(buf, sizeof(buf), &state);
+  prv_assert_builder_matches("dual_mic_state_ready", buf, len);
+
+  len =
+      audio_companion_protocol_build_dual_mic_audio_header(buf, sizeof(buf), 0x5A5A0001, 65536, 16);
+  for (uint8_t i = 0; i < 16; i++) {
+    buf[len++] = i;
+  }
+  prv_assert_builder_matches("dual_mic_audio_16bytes", buf, len);
+}
+
 PBL_TEST(audio_companion_protocol, build_watch_stats) {
   uint8_t buf[128];
   const AudioCompanionWatchStatsMsg stats = {

@@ -48,6 +48,7 @@ typedef enum {
   AudioCompanionCtrlMsgIdMomentSaved = 0x0F,
   AudioCompanionCtrlMsgIdPhoneFocusState = 0x10,
   AudioCompanionCtrlMsgIdReceiverOptions = 0x11,
+  AudioCompanionCtrlMsgIdDualMicTest = 0x12,
 } AudioCompanionCtrlMsgId;
 
 //! Watch -> phone control message ids (notifications on the Control characteristic).
@@ -64,6 +65,7 @@ typedef enum {
   AudioCompanionCtrlMsgIdWatchActionResult = 0x4A,
   AudioCompanionCtrlMsgIdMomentMark = 0x4B,
   AudioCompanionCtrlMsgIdWatchStats = 0x4C,
+  AudioCompanionCtrlMsgIdDualMicState = 0x4D,
 } AudioCompanionCtrlOutMsgId;
 
 //! Watch -> phone data message ids (notifications on the Data characteristic).
@@ -74,6 +76,7 @@ typedef enum {
   AudioCompanionDataMsgIdStreamStop = 0x83,
   AudioCompanionDataMsgIdPttAudio = 0x84,
   AudioCompanionDataMsgIdStreamTime = 0x85,
+  AudioCompanionDataMsgIdDualMicAudio = 0x86,
 } AudioCompanionDataMsgId;
 
 //! Service states surfaced in the Info snapshot and STATE_CHANGED.
@@ -180,6 +183,8 @@ typedef enum {
 //! RECEIVER_OPTIONS is understood, and WATCH_STATS and STREAM_TIME are sent to a receiver that
 //! asks for them with it.
 #define AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS (1u << 8)
+//! The two-microphone test (DUAL_MIC_*). Only in builds made for it.
+#define AUDIO_COMPANION_CAPABILITY_DUAL_MIC_TEST (1u << 9)
 
 //! RECEIVER_OPTIONS `features` bits. The options belong to the session and start at zero.
 //! Send WATCH_STATS.
@@ -369,6 +374,38 @@ typedef enum {
   AudioCompanionWatchActionStatusUnsupported = 5,
 } AudioCompanionWatchActionStatus;
 
+// ---- Two-microphone test (Section 4.9) ----
+
+typedef enum {
+  //! Record `seconds` of both microphones as clip `clip_id`, replacing any clip kept.
+  AudioCompanionDualMicOpStart = 1,
+  //! End the recording early and keep what it has.
+  AudioCompanionDualMicOpStop = 2,
+  //! Send DUAL_MIC_STATE.
+  AudioCompanionDualMicOpQuery = 3,
+  //! Send bytes `offset` to `offset + length` of the clip as DUAL_MIC_AUDIO.
+  AudioCompanionDualMicOpRead = 4,
+  //! Forget the clip.
+  AudioCompanionDualMicOpDiscard = 5,
+} AudioCompanionDualMicOp;
+
+typedef enum {
+  AudioCompanionDualMicPhaseNone = 0,
+  AudioCompanionDualMicPhaseRecording = 1,
+  AudioCompanionDualMicPhaseReady = 2,
+  AudioCompanionDualMicPhaseFailed = 3,
+} AudioCompanionDualMicPhase;
+
+//! DUAL_MIC_STATE `detail`: how a clip ended (Ready), or why there is none (Failed).
+typedef enum {
+  AudioCompanionDualMicDetailComplete = 0,
+  AudioCompanionDualMicDetailStopped = 1,
+  AudioCompanionDualMicDetailMicTaken = 2,
+  AudioCompanionDualMicDetailStalled = 3,
+  AudioCompanionDualMicDetailMicUnavailable = 4,
+  AudioCompanionDualMicDetailNoMemory = 5,
+} AudioCompanionDualMicDetail;
+
 // ---- Muse gadget setup relay (Section 4.3) ----
 
 #define AUDIO_COMPANION_MUSE_SUFFIX_LEN (6)
@@ -532,6 +569,40 @@ typedef struct PBL_PACKED {
   uint8_t reason; //!< AudioCompanionWatchStatsReason
   uint16_t reserved;
 } AudioCompanionWatchStatsMsg;
+
+//! One two-microphone test request; fields an operation does not name are 0.
+typedef struct PBL_PACKED {
+  uint8_t msg_id;
+  uint8_t request_token;
+  uint8_t operation; //!< AudioCompanionDualMicOp
+  uint8_t seconds;
+  uint32_t clip_id; //!< chosen by the phone, nonzero
+  uint32_t offset;
+  uint32_t length;
+} AudioCompanionDualMicTestMsg;
+
+typedef struct PBL_PACKED {
+  uint8_t msg_id;
+  uint8_t phase;  //!< AudioCompanionDualMicPhase
+  uint8_t detail; //!< AudioCompanionDualMicDetail
+  uint8_t channels;
+  uint32_t clip_id;
+  uint32_t sample_rate_hz;
+  uint32_t total_bytes; //!< interleaved PCM16 recorded so far, or in the whole clip once Ready
+  uint32_t crc32;       //!< of total_bytes, taken before they reached the external RAM
+  uint32_t dropped_ms;  //!< audio lost inside the clip, which splices it
+  uint32_t overruns;    //!< periods the microphone hardware missed inside the clip
+  int32_t gain_mdb;
+  uint64_t start_wall_ms; //!< about when the first sample was captured, UTC
+} AudioCompanionDualMicStateMsg;
+
+typedef struct PBL_PACKED {
+  uint8_t msg_id;
+  uint32_t clip_id;
+  uint32_t offset;
+  uint16_t length;
+  //! Followed by length bytes of the clip.
+} AudioCompanionDualMicAudioHeader;
 
 typedef struct PBL_PACKED {
   uint8_t msg_id;
@@ -823,6 +894,7 @@ typedef struct {
     AudioCompanionAssistantUpdate assistant_update;
     AudioCompanionWatchActionFragment watch_action;
     AudioCompanionMomentSavedMsg moment_saved;
+    AudioCompanionDualMicTestMsg dual_mic_test;
     AudioCompanionMuseSetupOpenMsg muse_setup_open;
     AudioCompanionMuseSetupCloseMsg muse_setup_close;
     AudioCompanionMuseSetupTx muse_setup_tx;
@@ -897,5 +969,12 @@ size_t audio_companion_protocol_build_stream_stop(uint8_t *buf, size_t buf_size,
 size_t audio_companion_protocol_build_stream_time(uint8_t *buf, size_t buf_size,
                                                   const AudioCompanionStreamTimeMsg *params);
 //! Sets msg_id and stats_version; the caller fills in the rest.
+size_t audio_companion_protocol_build_dual_mic_state(uint8_t *buf, size_t buf_size,
+                                                     const AudioCompanionDualMicStateMsg *params);
+
+size_t audio_companion_protocol_build_dual_mic_audio_header(uint8_t *buf, size_t buf_size,
+                                                            uint32_t clip_id, uint32_t offset,
+                                                            uint16_t length);
+
 size_t audio_companion_protocol_build_watch_stats(uint8_t *buf, size_t buf_size,
                                                   const AudioCompanionWatchStatsMsg *params);

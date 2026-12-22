@@ -29,6 +29,13 @@
 #include <pebble/services/mic_manager.h>
 #include <pebble/system/reboot_reason.h>
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+#include <pbl/crc/crc.h>
+#include <pbl/drivers/audio/driver.h>
+
+#include <pebble/services/audio_companion/dual_mic_test.h>
+#endif
+
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
 #include <pebble/core/event_loop.h>
 #include <pebble/services/audio_companion/watch_actions.h>
@@ -540,6 +547,36 @@ bool mic_source_start(MicDataHandlerCB data_handler, void *context, int16_t *aud
   return true;
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+void dual_mic_test_reset(void);
+
+static int16_t *s_dual_mic_buffer;
+static size_t s_dual_mic_buffer_len;
+static const struct pbl_audio s_fake_mic;
+const struct pbl_audio *const MIC = &s_fake_mic;
+
+int pbl_audio_get_caps(const struct pbl_audio *audio, enum pbl_audio_dir dir,
+                       struct pbl_audio_caps *caps) {
+  *caps = (struct pbl_audio_caps){.max_channels = 2, .gain_default_mdb = 30000};
+  return 0;
+}
+
+bool mic_source_start_channels(MicDataHandlerCB handler, void *context, int16_t *buffer,
+                               size_t buffer_len, uint8_t channels) {
+  prv_assert_service_lock_not_held();
+  pbl_test_assert_eq(channels, 2);
+  if (!s_mic_start_succeeds || s_mic_running) {
+    return false;
+  }
+  s_mic_handler = handler;
+  s_mic_context = context;
+  s_dual_mic_buffer = buffer;
+  s_dual_mic_buffer_len = buffer_len;
+  s_mic_running = true;
+  return true;
+}
+#endif
+
 static struct mic_source_drop_stats s_mic_drop_stats;
 
 void mic_source_get_drop_stats(struct mic_source_drop_stats *stats) {
@@ -900,6 +937,9 @@ PBL_TEST_SETUP(audio_companion) {
 }
 
 PBL_TEST_TEARDOWN(audio_companion) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+  dual_mic_test_reset();
+#endif
   audio_companion_test_reset();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
   audio_companion_memory_trial_test_reset();
@@ -5666,3 +5706,324 @@ PBL_TEST(audio_companion, external_spool_keeps_capturing_an_hour_away) {
   prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
   pbl_test_assert(!s_mic_running);
 }
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+// ---- Two-microphone test ----
+
+#define TEST_CLIP_ID         (0x5a5a0001u)
+#define TEST_CLIP_BYTES(s)   ((s) * 16000u * 2u * sizeof(int16_t))
+#define TEST_DUAL_FRAME      (2 * AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES)
+#define TEST_FRAMES_A_SECOND (50)
+
+static uint8_t s_expected_clip[TEST_CLIP_BYTES(2)];
+static uint32_t s_expected_clip_bytes;
+
+static uint8_t prv_dual_mic_ack(uint8_t token) {
+  const CapturedNotification *ack = prv_last_control_msg(AudioCompanionCtrlMsgIdAck);
+  pbl_test_assert(ack);
+  AudioCompanionAckMsg msg;
+  memcpy(&msg, ack->data, sizeof(msg));
+  pbl_test_assert_eq(msg.request_token, token);
+  return msg.status;
+}
+
+static uint8_t prv_dual_mic_request(uint8_t token, uint8_t operation, uint8_t seconds,
+                                    uint32_t clip_id, uint32_t offset, uint32_t length) {
+  const AudioCompanionDualMicTestMsg msg = {
+    .msg_id = AudioCompanionCtrlMsgIdDualMicTest,
+    .request_token = token,
+    .operation = operation,
+    .seconds = seconds,
+    .clip_id = clip_id,
+    .offset = offset,
+    .length = length,
+  };
+  s_control_count = 0;
+  prv_send_control((const uint8_t *)&msg, sizeof(msg));
+  return prv_dual_mic_ack(token);
+}
+
+static AudioCompanionDualMicStateMsg prv_last_dual_mic_state(void) {
+  const CapturedNotification *sent = prv_last_control_msg(AudioCompanionCtrlMsgIdDualMicState);
+  pbl_test_assert(sent);
+  pbl_test_assert_eq(sent->length, sizeof(AudioCompanionDualMicStateMsg));
+  AudioCompanionDualMicStateMsg state;
+  memcpy(&state, sent->data, sizeof(state));
+  return state;
+}
+
+//! Both microphones heard for `frames` frames, each with samples of its own.
+static void prv_feed_dual_frames(uint32_t frames) {
+  for (uint32_t i = 0; i < frames && s_mic_running; i++) {
+    pbl_test_assert_eq(s_dual_mic_buffer_len, TEST_DUAL_FRAME);
+    for (size_t j = 0; j < TEST_DUAL_FRAME; j++) {
+      s_dual_mic_buffer[j] = (int16_t)((j & 1) ? -(int)(i * 7 + j) : (int)(i * 7 + j));
+    }
+    if (s_expected_clip_bytes < sizeof(s_expected_clip)) {
+      memcpy(s_expected_clip + s_expected_clip_bytes, s_dual_mic_buffer,
+             TEST_DUAL_FRAME * sizeof(int16_t));
+      s_expected_clip_bytes += TEST_DUAL_FRAME * sizeof(int16_t);
+    }
+    s_mic_handler(s_dual_mic_buffer, TEST_DUAL_FRAME, s_mic_context);
+    fake_system_task_callbacks_invoke_pending();
+  }
+}
+
+static void prv_record_dual_clip(uint8_t seconds) {
+  s_expected_clip_bytes = 0;
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x51, AudioCompanionDualMicOpStart, seconds, TEST_CLIP_ID, 0, 0),
+      AudioCompanionAckStatusOk);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(prv_last_dual_mic_state().phase, AudioCompanionDualMicPhaseRecording);
+  prv_feed_dual_frames(seconds * TEST_FRAMES_A_SECOND);
+}
+
+//! Runs the transfer's timer until nothing more is sent, putting the clip together from what
+//! arrives. Returns the bytes received; the most notifications one slice sent in `slice_max`.
+static uint32_t prv_collect_dual_audio(uint8_t *clip, uint32_t *slice_max) {
+  uint32_t received = 0;
+  for (int quiet = 0; quiet < 3;) {
+    s_data_count = 0;
+    stub_new_timer_invoke(1);
+    fake_system_task_callbacks_invoke_pending();
+    uint32_t in_slice = 0;
+    for (uint32_t i = 0; i < s_data_count; i++) {
+      const CapturedNotification *sent = &s_data_notifications[i];
+      if (sent->data[0] != AudioCompanionDataMsgIdDualMicAudio) {
+        continue;
+      }
+      AudioCompanionDualMicAudioHeader header;
+      memcpy(&header, sent->data, sizeof(header));
+      pbl_test_assert_eq(header.clip_id, TEST_CLIP_ID);
+      pbl_test_assert_eq(sent->length, sizeof(header) + header.length);
+      pbl_test_assert_le(sent->length, (size_t)s_effective_mtu - 3);
+      memcpy(clip + header.offset, sent->data + sizeof(header), header.length);
+      received += header.length;
+      in_slice++;
+    }
+    *slice_max = PBL_MAX(*slice_max, in_slice);
+    quiet = in_slice ? 0 : quiet + 1;
+  }
+  return received;
+}
+
+PBL_TEST(audio_companion, dual_mic_clip_is_recorded_and_read_out_whole) {
+  prv_start_recording_after_boot_for(false);
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientBackground);
+
+  prv_record_dual_clip(2);
+  const AudioCompanionDualMicStateMsg state = prv_last_dual_mic_state();
+  pbl_test_assert_eq(state.phase, AudioCompanionDualMicPhaseReady);
+  pbl_test_assert_eq(state.detail, AudioCompanionDualMicDetailComplete);
+  pbl_test_assert_eq(state.clip_id, TEST_CLIP_ID);
+  pbl_test_assert_eq(state.channels, 2);
+  pbl_test_assert_eq(state.sample_rate_hz, 16000);
+  pbl_test_assert_eq(state.gain_mdb, 30000);
+  pbl_test_assert_eq(state.total_bytes, TEST_CLIP_BYTES(2));
+  pbl_test_assert_eq(state.crc32, pbl_crc32(0, s_expected_clip, sizeof(s_expected_clip)));
+
+  static uint8_t s_received[TEST_CLIP_BYTES(2)];
+  memset(s_received, 0, sizeof(s_received));
+  uint32_t slice_max = 0;
+  pbl_test_assert_eq(prv_dual_mic_request(0x52, AudioCompanionDualMicOpRead, 0, TEST_CLIP_ID, 0,
+                                          TEST_CLIP_BYTES(1)),
+                     AudioCompanionAckStatusOk);
+  pbl_test_assert_eq(prv_collect_dual_audio(s_received, &slice_max), TEST_CLIP_BYTES(1));
+  // The rest, asked for past the end: only what there is.
+  pbl_test_assert_eq(prv_dual_mic_request(0x53, AudioCompanionDualMicOpRead, 0, TEST_CLIP_ID,
+                                          TEST_CLIP_BYTES(1), UINT32_MAX),
+                     AudioCompanionAckStatusOk);
+  pbl_test_assert_eq(prv_collect_dual_audio(s_received, &slice_max), TEST_CLIP_BYTES(1));
+  pbl_test_assert_mem_eq(s_received, s_expected_clip, sizeof(s_expected_clip));
+  // Room is left in the Bluetooth packet pool for everyone else.
+  pbl_test_assert_le(slice_max, 8);
+  // The link goes back to its own pace once the clip is out.
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+}
+
+PBL_TEST(audio_companion, dual_mic_clip_leaves_the_recording_an_honest_gap) {
+  prv_start_recording_after_boot_for(false);
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  const uint32_t stream_id = prv_current_stream_id();
+
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x51, AudioCompanionDualMicOpStart, 1, TEST_CLIP_ID, 0, 0),
+      AudioCompanionAckStatusOk);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientDualMicTest);
+  pbl_test_assert_eq(audio_companion_get_state(), AudioCompanionServiceStatePausedConflict);
+  s_uptime_seconds += 1;
+  prv_feed_dual_frames(TEST_FRAMES_A_SECOND);
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientBackground);
+  pbl_test_assert_eq(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+
+  s_data_count = 0;
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  AudioCompanionStreamGapMsg gap;
+  pbl_test_assert(prv_last_gap_with_reason(AudioCompanionGapReasonMicConflict, &gap));
+  pbl_test_assert_eq(gap.stream_id, stream_id);
+  pbl_test_assert_eq(gap.missing_frame_count, (1000 - 20) / 20);
+}
+
+PBL_TEST(audio_companion, dual_mic_clip_survives_a_dropped_link_and_reports_its_losses) {
+  prv_start_recording_after_boot_for(false);
+  s_mic_drop_stats = (struct mic_source_drop_stats){.dropped_ms = 100, .xruns = 3};
+  s_expected_clip_bytes = 0;
+  prv_dual_mic_request(0x51, AudioCompanionDualMicOpStart, 1, TEST_CLIP_ID, 0, 0);
+  fake_system_task_callbacks_invoke_pending();
+  prv_feed_dual_frames(10);
+  s_mic_drop_stats = (struct mic_source_drop_stats){.dropped_ms = 140, .xruns = 4};
+  prv_feed_dual_frames(TEST_FRAMES_A_SECOND - 10);
+
+  audio_companion_handle_disconnect();
+  fake_system_task_callbacks_invoke_pending();
+  prv_subscribe(true, true);
+  prv_authenticate();
+  pbl_test_assert_eq(prv_dual_mic_request(0x52, AudioCompanionDualMicOpQuery, 0, 0, 0, 0),
+                     AudioCompanionAckStatusOk);
+  fake_system_task_callbacks_invoke_pending();
+  const AudioCompanionDualMicStateMsg state = prv_last_dual_mic_state();
+  pbl_test_assert_eq(state.phase, AudioCompanionDualMicPhaseReady);
+  // Only what was lost inside the clip counts.
+  pbl_test_assert_eq(state.dropped_ms, 40);
+  pbl_test_assert_eq(state.overruns, 1);
+}
+
+PBL_TEST(audio_companion, dual_mic_clip_is_refused_when_the_mic_is_not_free_to_use) {
+  // Not authorized
+  audio_companion_set_enabled(true);
+  prv_subscribe(true, true);
+  const AudioCompanionDualMicTestMsg start = {
+    .msg_id = AudioCompanionCtrlMsgIdDualMicTest,
+    .request_token = 0x50,
+    .operation = AudioCompanionDualMicOpStart,
+    .seconds = 1,
+    .clip_id = TEST_CLIP_ID,
+  };
+  prv_send_control((const uint8_t *)&start, sizeof(start));
+  pbl_test_assert(prv_last_control_msg(AudioCompanionCtrlMsgIdError));
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientNone);
+
+  prv_authenticate();
+  // No length, too long, no name
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x51, AudioCompanionDualMicOpStart, 0, TEST_CLIP_ID, 0, 0),
+      AudioCompanionAckStatusRejected);
+  pbl_test_assert_eq(prv_dual_mic_request(0x52, AudioCompanionDualMicOpStart,
+                                          DUAL_MIC_TEST_MAX_SECONDS + 1, TEST_CLIP_ID, 0, 0),
+                     AudioCompanionAckStatusRejected);
+  pbl_test_assert_eq(prv_dual_mic_request(0x53, AudioCompanionDualMicOpStart, 1, 0, 0, 0),
+                     AudioCompanionAckStatusRejected);
+  // Background audio is off
+  audio_companion_set_enabled(false);
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x54, AudioCompanionDualMicOpStart, 1, TEST_CLIP_ID, 0, 0),
+      AudioCompanionAckStatusRejected);
+  audio_companion_set_enabled(true);
+  // Low battery
+  prv_low_battery(10);
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x55, AudioCompanionDualMicOpStart, 1, TEST_CLIP_ID, 0, 0),
+      AudioCompanionAckStatusRejected);
+  // Nothing to read
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x56, AudioCompanionDualMicOpRead, 0, TEST_CLIP_ID, 0, 100),
+      AudioCompanionAckStatusBadState);
+}
+
+PBL_TEST(audio_companion, dictation_ends_a_dual_mic_clip_and_what_it_had_is_kept) {
+  prv_start_recording_after_boot_for(false);
+  prv_dual_mic_request(0x51, AudioCompanionDualMicOpStart, 2, TEST_CLIP_ID, 0, 0);
+  fake_system_task_callbacks_invoke_pending();
+  prv_feed_dual_frames(20);
+  // A second start waits for the first
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x52, AudioCompanionDualMicOpStart, 2, TEST_CLIP_ID + 1, 0, 0),
+      AudioCompanionAckStatusBadState);
+
+  pbl_test_assert(prv_other_takes_mic(MicClientVoiceDictation));
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientVoiceDictation);
+  const AudioCompanionDualMicStateMsg state = prv_last_dual_mic_state();
+  pbl_test_assert_eq(state.phase, AudioCompanionDualMicPhaseReady);
+  pbl_test_assert_eq(state.detail, AudioCompanionDualMicDetailMicTaken);
+  pbl_test_assert_eq(state.total_bytes, 20 * TEST_DUAL_FRAME * sizeof(int16_t));
+  mic_manager_release(MicClientVoiceDictation);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientBackground);
+}
+
+PBL_TEST(audio_companion, dual_mic_failures_give_everything_back) {
+  prv_start_recording_after_boot_for(false);
+  pbl_test_assert(!fake_ram_in_use());
+
+  // The memory will not power on: the recording never notices.
+  fake_ram_set_get_result(-1);
+  prv_dual_mic_request(0x51, AudioCompanionDualMicOpStart, 1, TEST_CLIP_ID, 0, 0);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(prv_last_dual_mic_state().phase, AudioCompanionDualMicPhaseFailed);
+  pbl_test_assert_eq(prv_last_dual_mic_state().detail, AudioCompanionDualMicDetailNoMemory);
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientBackground);
+  fake_ram_set_get_result(0);
+
+  // A microphone that never delivers is given up on, and the recording gets it back.
+  prv_dual_mic_request(0x52, AudioCompanionDualMicOpStart, 1, TEST_CLIP_ID, 0, 0);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert(fake_ram_in_use());
+  for (int i = 0; i < 20 && mic_manager_get_owner() == MicClientDualMicTest; i++) {
+    stub_new_timer_invoke(1);
+    fake_system_task_callbacks_invoke_pending();
+  }
+  pbl_test_assert_eq(prv_last_dual_mic_state().phase, AudioCompanionDualMicPhaseFailed);
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientBackground);
+  pbl_test_assert(!fake_ram_in_use());
+}
+
+PBL_TEST(audio_companion, dual_mic_clip_is_erased_when_no_longer_wanted) {
+  prv_start_recording_after_boot_for(false);
+  prv_record_dual_clip(1);
+  pbl_test_assert(fake_ram_in_use());
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x52, AudioCompanionDualMicOpDiscard, 0, TEST_CLIP_ID, 0, 0),
+      AudioCompanionAckStatusOk);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert(!fake_ram_in_use());
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x53, AudioCompanionDualMicOpRead, 0, TEST_CLIP_ID, 0, 100),
+      AudioCompanionAckStatusBadState);
+
+  // Switching recording off stops a clip being recorded, and erases it.
+  prv_dual_mic_request(0x54, AudioCompanionDualMicOpStart, 1, TEST_CLIP_ID, 0, 0);
+  fake_system_task_callbacks_invoke_pending();
+  prv_feed_dual_frames(5);
+  audio_companion_set_enabled(false);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert(!s_mic_running);
+  pbl_test_assert(!fake_ram_in_use());
+}
+
+PBL_TEST(audio_companion, dual_mic_transfer_backs_off_and_gives_up_on_a_full_link) {
+  prv_start_recording_after_boot_for(false);
+  prv_record_dual_clip(1);
+  prv_dual_mic_request(0x52, AudioCompanionDualMicOpRead, 0, TEST_CLIP_ID, 0, TEST_CLIP_BYTES(1));
+  s_data_count = 0;
+  s_notify_data_succeeds = false;
+  stub_new_timer_invoke(1);
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MIN);
+  int fired = 1;
+  while (s_response_time_state == PBL_BT_RESPONSE_TIME_MIN && fired < 500) {
+    stub_new_timer_invoke(1);
+    fake_system_task_callbacks_invoke_pending();
+    fired++;
+  }
+  // It ends, and the link is given back rather than kept quick for nobody.
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+  // The clip is still there to ask for again.
+  s_notify_data_succeeds = true;
+  pbl_test_assert_eq(
+      prv_dual_mic_request(0x53, AudioCompanionDualMicOpRead, 0, TEST_CLIP_ID, 0, 1000),
+      AudioCompanionAckStatusOk);
+}
+#endif

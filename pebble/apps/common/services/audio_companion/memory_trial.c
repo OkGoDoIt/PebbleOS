@@ -6,6 +6,7 @@
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
 
+#include <pebble/services/audio_companion/dual_mic_test.h>
 #include <pebble/services/audio_companion/memory_trial.h>
 #include <pebble/services/audio_companion/spool.h>
 #include <pebble/services/time.h>
@@ -38,6 +39,12 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 _Static_assert(AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES + AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES <=
                    AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET,
                "the memory trial would write over the spool");
+
+#if defined(CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST) && !defined(UNITTEST)
+_Static_assert(AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES + AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES <=
+                   DUAL_MIC_TEST_EXTRAM_OFFSET,
+               "the memory trial would write over a two-microphone clip");
+#endif
 
 //! What the spool adds to each frame (spool.c's record header), so the trial writes at its rate.
 #define RECORD_OVERHEAD_BYTES (14U)

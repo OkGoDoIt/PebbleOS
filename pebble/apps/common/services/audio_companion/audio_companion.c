@@ -8,6 +8,7 @@
 #endif
 
 #include <pebble/services/audio_companion/auth.h>
+#include <pebble/services/audio_companion/dual_mic_test.h>
 #include <pebble/services/audio_companion/memory_trial.h>
 #include <pebble/services/audio_companion/reboot_trace.h>
 #include <pebble/services/audio_companion/spool.h>
@@ -515,6 +516,9 @@ static struct pbl_delayed_work s_drain_timer = PBL_DELAYED_WORK_INITIALIZER(prv_
 static struct pbl_delayed_work s_catch_up_timer =
     PBL_DELAYED_WORK_INITIALIZER(prv_catch_up_timer_cb);
 static bool s_catch_up_burst;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+static bool s_dual_mic_transfer; //!< a two-microphone clip is being read out
+#endif
 //! Notifications this drain slice may send; ramps up under backlog, collapses on backpressure.
 static uint32_t s_drain_burst_cap = DRAIN_MAX_BATCHES_PER_CALL;
 static bool s_drain_cb_pending; //!< a drain callback is queued; coalesces drain posts
@@ -1334,6 +1338,12 @@ static void prv_update_ble_responsiveness_locked(void) {
     state = PBL_BT_RESPONSE_TIME_MIN;
     period = PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS;
   }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+  if (s_dual_mic_transfer) {
+    state = PBL_BT_RESPONSE_TIME_MIN;
+    period = PBL_BT_RESPONSE_TIME_FOREVER; // the end of the transfer takes it back
+  }
+#endif
   if (state != s_response_state_desired || period != s_response_period_desired) {
     s_response_state_desired = state;
     s_response_period_desired = period;
@@ -3944,6 +3954,30 @@ static void prv_handle_checkpoint_locked(const AudioCompanionCheckpointMsg *chec
   }
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+//! Whether a two-microphone clip may be recorded now: background audio is on, nothing more
+//! important needs the watch or the microphone, and the battery is not low.
+static bool prv_dual_mic_allowed_locked(void) {
+  if (!s_enabled || s_error || s_low_battery || s_mic_conflict_active) {
+    return false;
+  }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
+  if (prv_ptt_capturing_locked()) {
+    return false;
+  }
+#endif
+  return (s_runlevel == RunLevel_Normal) || (s_runlevel == RunLevel_Stationary);
+}
+
+void audio_companion_set_dual_mic_transfer(bool active) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  s_dual_mic_transfer = active;
+  prv_update_ble_responsiveness_locked();
+  pbl_mutex_unlock(&s_lock);
+  prv_apply_ble_responsiveness();
+}
+#endif
+
 static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
   switch (msg->msg_id) {
     case AudioCompanionCtrlMsgIdAuthRequest:
@@ -3965,6 +3999,9 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
         prv_ptt_receiver_gone_locked();
         watch_actions_receiver_gone();
+#endif
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+        dual_mic_test_erase();
 #endif
         prv_reevaluate_locked();
       } else {
@@ -4060,6 +4097,17 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
       }
       break;
     }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+    case AudioCompanionCtrlMsgIdDualMicTest:
+      if (!s_session.authorized) {
+        prv_send_error_locked(AudioCompanionErrorCodeUnauthorized, 0);
+        break;
+      }
+      prv_send_ack_locked(
+          msg->dual_mic_test.request_token,
+          dual_mic_test_handle_request(&msg->dual_mic_test, prv_dual_mic_allowed_locked()));
+      break;
+#endif
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MUSE
     case AudioCompanionCtrlMsgIdMuseSetupOpen:
       if (!s_session.authorized) {
@@ -4269,6 +4317,9 @@ static void prv_disconnect_system_task_cb(void *data) {
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
   prv_ptt_receiver_gone_locked();
 #endif
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+  dual_mic_test_link_lost();
+#endif
   prv_reevaluate_locked();
   pbl_mutex_unlock(&s_lock);
   prv_apply_pending();
@@ -4332,6 +4383,9 @@ void audio_companion_fill_info(uint8_t *buf, size_t *length_in_out) {
                   AUDIO_COMPANION_CAPABILITY_WATCH_ACTIONS |
                   AUDIO_COMPANION_CAPABILITY_ANSWER_RESTART | AUDIO_COMPANION_CAPABILITY_FOLLOW_UP |
                   AUDIO_COMPANION_CAPABILITY_CONVERSATION;
+#endif
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+  capabilities |= AUDIO_COMPANION_CAPABILITY_DUAL_MIC_TEST;
 #endif
   const AudioCompanionInfo info = {
     .info_version = 2,
@@ -4659,6 +4713,11 @@ void audio_companion_apply_enabled(bool enabled) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_enabled != enabled) {
     s_enabled = enabled;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+    if (!enabled) {
+      dual_mic_test_erase();
+    }
+#endif
     prv_reevaluate_locked();
   }
   pbl_mutex_unlock(&s_lock);
@@ -4677,6 +4736,11 @@ void audio_companion_set_runlevel(RunLevel runlevel) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_runlevel != runlevel) {
     s_runlevel = runlevel;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+    if (runlevel != RunLevel_Normal && runlevel != RunLevel_Stationary) {
+      dual_mic_test_erase();
+    }
+#endif
     // The stillness clock the verdict's bar relaxes on. Uptime is whole seconds, so a boot-time
     // entry is nudged off zero, which means "not stationary".
     s_stationary_since_ms = (runlevel == RunLevel_Stationary) ? PBL_MAX(prv_uptime_ms(), 1u) : 0;
@@ -4958,6 +5022,9 @@ void audio_companion_forget_receiver(void) {
     watch_actions_receiver_gone();
 #endif
   }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+  dual_mic_test_erase();
+#endif
   memset(s_session.receiver_id, 0, sizeof(s_session.receiver_id));
   prv_reevaluate_locked();
   pbl_mutex_unlock(&s_lock);
