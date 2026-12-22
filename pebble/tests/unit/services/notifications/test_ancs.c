@@ -606,6 +606,20 @@ PBL_TEST(ancs, alive_check_rejected_warns_user_once) {
   fake_gattc_service_written(ChrControlPoint, 0xA2);
 }
 
+// A notification that comes during the alive check is got after it.
+PBL_TEST(ancs, notification_during_alive_check) {
+  prv_check_ancs_alive();
+  s_num_requested_notif_attributes = 0;
+  prv_send_notification((uint8_t *)&s_complete_dict);
+  pbl_test_assert_eq(prv_get_queue_depth(), 1);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 0);
+
+  fake_gattc_service_written(ChrControlPoint, 0xA2);
+
+  pbl_test_assert_eq(prv_get_queue_depth(), 0);
+  pbl_test_assert_eq(fake_kernel_services_notifications_ancs_notifications_count(), 1);
+}
+
 PBL_TEST(ancs, notification_dismissal) {
   NSNotification ns_notification = {
     .event_id = PBL_BT_ANCS_EVENT_REMOVED,

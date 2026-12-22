@@ -243,6 +243,9 @@ static void prv_notif_queue_push_common(NotificationQueueNode *node) {
     s_ancs_client->queue =
         (NotificationQueueNode *)list_prepend((ListNode *)s_ancs_client->queue, (ListNode *)node);
     prv_do_notif_queue_operation();
+  } else if (s_ancs_client->queue == nullptr) {
+    // Busy with something that is not queued, such as the alive check
+    s_ancs_client->queue = node;
   } else {
     list_append((ListNode *)s_ancs_client->queue, (ListNode *)node);
   }
@@ -741,7 +744,9 @@ static bool prv_handle_notif_attrs(ClientEvent *event) {
     if (prv_is_invalid_param(event->status)) {
       // We got a response so cancel the response wait timer and setup another check.
       prv_ancs_is_alive();
-      prv_reset_and_next();
+      // What is queued was not asked for yet
+      prv_reset_and_idle();
+      prv_notif_queue_next();
     } else if (event->status != 0) {
       PBL_LOG_ERR("Control point error response: %d", event->status);
       prv_handle_alive_check_rejected(event->status);
