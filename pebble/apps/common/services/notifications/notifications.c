@@ -15,7 +15,8 @@
 
 PBL_LOG_MODULE_DECLARE(service_notifications, CONFIG_SERVICE_NOTIFICATIONS_LOG_LEVEL);
 
-PBL_WIRE_CHANNEL_DEFINE(notification_chan);
+// Apps subscribe to it through NotificationService
+PBL_WIRE_USER_CHANNEL_DEFINE(notification_chan);
 
 // Last changes, indexed by sequence number, for subscribers to copy. Sequence numbers fit in the
 // data of a notification next to the kind of change.
