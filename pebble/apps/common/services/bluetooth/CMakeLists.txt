@@ -18,5 +18,6 @@ pbl_library_sources_ifdef(CONFIG_BT_SERVICE_BAS battery_level.c)
 pbl_library_sources_ifdef(CONFIG_SERVICE_BLUETOOTH_HANDSFREE handsfree.c)
 pbl_library_sources_ifdef(CONFIG_SETTINGS bt_settings.c)
 pbl_library_sources_ifdef(CONFIG_SHELL shell.c)
+pbl_library_sources_ifdef(CONFIG_SERVICE_BLUETOOTH_LCPU_STALLS lcpu_stalls.c)
 
 pbl_library_sources_ifdef(CONFIG_BT_GATT_SERVER service_changed.c)
