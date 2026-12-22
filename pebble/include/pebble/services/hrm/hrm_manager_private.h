@@ -150,6 +150,10 @@ struct HRMManagerState {
   struct pbl_mutex accel_data_lock;
   /** Accelerometer samples for the driver. */
   HRMAccelData accel_data;
+  /** Accelerometer updates handled since the last hourly log. */
+  uint32_t accel_updates;
+  /** Accelerometer samples given to the front end since the last hourly log. */
+  uint32_t accel_samples;
 
   /** Battery state subscription, to track the charger. */
   struct pbl_wire_subscriber charger_subscriber;
@@ -171,6 +175,10 @@ struct HRMManagerState {
    * Tick count when the sensor, or the current optical path, was turned on; 0 while off.
    */
   uint64_t sensor_on_since_ticks;
+  /** Sensor on-time since the last hourly log, up to @ref sensor_on_logged_ticks, in ticks. */
+  uint64_t sensor_on_ticks;
+  /** Tick count from which the current on-time is not in @ref sensor_on_ticks yet. */
+  uint64_t sensor_on_logged_ticks;
   /** The unserved timeout warning was logged during this on-time. */
   bool unserved_timeout_logged;
 
