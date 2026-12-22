@@ -3134,6 +3134,16 @@ static void prv_power_save_listen_timer_cb(struct pbl_work *work) {
 //! have gone, the runlevel may have changed), and prv_apply_pending() does the start with s_lock
 //! released, which is the only safe lock order.
 static void prv_capture_retry_system_task_cb(void *data) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+  if (mic_manager_get_owner() == MicClientDualMicTest) {
+    // A clip begun while a still watch had the mic off: asking again would be refused, and tell
+    // the receiver so every second. The manager says when the clip is over.
+    pbl_mutex_lock(&s_lock, PBL_FOREVER);
+    prv_arm_capture_retry_locked();
+    pbl_mutex_unlock(&s_lock);
+    return;
+  }
+#endif
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_state != AudioCompanionServiceStatePausedConflict || s_mic_conflict_active) {
     // Either we recovered by another route, or dictation is genuinely holding the mic and owns

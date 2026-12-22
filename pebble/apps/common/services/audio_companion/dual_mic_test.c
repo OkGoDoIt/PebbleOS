@@ -38,9 +38,10 @@ _Static_assert(DUAL_MIC_TEST_EXTRAM_OFFSET + CLIP_MAX_BYTES <= AUDIO_COMPANION_E
 
 //! A slice leaves room in the Bluetooth packet pool (24 blocks, of which data may not take the
 //! last 8) for the recording's own drain.
-#define SEND_PER_SLICE  (8U)
-#define SEND_PERIOD_MS  (100)
-#define SEND_REFUSED_MS (300)
+#define SEND_PER_SLICE (8U)
+#define SEND_PERIOD_MS (100)
+//! A link that is full goes to the recording first: its drain comes round every 400 ms.
+#define SEND_REFUSED_MS (1000)
 //! A window the link will not take is dropped; the receiver asks for what is missing.
 #define SEND_GIVE_UP_REFUSALS (40U)
 
@@ -67,9 +68,12 @@ static bool s_link_quick;
 
 static void prv_send_timer_cb(struct pbl_work *work);
 static void prv_limit_timer_cb(struct pbl_work *work);
+static void prv_erase_work_cb(struct pbl_work *work);
 static struct pbl_delayed_work s_send_timer = PBL_DELAYED_WORK_INITIALIZER(prv_send_timer_cb);
 //! Bounds a recording, then how long its clip is kept.
 static struct pbl_delayed_work s_limit_timer = PBL_DELAYED_WORK_INITIALIZER(prv_limit_timer_cb);
+//! Not a posted call: the service erases with its lock held, and a post can wait for a free slot.
+static struct pbl_delayed_work s_erase_work = PBL_DELAYED_WORK_INITIALIZER(prv_erase_work_cb);
 
 static void prv_set_link_quick(bool quick) {
   if (s_link_quick != quick) {
@@ -237,7 +241,7 @@ static void prv_start(void *unused) {
   prv_send_state(NULL);
 }
 
-static void prv_erase(void *unused) {
+static void prv_erase(void) {
   mic_manager_release(MicClientDualMicTest);
   pbl_mutex_lock(&s_test_lock, PBL_FOREVER);
   s_start_pending = false;
@@ -260,8 +264,12 @@ static void prv_limit_timer_cb(struct pbl_work *work) {
   if (recording) {
     prv_finish(NULL);
   } else {
-    prv_erase(NULL);
+    prv_erase();
   }
+}
+
+static void prv_erase_work_cb(struct pbl_work *work) {
+  prv_erase();
 }
 
 static void prv_send_timer_cb(struct pbl_work *work) {
@@ -296,6 +304,10 @@ static void prv_send_timer_cb(struct pbl_work *work) {
     } else {
       s_send_refusals = 0;
       s_send_offset += length;
+      if (i == 0) {
+        // Still being read, however long one read takes
+        pbl_delayed_work_reschedule(&pbl_sys_workq, &s_limit_timer, PBL_MSEC(KEEP_MS));
+      }
     }
     more = s_send_offset < s_send_end;
     pbl_mutex_unlock(&s_test_lock);
@@ -329,6 +341,7 @@ uint8_t dual_mic_test_handle_request(const AudioCompanionDualMicTestMsg *msg, bo
         status = AudioCompanionAckStatusBusy;
         break;
       }
+      pbl_delayed_work_cancel(&s_limit_timer); // it was the last clip's
       prv_forget_locked();
       s_start_pending = true;
       s_clip_id = msg->clip_id;
@@ -364,8 +377,10 @@ uint8_t dual_mic_test_handle_request(const AudioCompanionDualMicTestMsg *msg, bo
     case AudioCompanionDualMicOpDiscard:
       if (busy) {
         status = AudioCompanionAckStatusBadState;
-      } else if (!pbl_sys_work_call(prv_erase, NULL)) {
-        status = AudioCompanionAckStatusBusy;
+      } else {
+        // At once, so that a start right behind it is not erased too
+        pbl_delayed_work_cancel(&s_limit_timer);
+        prv_forget_locked();
       }
       break;
     default:
@@ -386,15 +401,19 @@ void dual_mic_test_erase(void) {
   pbl_mutex_lock(&s_test_lock, PBL_FOREVER);
   const bool any = s_start_pending || s_holds_ram || (s_phase != AudioCompanionDualMicPhaseNone);
   pbl_mutex_unlock(&s_test_lock);
-  if (any && !pbl_sys_work_call(prv_erase, NULL)) {
-    pbl_delayed_work_reschedule(&pbl_sys_workq, &s_limit_timer, PBL_NO_WAIT);
+  if (any) {
+    pbl_delayed_work_reschedule(&pbl_sys_workq, &s_erase_work, PBL_NO_WAIT);
   }
 }
 
 #ifdef UNITTEST
 void dual_mic_test_reset(void) {
-  prv_erase(NULL);
+  prv_erase();
   s_link_quick = false;
   s_finish_pending = false;
+}
+
+struct pbl_delayed_work *dual_mic_test_get_send_timer(void) {
+  return &s_send_timer;
 }
 #endif

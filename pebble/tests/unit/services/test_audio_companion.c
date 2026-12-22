@@ -549,6 +549,7 @@ bool mic_source_start(MicDataHandlerCB data_handler, void *context, int16_t *aud
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
 void dual_mic_test_reset(void);
+struct pbl_delayed_work *dual_mic_test_get_send_timer(void);
 
 static int16_t *s_dual_mic_buffer;
 static size_t s_dual_mic_buffer_len;
@@ -5718,6 +5719,11 @@ PBL_TEST(audio_companion, external_spool_keeps_capturing_an_hour_away) {
 static uint8_t s_expected_clip[TEST_CLIP_BYTES(2)];
 static uint32_t s_expected_clip_bytes;
 
+static void prv_run_soonest_timer(void) {
+  stub_new_timer_invoke(1);
+  fake_system_task_callbacks_invoke_pending();
+}
+
 static uint8_t prv_dual_mic_ack(uint8_t token) {
   const CapturedNotification *ack = prv_last_control_msg(AudioCompanionCtrlMsgIdAck);
   pbl_test_assert(ack);
@@ -5999,9 +6005,63 @@ PBL_TEST(audio_companion, dual_mic_clip_is_erased_when_no_longer_wanted) {
   fake_system_task_callbacks_invoke_pending();
   prv_feed_dual_frames(5);
   audio_companion_set_enabled(false);
-  fake_system_task_callbacks_invoke_pending();
+  prv_run_soonest_timer();
   pbl_test_assert(!s_mic_running);
   pbl_test_assert(!fake_ram_in_use());
+}
+
+PBL_TEST(audio_companion, dual_mic_start_right_behind_a_discard_still_records) {
+  prv_start_recording_after_boot_for(false);
+  prv_record_dual_clip(1);
+  // Both are handled before anything they queued runs
+  const AudioCompanionDualMicTestMsg discard = {
+    .msg_id = AudioCompanionCtrlMsgIdDualMicTest,
+    .request_token = 0x52,
+    .operation = AudioCompanionDualMicOpDiscard,
+    .clip_id = TEST_CLIP_ID,
+  };
+  const AudioCompanionDualMicTestMsg start = {
+    .msg_id = AudioCompanionCtrlMsgIdDualMicTest,
+    .request_token = 0x53,
+    .operation = AudioCompanionDualMicOpStart,
+    .seconds = 1,
+    .clip_id = TEST_CLIP_ID + 1,
+  };
+  audio_companion_handle_control_write((const uint8_t *)&discard, sizeof(discard));
+  audio_companion_handle_control_write((const uint8_t *)&start, sizeof(start));
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientDualMicTest);
+  prv_feed_dual_frames(TEST_FRAMES_A_SECOND);
+  pbl_test_assert_eq(prv_last_dual_mic_state().phase, AudioCompanionDualMicPhaseReady);
+  pbl_test_assert_eq(prv_last_dual_mic_state().clip_id, TEST_CLIP_ID + 1);
+}
+
+PBL_TEST(audio_companion, a_still_watch_does_not_nag_for_the_mic_during_a_dual_mic_clip) {
+  audio_companion_set_enabled(true);
+  audio_companion_set_silence_mode(AudioCompanionSilenceModeLight);
+  prv_subscribe(true, true);
+  prv_authenticate();
+  prv_feed_silence_frames(1005);
+  audio_companion_set_runlevel(RunLevel_Stationary);
+  pbl_test_assert_eq(audio_companion_get_state(), AudioCompanionServiceStatePausedPowerSave);
+  pbl_test_assert(!s_mic_running); // nothing to take the mic from
+  prv_dual_mic_request(0x51, AudioCompanionDualMicOpStart, 1, TEST_CLIP_ID, 0, 0);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientDualMicTest);
+
+  // The wrist moves: the recorder wants the mic and is refused once
+  audio_companion_set_runlevel(RunLevel_Normal);
+  fake_system_task_callbacks_invoke_pending();
+  s_control_count = 0;
+  for (int i = 0; i < 5; i++) {
+    stub_new_timer_fire(audio_companion_test_get_capture_retry_timer());
+    fake_system_task_callbacks_invoke_pending();
+  }
+  pbl_test_assert_eq(prv_count_control_msgs(AudioCompanionCtrlMsgIdStateChanged), 0);
+
+  prv_feed_dual_frames(TEST_FRAMES_A_SECOND);
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientBackground);
+  pbl_test_assert_eq(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
 }
 
 PBL_TEST(audio_companion, dual_mic_transfer_backs_off_and_gives_up_on_a_full_link) {
@@ -6010,13 +6070,12 @@ PBL_TEST(audio_companion, dual_mic_transfer_backs_off_and_gives_up_on_a_full_lin
   prv_dual_mic_request(0x52, AudioCompanionDualMicOpRead, 0, TEST_CLIP_ID, 0, TEST_CLIP_BYTES(1));
   s_data_count = 0;
   s_notify_data_succeeds = false;
-  stub_new_timer_invoke(1);
+  TimerID send = dual_mic_test_get_send_timer();
+  pbl_test_assert(stub_new_timer_fire(send));
   pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MIN);
-  int fired = 1;
-  while (s_response_time_state == PBL_BT_RESPONSE_TIME_MIN && fired < 500) {
-    stub_new_timer_invoke(1);
-    fake_system_task_callbacks_invoke_pending();
-    fired++;
+  // Refused, it waits past the recording's own turn on the link, which comes every 400 ms
+  pbl_test_assert_eq(stub_new_timer_timeout(send), 1000);
+  for (int i = 0; i < 50 && stub_new_timer_fire(send); i++) {
   }
   // It ends, and the link is given back rather than kept quick for nobody.
   pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
