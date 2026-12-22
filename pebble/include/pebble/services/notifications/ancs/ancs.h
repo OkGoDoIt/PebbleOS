@@ -21,6 +21,7 @@ typedef enum {
   ANCSClientStateRequestedApp,
   ANCSClientStateAliveCheck,
   ANCSClientStateRetrying,
+  ANCSClientStateCheckRemovals,
 } ANCSClientState;
 
 //! Notified, with no data, when the session ends or ANCS is found to be unusable.

@@ -1521,3 +1521,35 @@ PBL_TEST(notification_window, huge_paging) {
   prv_prepare_canvas_and_render_notification_windows(2 /* num_down_scrolls */);
   FAKE_GRAPHICS_CONTEXT_CHECK_DEST_BITMAP_FILE();
 }
+
+static void prv_dismiss_from_phone(const Uuid *id) {
+  notification_window_handle_notification(&(PebbleSysNotificationEvent){
+    .type = NotificationActedUpon,
+    .notification_id = *id,
+  });
+}
+
+// The phone tells that the open notification went, or it was found to be gone on reconnecting.
+PBL_TEST(notification_window, open_notification_dismissed_from_phone) {
+  Uuid open = {0x01};
+  Uuid other = {0x02};
+  s_test_data = s_long_banner_data;
+  notification_window_init(true /* is_modal */);
+  notifications_presented_list_add(&open, NotificationMobile);
+  notifications_presented_list_add(&other, NotificationMobile);
+  notifications_presented_list_set_current(&open);
+  window_set_on_screen(&s_notification_window_data.window, true, true);
+  swap_layer_reload_data(&s_notification_window_data.swap_layer);
+
+  // Not one of those shown
+  prv_dismiss_from_phone(&(Uuid){0x03});
+  pbl_test_assert(uuid_equal(notifications_presented_list_current(), &open));
+
+  prv_dismiss_from_phone(&open);
+  pbl_test_assert_eq(notifications_presented_list_count(), 1);
+  pbl_test_assert(uuid_equal(notifications_presented_list_current(), &other));
+  pbl_test_assert(swap_layer_get_current_layout(&s_notification_window_data.swap_layer) != nullptr);
+
+  prv_dismiss_from_phone(&other);
+  pbl_test_assert_eq(notifications_presented_list_count(), 0);
+}

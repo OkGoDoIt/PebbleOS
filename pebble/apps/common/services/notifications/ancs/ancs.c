@@ -26,6 +26,7 @@
 #include <pebble/core/event_loop.h>
 #include <pebble/services/evented_timer.h>
 #include <pebble/services/notifications/ancs/ancs.h>
+#include <pebble/services/notifications/ancs/ancs_missed_removals.h>
 #include <pebble/services/notifications/ancs/ancs_notifications.h>
 
 PBL_LOG_MODULE_DECLARE(service_notifications, CONFIG_SERVICE_NOTIFICATIONS_LOG_LEVEL);
@@ -41,9 +42,11 @@ PBL_T_STATIC void prv_check_ancs_alive(void);
 
 static void prv_perform_action(uint32_t notification_uid, enum pbl_bt_ancs_action action);
 
-static void prv_op_timeout_start(void);
+static void prv_op_timeout_start(uint32_t seconds);
 
 static void prv_op_timeout_stop(void);
+
+static void prv_ask_about_missed_removals(void);
 
 // -----------------------------------------------------------------------------
 // Static variables
@@ -63,6 +66,11 @@ static void prv_op_timeout_stop(void);
 // Bound the wait for a Control Point response so a lost reply can't wedge the
 // in-flight queue head forever (which blocks every later notification).
 #define ANCS_OP_RESPONSE_TIMEOUT_SECONDS 10
+
+// For questions about missed removals: longer than the 30 s after which the stack takes a peer that
+// does not answer a write for gone. Given up earlier, a late answer would be taken for that of the
+// next request, which can't be written before it anyway.
+#define ANCS_QUESTION_TIMEOUT_SECONDS 35
 
 //! The attributes asked for of a notification. Phones that know no action labels answer
 //! without them.
@@ -152,6 +160,8 @@ typedef struct ANCSClient {
   uint8_t consecutive_busy_alive_checks;
   // Consecutive alive checks whose Control Point write iOS rejected.
   uint8_t consecutive_rejected_alive_checks;
+  //! The notification asked about, in ANCSClientStateCheckRemovals.
+  uint32_t checked_uid;
 } ANCSClient;
 
 static ANCSClient *s_ancs_client;
@@ -169,7 +179,7 @@ static bool prv_can_transition_state(ANCSClientState new_state) {
       return (new_state == ANCSClientStateRequestedNotification ||
               new_state == ANCSClientStateRetrying ||
               new_state == ANCSClientStatePerformingAction ||
-              new_state == ANCSClientStateAliveCheck);
+              new_state == ANCSClientStateAliveCheck || new_state == ANCSClientStateCheckRemovals);
     case ANCSClientStateRequestedNotification:
       return (new_state == ANCSClientStateRequestedApp || new_state == ANCSClientStateRetrying ||
               new_state == ANCSClientStateIdle);
@@ -178,6 +188,8 @@ static bool prv_can_transition_state(ANCSClientState new_state) {
     case ANCSClientStateRequestedApp:
       return (new_state == ANCSClientStateIdle);
     case ANCSClientStateAliveCheck:
+      return (new_state == ANCSClientStateIdle);
+    case ANCSClientStateCheckRemovals:
       return (new_state == ANCSClientStateIdle);
     case ANCSClientStateRetrying:
       return (new_state == ANCSClientStateRequestedNotification ||
@@ -328,6 +340,7 @@ static void prv_notif_queue_next(void) {
 
   if (s_ancs_client->queue == nullptr) {
     // empty
+    prv_ask_about_missed_removals();
     return;
   }
 
@@ -376,6 +389,7 @@ static void prv_reset_and_next(void) {
 }
 
 static void prv_reset_and_flush(void) {
+  ancs_missed_removals_stop();
   prv_reset_and_idle();
   prv_notif_queue_reset();
 }
@@ -398,6 +412,14 @@ static void prv_op_timeout_launcher_task_cb(void *unused) {
     return;
   }
   prv_op_timeout_stop();
+  // A late answer could be taken for that of a question
+  ancs_missed_removals_stop();
+  if (s_ancs_client->state == ANCSClientStateCheckRemovals) {
+    // What is queued was not asked for yet
+    prv_reset_and_idle();
+    prv_notif_queue_next();
+    return;
+  }
   PBL_LOG_WRN("ANCS op timed out (state=%d, uid=%" PRIu32 "); dropping stuck head",
               s_ancs_client->state, s_ancs_client->queue ? s_ancs_client->queue->uid : 0);
   // Drop the wedged head so the queue keeps draining.
@@ -415,13 +437,12 @@ static void prv_op_timeout_stop(void) {
   }
 }
 
-static void prv_op_timeout_start(void) {
+static void prv_op_timeout_start(uint32_t seconds) {
   if (!s_ancs_client) {
     return;
   }
   prv_op_timeout_stop();
-  pbl_wallclock_work_start(&pbl_sys_workq_high, &s_ancs_client->op_timeout_work, 1,
-                           ANCS_OP_RESPONSE_TIMEOUT_SECONDS);
+  pbl_wallclock_work_start(&pbl_sys_workq_high, &s_ancs_client->op_timeout_work, 1, seconds);
 }
 
 // -----------------------------------------------------------------------------
@@ -512,6 +533,8 @@ static void prv_resubscribe_to_ancs(void) {
   }
 
   PBL_LOG_INFO("Re-subscribing to ANCS characteristics");
+
+  ancs_missed_removals_begin(prv_ask_about_missed_removals);
 
   // iOS may have silently dropped its subscription state (e.g. during a PPoGATT reset): write
   // the CCCDs again, off first.
@@ -701,7 +724,7 @@ static void prv_handle_app_attrs(const ClientEvent *event) {
 
 static void prv_get_app_attributes(const struct pbl_bt_ancs_attr *app_id) {
   prv_set_state(ANCSClientStateRequestedApp);
-  prv_op_timeout_start();
+  prv_op_timeout_start(ANCS_OP_RESPONSE_TIMEOUT_SECONDS);
 
   const int rc = pbl_bt_ancs_client_get_app_attrs(&s_client, app_id->value, app_id->len,
                                                   s_app_attr_reqs, PBL_ARRAY_SIZE(s_app_attr_reqs));
@@ -715,13 +738,48 @@ static void prv_get_app_attributes(const struct pbl_bt_ancs_attr *app_id) {
 }
 
 // -----------------------------------------------------------------------------
+// Notifications removed while disconnected
+
+//! Asks the next question, once there is nothing else to do.
+static void prv_ask_about_missed_removals(void) {
+  uint32_t uid;
+  if (s_ancs_client->state != ANCSClientStateIdle || s_ancs_client->queue != nullptr ||
+      !ancs_missed_removals_get_next_question(&uid)) {
+    return;
+  }
+
+  prv_set_state(ANCSClientStateCheckRemovals);
+  s_ancs_client->checked_uid = uid;
+  prv_op_timeout_start(ANCS_QUESTION_TIMEOUT_SECONDS);
+
+  const int rc = pbl_bt_ancs_client_get_notif_attrs(&s_client, uid,
+                                                    &s_notif_attr_reqs[ANCS_NOTIF_ATTR_DATE], 1);
+  if (rc != 0) {
+    PBL_LOG_DBG("Control point write error: %d", rc);
+    ancs_missed_removals_stop();
+    prv_reset_and_idle();
+  }
+}
+
+static void prv_handle_removal_answer(const ClientEvent *event) {
+  if (event->uid != s_ancs_client->checked_uid) {
+    return;
+  }
+
+  // The date is the only attribute asked for
+  ancs_missed_removals_handle_answer(event->uid, event->status, event->attrs[0]);
+  prv_reset_and_idle();
+  prv_notif_queue_next();
+}
+
+// -----------------------------------------------------------------------------
 // Get Notification Attributes request
 
 static void prv_get_notification_attributes(uint32_t uid) {
   bool retrying = (s_ancs_client->state == ANCSClientStateRetrying);
   prv_set_state(ANCSClientStateRequestedNotification);
   // Arm before the request so completion/failure can cancel it.
-  prv_op_timeout_start();
+  prv_op_timeout_start(ANCS_OP_RESPONSE_TIMEOUT_SECONDS);
 
   const int rc = pbl_bt_ancs_client_get_notif_attrs(&s_client, uid, s_notif_attr_reqs,
                                                     PBL_ARRAY_SIZE(s_notif_attr_reqs));
@@ -755,6 +813,11 @@ static bool prv_handle_notif_attrs(ClientEvent *event) {
     return false;
   }
 
+  if (s_ancs_client->state == ANCSClientStateCheckRemovals) {
+    prv_handle_removal_answer(event);
+    return false;
+  }
+
   if (s_ancs_client->state != ANCSClientStateRequestedNotification ||
       s_ancs_client->queue == nullptr || s_ancs_client->queue->uid != event->uid) {
     return false;
@@ -779,6 +842,7 @@ static bool prv_handle_notif_attrs(ClientEvent *event) {
   }
 
   s_ancs_client->notif_attrs = event;
+  ancs_missed_removals_handle_date(event->uid, event->attrs[ANCS_NOTIF_ATTR_DATE]);
 
   const struct pbl_bt_ancs_attr *app_id = event->attrs[ANCS_NOTIF_ATTR_APP_ID];
   const struct pbl_bt_ancs_attr *app_name = ancs_app_name_storage_get(app_id);
@@ -815,6 +879,8 @@ static void prv_handle_subscribed(enum pbl_bt_ancs_source source, int error) {
       prv_ancs_is_alive_start_tracking();
       prv_start_post_connection_ignore_window();
       s_session_active = true;
+    } else {
+      ancs_missed_removals_handle_subscribed();
     }
   } else {
     PBL_LOG_ERR("Failed to subscribe source: %u (error=%d)", source, error);
@@ -835,6 +901,8 @@ static void prv_handle_service_discovered(void) {
   prv_ancs_is_alive_stop_timer();
 
   s_ancs_client->discovered = true;
+
+  ancs_missed_removals_begin(prv_ask_about_missed_removals);
 
   // Subscribe to the Data Source, then to the Notification Source. Reject the service
   // if subscribing fails instead of asserting.
@@ -859,6 +927,8 @@ static void prv_handle_notification(const struct pbl_bt_ancs_notif *notif) {
   PBL_LOG_VERBOSE("> CategoryID: <%d>", notif->category);
   PBL_LOG_VERBOSE("> CategoryCount: <%d>", notif->category_count);
   PBL_LOG_VERBOSE("> NotificationUID: <%" PRIu32 ">", notif->uid);
+
+  ancs_missed_removals_handle_notification(notif);
 
   // Handle the EventID
   switch (notif->event) {
@@ -913,7 +983,7 @@ static void prv_perform_action(uint32_t notification_uid, enum pbl_bt_ancs_actio
 
   PBL_LOG_DBG("Taking action <%u> upon UID: %" PRIu32, action, notification_uid);
 
-  prv_op_timeout_start();
+  prv_op_timeout_start(ANCS_OP_RESPONSE_TIMEOUT_SECONDS);
   if (pbl_bt_ancs_client_perform_action(&s_client, notification_uid, action) != 0) {
     prv_reset_and_next();
   }
@@ -1040,6 +1110,7 @@ static void prv_put_client_event(const ClientEvent *template,
   if (atomic_fetch_add(&s_num_client_events, 1) >= CLIENT_EVENTS_MAX &&
       template->type == ClientEventNotification) {
     atomic_fetch_sub(&s_num_client_events, 1);
+    ancs_missed_removals_handle_event_lost();
     PBL_LOG_WRN("Dropping ANCS notification");
     return;
   }
@@ -1055,6 +1126,7 @@ static void prv_put_client_event(const ClientEvent *template,
   ClientEvent *event = pbl_malloc(sizeof(*event) + data_size);
   if (event == nullptr) {
     atomic_fetch_sub(&s_num_client_events, 1);
+    ancs_missed_removals_handle_event_lost();
     PBL_LOG_WRN("Dropping ANCS event %d: out of memory", template->type);
     return;
   }

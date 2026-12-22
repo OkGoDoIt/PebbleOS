@@ -40,6 +40,16 @@ pebble_unit_test(test_ancs_notifications_util
     pebble/tests/unit/support/fakes/fake_tz_storage.c
 )
 
+pebble_unit_test(test_ancs_missed_removals
+  MODULES pfs timeline_item time rand
+  SOURCES
+    pebble/apps/common/services/notifications/ancs/ancs_missed_removals.c
+    pebble/apps/common/services/notifications/ancs/ancs_notifications_util.c
+    pebble/apps/common/services/notifications/notification_storage.c
+    tests/unit/support/fakes/fake_rtc.c
+    pebble/tests/unit/support/fakes/fake_tz_storage.c
+)
+
 pebble_unit_test(test_ancs_filtering
   MODULES time
   SOURCES
@@ -66,6 +76,7 @@ pebble_unit_test(test_ancs
   SOURCES
     pebble/apps/common/services/notifications/ancs/ancs.c
     pebble/apps/common/services/notifications/ancs/ancs_app_name_storage.c
+    pebble/apps/common/services/notifications/ancs/ancs_missed_removals.c
     subsys/bluetooth/clients/ancs/ancs.c
     tests/unit/support/fakes/fake_gattc_service.c
     pebble/tests/unit/support/fakes/fake_kernel_services_notifications.c
