@@ -75,7 +75,11 @@ bool alerts_preferences_get_notification_dismissal_sync(void) {
   return s_mirroring;
 }
 
-#define LIST_TIMER_ID 1
+#define LIST_TIMER_ID  1
+#define RETRY_TIMER_ID 2
+
+//! Set while a retry waits, with s_block_event_callback.
+static EventedTimerCallback s_retry_timer_cb;
 
 static EventedTimerCallback s_list_timer_cb;
 
@@ -88,14 +92,25 @@ EventedTimerID evented_timer_register(uint32_t timeout_ms, bool repeating,
   }
   if (!s_block_event_callback) {
     callback(callback_data);
+    return EVENTED_TIMER_INVALID_ID;
   }
-  return 0;
+  s_retry_timer_cb = callback;
+  return RETRY_TIMER_ID;
 }
 
 void evented_timer_cancel(EventedTimerID timer) {
   if (timer == LIST_TIMER_ID) {
     s_list_timer_cb = nullptr;
+  } else if (timer == RETRY_TIMER_ID) {
+    s_retry_timer_cb = nullptr;
   }
+}
+
+static void prv_fire_retry_timer(void) {
+  EventedTimerCallback callback = s_retry_timer_cb;
+  s_retry_timer_cb = nullptr;
+  pbl_test_assert(callback != nullptr);
+  callback(nullptr);
 }
 
 static int s_num_ancs_disconnected;
@@ -368,6 +383,7 @@ static int prv_handle_write(uint8_t chr, const uint8_t *buffer, uint16_t length)
 PBL_TEST_SETUP(ancs) {
   s_mirroring = false;
   s_list_timer_cb = nullptr;
+  s_retry_timer_cb = nullptr;
   s_hold_main_calls = false;
   s_held_main_call = nullptr;
   s_block_event_callback = false;
@@ -809,6 +825,50 @@ PBL_TEST(ancs, reset_after_retry) {
   ancs_handle_services_changed();
   fake_gattc_service_discovered(-ENOENT);
   pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+}
+
+// The alive check falls due while a request that failed waits to be made again: it comes after it.
+PBL_TEST(ancs, alive_check_due_during_retry) {
+  s_block_event_callback = true;
+  s_gatt_client_op_write_should_fail_once = true;
+  prv_send_notification((uint8_t *)&s_complete_dict);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateRetrying);
+  prv_is_ancs_alive_launcher_task_cb(nullptr);
+
+  prv_fire_retry_timer();
+
+  pbl_test_assert_eq(fake_kernel_services_notifications_ancs_notifications_count(), 1);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateAliveCheck);
+  fake_gattc_service_written(ChrControlPoint, 0xA2);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+}
+
+// The same, but the request fails again: the check still comes.
+PBL_TEST(ancs, alive_check_due_during_failing_retry) {
+  s_block_event_callback = true;
+  s_gatt_client_op_write_should_fail_unlimited = true;
+  prv_send_notification((uint8_t *)&s_complete_dict);
+  prv_is_ancs_alive_launcher_task_cb(nullptr);
+
+  prv_fire_retry_timer();
+
+  pbl_test_assert_eq(prv_get_queue_depth(), 0);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateAliveCheck);
+  // It could not be written either, so it goes unanswered and recovers from that
+  fake_wallclock_work_advance(1, 5);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+}
+
+// The retry ends with the session: it has nothing to do with what the next one asks.
+PBL_TEST(ancs, retry_does_not_outlast_the_session) {
+  s_block_event_callback = true;
+  s_gatt_client_op_write_should_fail_once = true;
+  prv_send_notification((uint8_t *)&s_complete_dict);
+  pbl_test_assert(s_retry_timer_cb != nullptr);
+
+  ancs_destroy();
+  pbl_test_assert(s_retry_timer_cb == nullptr);
+  ancs_create(1);
 }
 
 // Services of the phone that change leave the session alone if ANCS is still where it was: the

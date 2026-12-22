@@ -149,6 +149,8 @@ typedef struct ANCSClient {
   struct pbl_wallclock_work is_alive_response_work;
   // Watchdog for the in-flight Control Point request.
   struct pbl_wallclock_work op_timeout_work;
+  //! Running in ANCSClientStateRetrying only.
+  EventedTimerID retry_timer;
   //! The attributes of the notification at the head of the queue, once got.
   ClientEvent *notif_attrs;
   NotificationQueueNode *queue;
@@ -366,6 +368,10 @@ PBL_T_STATIC bool prv_queue_contains_uid(uint32_t uid) {
 
 static void prv_reset_and_idle(void) {
   prv_op_timeout_stop();
+  if (s_ancs_client->retry_timer != EVENTED_TIMER_INVALID_ID) {
+    evented_timer_cancel(s_ancs_client->retry_timer);
+    s_ancs_client->retry_timer = EVENTED_TIMER_INVALID_ID;
+  }
   pbl_bt_ancs_client_cancel(&s_client);
   prv_set_state(ANCSClientStateIdle);
   prv_release_attributes();
@@ -374,12 +380,14 @@ static void prv_reset_and_idle(void) {
 }
 
 static void prv_reset_and_retry(void *unused) {
-  if (s_ancs_client == nullptr) {
+  if (s_ancs_client == nullptr || s_ancs_client->state != ANCSClientStateRetrying) {
     return;
   }
+  s_ancs_client->retry_timer = EVENTED_TIMER_INVALID_ID;
 
   prv_release_attributes();
-  prv_notif_queue_next();
+  // Even if an alive check is due: it can only start from Idle, and comes next
+  prv_do_notif_queue_operation();
 }
 
 static void prv_reset_and_next(void) {
@@ -787,11 +795,14 @@ static void prv_get_notification_attributes(uint32_t uid) {
     PBL_LOG_DBG("Control point write error: %d", rc);
     if (retrying) {
       prv_reset_and_flush();
+      // An alive check may be due
+      prv_notif_queue_next();
     } else {
       // Waiting on the retry timer, not a response.
       prv_op_timeout_stop();
       prv_set_state(ANCSClientStateRetrying);
-      evented_timer_register(ANCS_RETRY_TIME_MS, false, prv_reset_and_retry, nullptr);
+      s_ancs_client->retry_timer =
+          evented_timer_register(ANCS_RETRY_TIME_MS, false, prv_reset_and_retry, nullptr);
     }
   }
 }
