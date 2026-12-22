@@ -253,6 +253,26 @@ bool accel_manager_consume_samples(AccelManagerState *state, uint32_t samples, u
                                    bool *more);
 
 /**
+ * @brief Take every sample received so far, without waiting for a full batch.
+ *
+ * Empties the subscription's buffer, whether or not a data callback is pending for it; that
+ * callback then finds no samples. Must be serialized with the handling of the data callback.
+ *
+ * @param state Subscription.
+ * @param[out] out Samples, oldest first.
+ * @param max Capacity of @p out. Later samples are dropped.
+ * @return Number of samples in @p out.
+ */
+uint32_t accel_manager_take_samples(AccelManagerState *state, AccelRawData *out, uint32_t max);
+
+/**
+ * @brief Ask the accelerometer for the samples in its FIFO, without waiting for its batch to fill.
+ *
+ * Subscriptions get them from the high priority system work queue, after this call.
+ */
+void accel_manager_flush(void);
+
+/**
  * @brief Make shake detection sensitive enough to trigger on small movements.
  *
  * Used to leave low power mode as soon as a stationary watch is moved.

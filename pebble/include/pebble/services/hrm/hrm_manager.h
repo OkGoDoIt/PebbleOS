@@ -104,6 +104,9 @@ typedef struct {
 /**
  * @brief Get the accelerometer samples collected since the last release.
  *
+ * Includes those of a batch still filling, so call accel_manager_flush() first for the samples up
+ * to now.
+ *
  * Locks the buffer until hrm_manager_release_accel_data(). For the HRM driver.
  *
  * @return Locked sample buffer.

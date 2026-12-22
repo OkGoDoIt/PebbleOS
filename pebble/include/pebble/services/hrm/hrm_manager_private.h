@@ -102,8 +102,13 @@ typedef struct HRMSubscriberState {
 /** @brief Size of the SysWorkq event storage, in bytes. */
 #define EVENT_STORAGE_SIZE (sizeof(PebbleHRMEvent) * NUM_EVENTS_TO_QUEUE)
 
-/** @brief Accelerometer samples per accelerometer manager update. */
-#define HRM_MANAGER_ACCEL_MANAGER_SAMPLES_PER_UPDATE 4
+/**
+ * @brief Accelerometer samples per accelerometer manager update.
+ *
+ * 1 s at 25 Hz, the fastest front end cadence. The samples are only used when the front end
+ * reports, which also collects a partial batch, so smaller updates only add wakeups.
+ */
+#define HRM_MANAGER_ACCEL_MANAGER_SAMPLES_PER_UPDATE 25
 
 /**
  * @brief Number of driver reports between checks for turning the sensor off.

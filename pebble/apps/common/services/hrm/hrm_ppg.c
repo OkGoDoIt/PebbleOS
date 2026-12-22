@@ -17,6 +17,7 @@
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
 
+#include <pebble/services/accel_manager.h>
 #include <pebble/services/hrm/hrm_manager.h>
 #include <pebble/services/hrm/hrm_ppg.h>
 
@@ -350,6 +351,16 @@ static void prv_batch(const struct pbl_sensor *sensor, const struct pbl_sensor_b
                       void *user_data) {
   const struct hrm_ppg_session *session = &s_ppg.session;
   uint16_t frames = pbl_sensor_num_frames(batch, PBL_SENSOR_INTENSITY);
+  bool flush_accel;
+
+  // Bring in the accelerometer samples of these frames before the processing takes them. The
+  // accelerometer reports on this work queue, which runs ahead of the one processing.
+  pbl_mutex_lock(&s_ppg.lock, PBL_FOREVER);
+  flush_accel = s_ppg.running && !s_ppg.process_pending;
+  pbl_mutex_unlock(&s_ppg.lock);
+  if (flush_accel) {
+    accel_manager_flush();
+  }
 
   pbl_mutex_lock(&s_ppg.lock, PBL_FOREVER);
 

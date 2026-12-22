@@ -48,6 +48,9 @@ HRMAccelData *hrm_manager_get_accel_data(void) {
 void hrm_manager_release_accel_data(void) {
 }
 
+void accel_manager_flush(void) {
+}
+
 // Lets the front end sample for @p seconds, at least
 static void prv_run(uint32_t seconds) {
   uint64_t end = s_now_us + (uint64_t)seconds * 1000000U;
