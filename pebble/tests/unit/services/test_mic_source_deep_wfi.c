@@ -233,3 +233,54 @@ PBL_TEST(mic_source_deep_wfi, counts_what_a_full_queue_and_the_device_lose) {
   pbl_test_assert_eq(after.xruns - before.xruns, 1);
   pbl_test_assert_eq(after.dropped_ms - before.dropped_ms, 80);
 }
+
+// Both microphones, interleaved, as the two-microphone test takes them.
+
+static int16_t s_stereo_frame[640];
+static size_t s_stereo_samples;
+
+static void prv_stereo_frame(int16_t *samples, size_t count, void *context) {
+  pbl_test_assert_eq(count, 640);
+  for (size_t i = 0; i < count; i += 2) {
+    // The first channel counts up from 0 and the second is its negative: never swapped or slipped
+    pbl_test_assert_eq(samples[i + 1], (int16_t)-samples[i]);
+  }
+  s_stereo_samples += count;
+}
+
+static void prv_stereo_period(int16_t first) {
+  int16_t *period = s_stream.buf;
+  for (size_t i = 0; i < s_stream.period_frames; i++) {
+    period[2 * i] = (int16_t)(first + i);
+    period[2 * i + 1] = (int16_t)-(first + i);
+  }
+  const struct pbl_audio_pos pos = {};
+  s_stream.period_done(MIC, PBL_AUDIO_CAPTURE, period, &pos, s_stream.arg);
+}
+
+PBL_TEST(mic_source_deep_wfi, both_microphones_keep_the_period_and_the_queue_memory) {
+  s_stereo_samples = 0;
+  pbl_test_assert(mic_source_start_channels(prv_stereo_frame, nullptr, s_stereo_frame, 640, 2));
+  pbl_test_assert_eq(s_stream.channels, 2);
+  // Still a 40 ms period: as many wake-ups as with one microphone
+  pbl_test_assert_eq(s_stream.period_frames, 640);
+
+  struct mic_source_drop_stats before;
+  struct mic_source_drop_stats after;
+  mic_source_get_drop_stats(&before);
+  // 160 ms of both in the memory of 320 ms of one: the fifth period pushes the first out whole
+  for (int i = 0; i < 5; i++) {
+    prv_stereo_period((int16_t)(i * 640));
+  }
+  mic_source_get_drop_stats(&after);
+  pbl_test_assert_eq(after.dropped_ms - before.dropped_ms, 40);
+  while (s_queued) {
+    prv_dispatch_one();
+  }
+  pbl_test_assert_eq(s_stereo_samples, 4 * 1280);
+
+  // One microphone afterwards is as it always was
+  mic_source_stop();
+  pbl_test_assert(mic_source_start(prv_frame, nullptr, s_frame, 320));
+  pbl_test_assert_eq(s_stream.channels, 1);
+}

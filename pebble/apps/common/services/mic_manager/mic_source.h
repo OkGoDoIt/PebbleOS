@@ -13,5 +13,10 @@
 //! SysWorkq. The buffer is owned by the source until mic_source_stop() returns.
 bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t buffer_len);
 
+//! As mic_source_start(), recording @p channels microphones: 2 interleaves both, the one mono
+//! records first. @p buffer_len counts the samples of every channel, so it is a multiple of it.
+bool mic_source_start_channels(MicDataHandlerCB handler, void *context, int16_t *buffer,
+                               size_t buffer_len, uint8_t channels);
+
 //! Stops recording. No handler runs once it returns.
 void mic_source_stop(void);

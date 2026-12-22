@@ -27,6 +27,10 @@
 //! Channels of the frames clients receive.
 #define MIC_MANAGER_CHANNELS 1
 
+//! Channels of the frames MicClientDualMicTest receives, interleaved; the first is the microphone
+//! every other client hears.
+#define MIC_MANAGER_DUAL_MIC_CHANNELS 2
+
 //! Handler for a full frame of captured audio, called on SysWorkq.
 //! @param samples Captured samples, the buffer passed when acquiring.
 //! @param sample_count Number of 16-bit samples in @p samples.
@@ -39,6 +43,8 @@ typedef enum MicClient {
   MicClientAppStream,
   MicClientAppCapture,
   MicClientBackground,
+  //! The audio companion's two-microphone test: an app to the others, recording both microphones
+  MicClientDualMicTest,
 } MicClient;
 
 typedef enum MicManagerAppCheck {

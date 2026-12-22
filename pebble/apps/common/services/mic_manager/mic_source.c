@@ -34,7 +34,7 @@ PBL_LOG_MODULE_DECLARE(service_mic_manager, CONFIG_SERVICE_MIC_MANAGER_LOG_LEVEL
 #define FIFO_MS        CONFIG_SERVICE_MIC_MANAGER_QUEUE_MAX_MS
 #define FIFO_MIN_MS    PBL_MAX(CONFIG_SERVICE_MIC_MANAGER_QUEUE_MIN_MS, PERIOD_MS)
 #define FIFO_STEP_MS   32U
-#define FIFO_BYTES(ms) ((ms) * SAMPLES_PER_MS * MIC_MANAGER_CHANNELS * sizeof(int16_t))
+#define FIFO_BYTES(ms) ((ms) * SAMPLES_PER_MS * s_src.channels * sizeof(int16_t))
 
 static_assert(FIFO_MIN_MS <= FIFO_MS, "mic queue minimum exceeds its maximum");
 
@@ -54,6 +54,7 @@ static struct {
   bool initialized;
   bool running;
   volatile bool dispatch_pending;
+  uint8_t channels;
   int16_t *ring;
   uint8_t *fifo_storage;
   CircularBuffer fifo;
@@ -65,7 +66,7 @@ static struct {
 
 // Samples the queue had no room for, and periods the device says it lost, since boot. Nothing
 // else shows either: the audio is spliced and the stream carries on.
-static volatile uint32_t s_dropped_bytes;
+static volatile uint32_t s_dropped_frames;
 static volatile uint32_t s_xruns;
 
 static void prv_dispatch(void *data);
@@ -81,7 +82,7 @@ static void prv_schedule_from_isr(void) {
 //! Runs from the device interrupt: queue the period, dropping the oldest samples when full.
 static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir dir, void *period,
                             const struct pbl_audio_pos *pos, void *arg) {
-  const uint16_t bytes = PERIOD_FRAMES * MIC_MANAGER_CHANNELS * sizeof(int16_t);
+  const uint16_t bytes = PERIOD_FRAMES * s_src.channels * sizeof(int16_t);
   const uint16_t space = circular_buffer_get_write_space_remaining(&s_src.fifo);
 
   if (pos != nullptr && pos->xrun) {
@@ -89,7 +90,7 @@ static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir di
   }
   if (space < bytes) {
     circular_buffer_consume(&s_src.fifo, bytes - space);
-    s_dropped_bytes += bytes - space;
+    s_dropped_frames += (bytes - space) / (s_src.channels * sizeof(int16_t));
   }
   (void)circular_buffer_write(&s_src.fifo, period, bytes);
   (void)pbl_audio_period_ready(audio, dir, period);
@@ -141,7 +142,10 @@ static uint8_t *prv_alloc_fifo(uint16_t *size) {
   pbl_scratch_get_stats(&stats);
   const size_t max_free = stats.max_free;
 
-  for (uint32_t ms = FIFO_MS; ms >= FIFO_MIN_MS; ms -= FIFO_STEP_MS) {
+  // A stereo queue takes no more memory than a mono one: it holds half as long at most
+  const uint32_t longest_ms = PBL_MAX(FIFO_MS / s_src.channels, FIFO_MIN_MS);
+
+  for (uint32_t ms = longest_ms; ms >= FIFO_MIN_MS; ms -= FIFO_STEP_MS) {
     uint8_t *storage = nullptr;
 
     if (FIFO_BYTES(ms) + FIFO_HEAP_RESERVE_BYTES <= max_free) {
@@ -149,7 +153,7 @@ static uint8_t *prv_alloc_fifo(uint16_t *size) {
     }
 
     if (storage != nullptr) {
-      if (ms < FIFO_MS) {
+      if (ms < longest_ms) {
         PBL_LOG_WRN("Mic queue fell back to %" PRIu32 " ms", ms);
       }
       *size = FIFO_BYTES(ms);
@@ -171,7 +175,7 @@ static void prv_free_locked(void) {
 static bool prv_start_locked(void) {
   struct pbl_audio_stream stream = {
     .rate = MIC_MANAGER_SAMPLE_RATE,
-    .channels = MIC_MANAGER_CHANNELS,
+    .channels = s_src.channels,
     .period_frames = PERIOD_FRAMES,
     .periods = PERIODS,
     .period_done = prv_period_done,
@@ -202,7 +206,8 @@ static bool prv_start_locked(void) {
   return true;
 }
 
-bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t buffer_len) {
+bool mic_source_start_channels(MicDataHandlerCB handler, void *context, int16_t *buffer,
+                               size_t buffer_len, uint8_t channels) {
   bool started;
 
   if (!s_src.initialized) {
@@ -220,10 +225,15 @@ bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, 
   s_src.context = context;
   s_src.buffer = buffer;
   s_src.buffer_len = buffer_len;
+  s_src.channels = channels;
   started = prv_start_locked();
   pbl_mutex_unlock(&s_src.lock);
 
   return started;
+}
+
+bool mic_source_start(MicDataHandlerCB handler, void *context, int16_t *buffer, size_t buffer_len) {
+  return mic_source_start_channels(handler, context, buffer, buffer_len, MIC_MANAGER_CHANNELS);
 }
 
 void mic_source_stop(void) {
@@ -241,6 +251,6 @@ void mic_source_stop(void) {
 }
 
 void mic_source_get_drop_stats(struct mic_source_drop_stats *stats) {
-  stats->dropped_ms = s_dropped_bytes / (SAMPLES_PER_MS * MIC_MANAGER_CHANNELS * sizeof(int16_t));
+  stats->dropped_ms = s_dropped_frames / SAMPLES_PER_MS;
   stats->xruns = s_xruns;
 }

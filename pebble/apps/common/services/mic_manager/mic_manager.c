@@ -115,10 +115,21 @@ static MicManagerPreemptedCb prv_take_mic_locked(void **preempt_context) {
   return preempted_cb;
 }
 
+static bool prv_start_source(MicClient client, MicDataHandlerCB handler, void *context,
+                             int16_t *buffer, size_t buffer_len) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+  if (client == MicClientDualMicTest) {
+    return mic_source_start_channels(handler, context, buffer, buffer_len,
+                                     MIC_MANAGER_DUAL_MIC_CHANNELS);
+  }
+#endif
+  return mic_source_start(handler, context, buffer, buffer_len);
+}
+
 static bool prv_start_locked(MicClient client, MicDataHandlerCB handler, void *context,
                              int16_t *buffer, size_t buffer_len, MicManagerPreemptedCb on_preempted,
                              void *preempt_context) {
-  if (!mic_source_start(handler, context, buffer, buffer_len)) {
+  if (!prv_start_source(client, handler, context, buffer, buffer_len)) {
     PBL_LOG_WRN("Mic failed to start for client %u", client);
     return false;
   }
