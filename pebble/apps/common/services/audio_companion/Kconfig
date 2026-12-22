@@ -100,6 +100,7 @@ config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
 
 config SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
     bool "Two-microphone test recordings"
+    default y
     depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
     select RAM
     help
@@ -110,7 +111,9 @@ config SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
       external RAM for ten minutes. The recording pauses for it, with a
       gap, as it does for any app that uses the microphone.
 
-      A diagnostic for test builds: leave it off in a release.
+      A diagnostic: on while the microphones are being compared, and
+      nothing is recorded unless the receiver asks. Take the default out
+      once that is settled.
 
 config AUDIO_COMPANION_SPOOL_MIN_BYTES
     int "Audio companion spool floor (bytes)"
