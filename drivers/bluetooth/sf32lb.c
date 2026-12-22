@@ -4,6 +4,7 @@
 #include "sf32lb_priv.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <string.h>
 
 #include <pbl/devicetree.h>
@@ -13,6 +14,8 @@
 #include <pbl/kernel/idle.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/timer.h>
+#include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
 #include <pbl/soc/sifli/idle.h>
 #include <pbl/util/byteorder.h>
@@ -26,6 +29,18 @@
 PBL_LOG_MODULE_DEFINE(driver_bt_hci_sf32lb, CONFIG_DRIVER_BT_HCI_LOG_LEVEL);
 
 #define TX_TIMEOUT_MS 100U
+
+// How long the LCPU may leave what it was sent before it is rung again. The wait then doubles, for
+// several rings before the host gives up on a command (2 s).
+#define STALL_MS            50U
+#define STALL_MAX_MS        1000U
+#define STALL_MAX_DOUBLINGS 5U
+// The first packet after a boot waits for the LCPU to come up
+#define STALL_FIRST_MS 500U
+// Reports: seldom, but before the host gives up for a stall that outlasts this many rings (400 ms)
+#define STALL_LONG_RINGS     3U
+#define STALL_REPORT_MS      60000U
+#define STALL_LONG_REPORT_MS 1000U
 
 #define H4_EVT_HDR_LEN 2U
 #define H4_ACL_HDR_LEN 4U
@@ -174,6 +189,196 @@ static void prv_set_busy(struct pbl_bt_hci_sf32lb_state *state, bool busy) {
   }
 }
 
+// The LCPU can miss a doorbell, if it sleeps or wakes as it is rung. That doorbell stays in flight,
+// so none follows and tx_done is not called: the ring is watched from a timer while busy. It is
+// stopped as the LCPU takes it all, so it only expires if that takes long. The functions below are
+// called with interrupts locked, unless told otherwise.
+
+static void prv_stall_report(struct pbl_bt_hci_sf32lb_state *state) {
+  uint64_t now = pbl_uptime_ms();
+  uint64_t due =
+      state->stall_reported_ms + (state->stall_long ? STALL_LONG_REPORT_MS : STALL_REPORT_MS);
+  bool wait = state->stall_reported && due > now;
+  pbl_timeout_t delay = wait ? PBL_MSEC((uint32_t)(due - now)) : PBL_NO_WAIT;
+
+  if (state->stall_long) {
+    (void)pbl_delayed_work_reschedule(&pbl_sys_workq, &state->stall_report, delay);
+  } else {
+    (void)pbl_delayed_work_schedule(&pbl_sys_workq, &state->stall_report, delay);
+  }
+}
+
+// Lets the LCPU sleep again after a ring. Waits for nothing.
+static void prv_stall_let_sleep(const struct pbl_bt_hci_sf32lb *sf) {
+  if (sf->state->stall_awake) {
+    sf->state->stall_awake = false;
+    pbl_rproc_sf32lb_sram_put(sf->lcpu);
+  }
+}
+
+static void prv_stall_end(const struct pbl_bt_hci_sf32lb *sf) {
+  struct pbl_bt_hci_sf32lb_state *state = sf->state;
+
+  prv_stall_let_sleep(sf);
+  if (state->stalled) {
+    state->stalled = false;
+    state->stalls.recovered++;
+    prv_stall_report(state);
+  }
+  state->stall_long = false;
+  state->stall_rings = 0U;
+}
+
+// Follows the read index. Noted on each doorbell too, as it may be back where it was, a few laps
+// on, when the timer expires.
+static bool prv_stall_follow(const struct pbl_bt_hci_sf32lb *sf) {
+  struct pbl_bt_hci_sf32lb_state *state = sf->state;
+  uint32_t rd = prv_tx(sf)->rd_idx;
+
+  if (rd == state->stall_rd) {
+    return false;
+  }
+
+  state->stall_rd = rd;
+  state->stall_read = true;
+  state->stall_taken = false;
+  prv_stall_end(sf);
+
+  return true;
+}
+
+static void prv_stall_watch(const struct pbl_bt_hci_sf32lb *sf) {
+  struct pbl_bt_hci_sf32lb_state *state = sf->state;
+
+  if (state->stall_watch) {
+    return;
+  }
+
+  state->stall_watch = true;
+  state->stall_rd = prv_tx(sf)->rd_idx;
+  state->stall_rings = 0U;
+  state->stall_read = false;
+  state->stall_taken = false;
+  state->stalled = false;
+  state->stall_long = false;
+  pbl_timer_start(&state->stall_timer, PBL_MSEC(state->stall_first ? STALL_FIRST_MS : STALL_MS));
+  state->stall_first = false;
+}
+
+static void prv_stall_unwatch(const struct pbl_bt_hci_sf32lb *sf) {
+  struct pbl_bt_hci_sf32lb_state *state = sf->state;
+
+  prv_stall_let_sleep(sf);
+  state->stall_watch = false;
+  pbl_timer_stop(&state->stall_timer);
+  (void)pbl_work_cancel(&state->stall_work);
+}
+
+// In the tick interrupt, interrupts not locked. Waking the LCPU takes a busy wait, so it is left to
+// a thread, of the highest priority as the host is about to give up.
+static void prv_stall_expired(struct pbl_timer *timer) {
+  struct pbl_bt_hci_sf32lb_state *state =
+      PBL_CONTAINER_OF(timer, struct pbl_bt_hci_sf32lb_state, stall_timer);
+  const struct pbl_bt_hci_sf32lb *sf = state->sf;
+  volatile struct ring *tx = prv_tx(sf);
+
+  pbl_irq_lock();
+  // An interrupt may have stopped or restarted it since it expired
+  if (!state->stall_watch || pbl_timer_is_active(timer)) {
+    pbl_irq_unlock();
+    return;
+  }
+
+  if (prv_stall_follow(sf) || state->stall_read) {
+    state->stall_read = false;
+    pbl_timer_start(timer, PBL_MSEC(STALL_MS));
+    pbl_irq_unlock();
+    return;
+  }
+
+  if (!state->stalled) {
+    state->stalled = true;
+    state->stalls.stalls++;
+    if (ring_used(tx->rd_idx, tx->wr_idx, (uint32_t)tx->size) == 0U) {
+      state->stalls.empty++;
+    } else if (state->stall_taken) {
+      state->stalls.taken++;
+    }
+  } else if (!state->stall_long && state->stall_rings >= STALL_LONG_RINGS) {
+    state->stall_long = true;
+    prv_stall_report(state);
+  }
+  // It is woken anew for each ring
+  prv_stall_let_sleep(sf);
+  (void)pbl_work_submit(&pbl_sys_workq_high, &state->stall_work);
+  pbl_irq_unlock();
+}
+
+// Interrupts not locked
+static void prv_stall_work(struct pbl_work *work) {
+  struct pbl_bt_hci_sf32lb_state *state =
+      PBL_CONTAINER_OF(work, struct pbl_bt_hci_sf32lb_state, stall_work);
+  const struct pbl_bt_hci_sf32lb *sf = state->sf;
+  const struct pbl_mbox_chan *chan = pbl_rproc_sf32lb_get_tx_chan(sf->lcpu);
+  bool rung = false;
+  uint32_t delay;
+
+  // Awake, the LCPU cannot miss the doorbell for its sleep. It is kept so until it takes it, or the
+  // next ring.
+  pbl_rproc_sf32lb_sram_get(sf->lcpu);
+
+  pbl_irq_lock();
+  // Closed meanwhile, or closed and in use again if the timer runs
+  if (state->stall_watch && !pbl_timer_is_active(&state->stall_timer)) {
+    // It may have read on before this ran, or as it woke
+    if (prv_stall_follow(sf) || !state->stalled) {
+      state->stall_read = false;
+      delay = STALL_MS;
+    } else {
+      rung = true;
+      state->stall_awake = true;
+      state->stalls.rings++;
+      if (pbl_mbox_resend(chan) == -ENOENT) {
+        (void)pbl_mbox_send(chan, nullptr);
+      }
+      delay = PBL_MIN(STALL_MS << state->stall_rings, STALL_MAX_MS);
+      if (state->stall_rings < STALL_MAX_DOUBLINGS) {
+        state->stall_rings++;
+      }
+    }
+    pbl_timer_start(&state->stall_timer, PBL_MSEC(delay));
+  }
+  pbl_irq_unlock();
+
+  if (!rung) {
+    pbl_rproc_sf32lb_sram_put(sf->lcpu);
+  }
+}
+
+// Interrupts not locked. Logs and stores may write to flash, so away from the ones above, and
+// seldom.
+static void prv_stall_report_work(struct pbl_work *work) {
+  struct pbl_bt_hci_sf32lb_state *state =
+      PBL_CONTAINER_OF(work, struct pbl_bt_hci_sf32lb_state, stall_report.work);
+  struct pbl_bt_hci_sf32lb_stalls stalls;
+  void (*cb)(void);
+
+  pbl_irq_lock();
+  state->stall_reported = true;
+  state->stall_reported_ms = pbl_uptime_ms();
+  stalls = state->stalls;
+  cb = state->stall_cb;
+  pbl_irq_unlock();
+
+  PBL_LOG_WRN("LCPU stalls: %" PRIu32 " (%" PRIu32 " taken, %" PRIu32 " empty), %" PRIu32
+              " recovered, %" PRIu32 " rings",
+              stalls.stalls, stalls.taken, stalls.empty, stalls.recovered, stalls.rings);
+
+  if (cb != nullptr) {
+    cb();
+  }
+}
+
 // A whole event, held in pkt: true if it is handed over
 static bool prv_event(const struct pbl_bt_hci_sf32lb *sf, const uint8_t *pkt) {
   const uint8_t code = pkt[1];
@@ -313,14 +518,26 @@ static void prv_mbox_rx(const struct pbl_mbox_client *cl, const void *msg) {
 static void prv_mbox_tx_done(const struct pbl_mbox_client *cl, const void *msg, int ret) {
   struct pbl_bt_hci_sf32lb_state *state = PBL_CONTAINER_OF(cl, struct pbl_bt_hci_sf32lb_state, cl);
   const struct pbl_bt_hci_sf32lb *sf = state->sf;
+  const struct pbl_mbox_chan *chan = pbl_rproc_sf32lb_get_tx_chan(sf->lcpu);
   volatile struct ring *tx = prv_tx(sf);
 
   pbl_irq_lock();
-  if (ring_used(tx->rd_idx, tx->wr_idx, (uint32_t)tx->size) == 0U) {
-    prv_set_busy(state, false);
-  } else {
-    // The LCPU took the doorbell before draining the ring
-    (void)pbl_mbox_send(pbl_rproc_sf32lb_get_tx_chan(sf->lcpu), nullptr);
+  if (state->stall_watch && !prv_stall_follow(sf)) {
+    state->stall_taken = true;
+  }
+  // With a doorbell in flight, rung for a packet sent meanwhile, this is called again: until then
+  // the mailbox polls and the LCPU may miss it, even with nothing left to read
+  if (!pbl_mbox_is_busy(chan)) {
+    if (ring_used(tx->rd_idx, tx->wr_idx, (uint32_t)tx->size) == 0U) {
+      if (state->stall_watch) {
+        prv_stall_end(sf);
+        prv_stall_unwatch(sf);
+      }
+      prv_set_busy(state, false);
+    } else {
+      // The LCPU took the doorbell before draining the ring
+      (void)pbl_mbox_send(chan, nullptr);
+    }
   }
   pbl_irq_unlock();
 }
@@ -443,6 +660,7 @@ static int prv_open(const struct pbl_bt_hci *hci) {
   state->pkt_done = false;
   state->pass = 0U;
   state->rx_pending = 0U;
+  state->stall_first = true;
 
   prv_ring_reset_tx(sf);
 
@@ -474,6 +692,15 @@ static int prv_open(const struct pbl_bt_hci *hci) {
 static int prv_close(const struct pbl_bt_hci *hci) {
   const struct pbl_bt_hci_sf32lb *sf = prv_get(hci);
   bool idle = true;
+
+  // A stall left at this point is not one the LCPU recovered from
+  pbl_irq_lock();
+  if (sf->state->stalled) {
+    sf->state->stalled = false;
+    prv_stall_report(sf->state);
+  }
+  prv_stall_unwatch(sf);
+  pbl_irq_unlock();
 
   prv_mbox_free(sf);
 
@@ -594,11 +821,12 @@ static int prv_tx_end(const struct pbl_bt_hci *hci) {
     ret = -EIO;
   }
 
+  // Together, or the LCPU could take it all in between, and the doorbell be rung unwatched
   pbl_irq_lock();
   prv_set_busy(state, true);
-  pbl_irq_unlock();
-
+  prv_stall_watch(sf);
   (void)pbl_mbox_send(pbl_rproc_sf32lb_get_tx_chan(sf->lcpu), nullptr);
+  pbl_irq_unlock();
 
   return ret;
 }
@@ -611,6 +839,19 @@ const struct pbl_bt_hci_ops pbl_bt_hci_sf32lb_ops = {
   .tx_end = prv_tx_end,
   .rx_resume = prv_rx_resume,
 };
+
+void pbl_bt_hci_sf32lb_get_stalls(const struct pbl_bt_hci *hci,
+                                  struct pbl_bt_hci_sf32lb_stalls *stalls) {
+  pbl_irq_lock();
+  *stalls = prv_get(hci)->state->stalls;
+  pbl_irq_unlock();
+}
+
+void pbl_bt_hci_sf32lb_set_stall_cb(const struct pbl_bt_hci *hci, void (*cb)(void)) {
+  pbl_irq_lock();
+  prv_get(hci)->state->stall_cb = cb;
+  pbl_irq_unlock();
+}
 
 int pbl_bt_hci_sf32lb_init(const struct pbl_device *dev) {
   const struct pbl_bt_hci_sf32lb *sf =
@@ -627,6 +868,9 @@ int pbl_bt_hci_sf32lb_init(const struct pbl_device *dev) {
     .rx_callback = prv_mbox_rx,
     .tx_done = prv_mbox_tx_done,
   };
+  pbl_timer_init(&state->stall_timer, prv_stall_expired);
+  pbl_work_init(&state->stall_work, prv_stall_work);
+  pbl_delayed_work_init(&state->stall_report, prv_stall_report_work);
 #ifdef CONFIG_BT_HCI_SF32LB_SCO
   state->audio_cl = (struct pbl_mbox_client){
     .rx_callback = prv_mbox_audio,
