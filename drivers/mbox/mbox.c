@@ -191,6 +191,43 @@ int pbl_mbox_send(const struct pbl_mbox_chan *chan, const void *msg) {
   return ret;
 }
 
+bool pbl_mbox_is_busy(const struct pbl_mbox_chan *chan) {
+  int idx = prv_xlate(chan);
+
+  return idx >= 0 && chan->ctrl->chans[idx].tx_active;
+}
+
+int pbl_mbox_resend(const struct pbl_mbox_chan *chan) {
+  const struct pbl_mbox_controller *ctrl = chan->ctrl;
+  struct pbl_mbox_chan_state *st;
+  int idx = prv_xlate(chan);
+  int ret;
+
+  if (idx < 0) {
+    return idx;
+  }
+
+  if (ctrl->ops->cancel_tx == nullptr) {
+    return -ENOTSUP;
+  }
+
+  st = &ctrl->chans[idx];
+
+  pbl_irq_lock();
+  if (st->cl == nullptr) {
+    ret = -EINVAL;
+  } else if (!st->tx_active) {
+    ret = -ENOENT;
+  } else {
+    // Still in flight, as far as the client and the completion poll go
+    ctrl->ops->cancel_tx(ctrl, (uint8_t)idx);
+    ret = ctrl->ops->send_data(ctrl, (uint8_t)idx, st->tx_msg);
+  }
+  pbl_irq_unlock();
+
+  return ret;
+}
+
 void pbl_mbox_chan_received(const struct pbl_mbox_controller *ctrl, uint8_t idx, const void *msg) {
   struct pbl_mbox_chan_state *st;
 
