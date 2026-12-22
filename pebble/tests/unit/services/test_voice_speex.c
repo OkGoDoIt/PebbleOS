@@ -101,6 +101,24 @@ PBL_TEST(voice_speex, encodes_session_after_session) {
   }
 }
 
+PBL_TEST(voice_speex, encodes_at_the_advertised_bit_rate) {
+  pbl_test_assert(voice_speex_init());
+
+  // The rate the encoder settled on, which Speex rounds down to one of its modes
+  AudioTransferInfoSpeex info;
+  voice_speex_get_transfer_info(&info);
+  pbl_test_assert_eq(info.bit_rate, VOICE_SPEEX_BIT_RATE);
+
+  int16_t *frame = voice_speex_get_frame_buffer();
+  prv_fill_frame(frame, voice_speex_get_frame_size());
+  uint8_t encoded[200];
+  const int bits_per_frame = VOICE_SPEEX_BIT_RATE / 50;
+  pbl_test_assert_eq(voice_speex_encode_frame(frame, encoded, sizeof(encoded)),
+                     (bits_per_frame + 7) / 8);
+
+  voice_speex_deinit();
+}
+
 PBL_TEST(voice_speex, scratch_stack_holds_the_encoder) {
   s_scratch_stack = nullptr;
   pbl_test_assert(voice_speex_init());

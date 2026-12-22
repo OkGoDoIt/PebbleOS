@@ -652,6 +652,14 @@ pebble_unit_test(test_voice_speex
   INCLUDES third_party/speex third_party/speex/speex/include
 )
 
+pebble_unit_test(test_voice_speex_high_rate
+  SOURCE test_voice_speex.c
+  SOURCES pebble/apps/common/services/voice/voice_speex.c kernel/scratch.c
+  DEFINES CONFIG_SCRATCH_HEAP_SIZE=1048576 CONFIG_VOICE_SPEEX_HIGH_RATE=1
+  LIBS speex
+  INCLUDES third_party/speex third_party/speex/speex/include
+)
+
 pebble_unit_test(test_prf_update
   SOURCES
     pebble/apps/common/services/prf_update/service.c
@@ -961,6 +969,7 @@ pebble_unit_test(test_audio_companion_ptt
     CONFIG_WATCHDOG=1
     CONFIG_SERVICE_AUDIO_COMPANION_PTT=1
     CONFIG_SERVICE_AUDIO_COMPANION=1
+    CONFIG_VOICE_SPEEX_HIGH_RATE=1
     CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
     ${audio_companion_extram_defines}
     ${audio_companion_memory_trial_defines}

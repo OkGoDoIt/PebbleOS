@@ -49,8 +49,11 @@ static unsigned int s_users;
 
 // Speex configuration
 #define SPEEX_SAMPLE_RATE      16000 // 16 kHz wideband
-#define SPEEX_BIT_RATE         9800  // 9.8 kbps
-#define SPEEX_QUALITY          6     // Quality level (0-10)
+// Setting the bit rate picks the highest quality that fits it and overrides the quality set before:
+// 3 at 9800, 5 at 16800. Rates between those and above need a larger NB_ENC_STACK
+// (third_party/speex), which Speex overruns without a check.
+#define SPEEX_BIT_RATE         VOICE_SPEEX_BIT_RATE
+#define SPEEX_QUALITY          6     // Quality level (0-10), overridden by the bit rate
 #define SPEEX_COMPLEXITY       1     // Complexity (1-10, lower for embedded)
 #define SPEEX_BITS_BUFFER_SIZE 320   // Holds an encoded frame
 #define SPEEX_AUDIO_GAIN       3     // Audio gain multiplier (3x)

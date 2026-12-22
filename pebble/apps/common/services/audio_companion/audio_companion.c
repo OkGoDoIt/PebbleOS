@@ -90,8 +90,8 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! The HCI path now sleeps rather than spinning, so that no longer watchdog-resets the
 //! watch, but it still stalls every other HCI packet for the duration. Bound each burst to
 //! what the link can absorb inside one drain period: 6 x (MTU-3) per 400 ms is roughly
-//! 3.8 KB/s, still a few times the ~1.4 KB/s the 16 kHz/20 ms Speex stream produces, so a
-//! backlog catches up at a few times real time while leaving the transport idle between slices.
+//! 3.8 KB/s against the ~2.5 KB/s the 16.8 kbps Speex stream produces (~1.6 KB/s at 9.8 kbps), so
+//! a backlog still catches up while leaving the transport idle between slices.
 //! (It was 4 per 150 ms; the slice grew with the period so the base rate is about the same.)
 #define DRAIN_MAX_BATCHES_PER_CALL (6)
 //! Catch-up ceiling. A backlog that only ever drains at a few times real time never recovers on a
@@ -102,7 +102,7 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! slice was accepted while a real backlog remained, and collapse straight back to the base burst
 //! on the first refusal. The link never gets more than one over-sized slice before we retreat.
 //!
-//! 12 x (MTU-3) per 400 ms is ~7.6 KB/s, ~5x the ~1.4 KB/s the 16 kHz/20 ms Speex stream
+//! 12 x (MTU-3) per 400 ms is ~7.6 KB/s, ~3x the ~2.5 KB/s the 16.8 kbps Speex stream
 //! produces, and it is reached only after three consecutive clean slices (1.2 s). On the heap the
 //! spool holds at most CONFIG_AUDIO_COMPANION_SPOOL_MAX_BYTES (~98 s of audio), whose backlog
 //! clears in under half a minute of bursting; a full external spool (an hour) takes ten to fifteen
@@ -560,8 +560,9 @@ typedef enum {
   PttPhaseEnding,
 } PttPhase;
 
-//! Room for the pre-roll and anything the transport is slow to take (~1.6 s of Speex frames).
-#define PTT_QUEUE_BYTES (2048)
+//! Room for the pre-roll and anything the transport is slow to take (~1.6 s of Speex frames, 44
+//! bytes each with their length at 16.8 kbps).
+#define PTT_QUEUE_BYTES (3584)
 //! Armed this long (1.5 s) without a commit: the hold went somewhere else.
 #define PTT_PRE_ROLL_MAX_FRAMES (75)
 //! Keep listening 120 ms past the release: the mic hands frames over a buffer late, and the last
@@ -2658,7 +2659,7 @@ static void prv_send_stream_start_locked(void) {
     .channels = 1,
     .frame_samples = AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES,
     .sample_rate_hz = AUDIO_COMPANION_DEFAULT_SAMPLE_RATE_HZ,
-    .bit_rate_bps = AUDIO_COMPANION_DEFAULT_BIT_RATE_BPS,
+    .bit_rate_bps = VOICE_SPEEX_BIT_RATE,
     .frame_duration_ms = AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS,
     .start_time_ms = s_stream_start_time_ms,
     .start_monotonic_ms = s_stream_start_monotonic_ms,
