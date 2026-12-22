@@ -19,7 +19,9 @@ from analytics_heartbeat_schema import parse_heartbeat_dls_create_item_size
 
 ANALYTICS_DEF = os.path.join(repo_dir, "include", "pbl", "analytics", "analytics.def")
 HEARTBEAT_H = os.path.join(repo_dir, "include", "pbl", "analytics", "heartbeat.h")
-DLS_ANALYTICS_C = os.path.join(repo_dir, "pebble", "services", "data_logging", "analytics.c")
+DLS_ANALYTICS_C = os.path.join(
+    repo_dir, "pebble", "apps", "common", "services", "data_logging", "analytics.c"
+)
 DLS_PRIVATE_H = os.path.join(repo_dir, "pebble", "include", "pebble", "services", "data_logging",
                              "dls_private.h")
 COMM_PROTOCOL_H = os.path.join(repo_dir, "include", "pbl", "pp", "protocol.h")

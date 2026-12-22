@@ -9,13 +9,19 @@ config SOC_STM32H7
     select CPU_HAS_FPU_DOUBLE if CPU_CORTEX_M7
     select CPU_HAS_ICACHE if CPU_CORTEX_M7
     select CPU_HAS_DCACHE if CPU_CORTEX_M7
-    select PINCTRL
     select SOC_HAS_IDLE_STATES
     select SOC_HAS_POWER_OFF
+    select SOC_STM32_HAS_WAKEUP_PINS
     select RAMFUNC if CPU_CORTEX_M4
     select REMOTEPROC if DT_HAS_ST_STM32H747_M4_ENABLED && CPU_CORTEX_M7
     help
       ST STM32H7 series, selected by its SoCs.
+
+config SOC_STM32H7_DUAL_CORE
+    bool
+    help
+      The SoC has a Cortex-M4 next to its Cortex-M7, each with its own
+      power control and interrupt mask registers.
 
 config SOC_STM32H7_CM4_MBOX
     bool "Doorbells with the Cortex-M7"

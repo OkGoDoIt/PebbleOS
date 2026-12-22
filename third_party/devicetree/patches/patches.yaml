@@ -69,3 +69,92 @@
 0016-dt-bindings-riscv-cpus-Add-Nordic-VPR.patch:
   type: permanent
   reason: Upstream describes no nRF54 part.
+0017-dt-bindings-nvmem-rmem-Add-Core-Devices-bootloader.patch:
+  type: permanent
+  reason: Linux runs on no part this bootloader starts.
+0018-dt-bindings-clock-st-stm32-rcc-Add-STM32G4.patch:
+  type: permanent
+  reason: Upstream describes no STM32G4 part.
+0019-dt-bindings-pinctrl-st-stm32-pinctrl-Add-STM32G431.patch:
+  type: permanent
+  reason: Upstream describes no STM32G4 part.
+0020-dt-bindings-interrupt-controller-st-stm32-exti-Add-STM32G4.patch:
+  type: permanent
+  reason: Upstream describes no STM32G4 part.
+0021-dt-bindings-arm-stm32-Add-NUCLEO-G431RB.patch:
+  type: permanent
+  reason: Upstream describes no STM32G4 part.
+0022-dt-bindings-i2c-snps-designware-i2c-Add-RP2350.patch:
+  type: permanent
+  reason: Upstream describes no RP2350 part.
+0023-dt-bindings-clock-st-stm32-rcc-Add-st-lse-bypass.patch:
+  type: temporary
+  status: not-submitted
+0024-dt-bindings-arm-stm32-Add-Pebble-Time.patch:
+  type: permanent
+  reason: Upstream describes no STM32F439 part.
+0025-dt-bindings-sound-st-stm32-i2s-Add-STM32F4.patch:
+  type: temporary
+  status: not-submitted
+0026-dt-bindings-serial-st-stm32-uart-Add-wakeup-interrupt.patch:
+  type: temporary
+  status: not-submitted
+0027-dt-bindings-iio-magnetometer-fsl-mag3110-Add-mount-matrix.patch:
+  type: temporary
+  status: submitted
+  link: https://lore.kernel.org/r/20261215122948.81882-2-gerard@teslabs.com
+0028-dt-bindings-iio-imu-bosch-bmi160-Allow-both-interrupts.patch:
+  type: temporary
+  status: submitted
+  link: https://lore.kernel.org/r/20261215123006.81937-1-gerard@teslabs.com
+0029-dt-bindings-input-pwm-vibrator-Add-bidirectional.patch:
+  type: temporary
+  status: not-submitted
+0030-dt-bindings-pinctrl-st-stm32-pinctrl-Allow-pin-hogs.patch:
+  type: temporary
+  status: not-submitted
+0031-dt-bindings-clock-st-stm32-rcc-Add-st-hse-bypass.patch:
+  type: temporary
+  status: not-submitted
+0032-dt-bindings-arm-stm32-Add-NUCLEO-H743ZI.patch:
+  type: temporary
+  status: not-submitted
+0033-dt-bindings-clock-st-stm32-rcc-Add-STM32H723.patch:
+  type: permanent
+  reason: Upstream describes no STM32H723 part.
+0034-dt-bindings-arm-stm32-Add-NUCLEO-H723ZG.patch:
+  type: permanent
+  reason: Upstream describes no STM32H723 part.
+0035-dt-bindings-usb-dwc2-Add-GigaDevice-GD32E507-USBHS.patch:
+  type: permanent
+  reason: Upstream describes no GD32 part.
+0036-dt-bindings-clock-st-stm32-rcc-Add-STM32L5.patch:
+  type: permanent
+  reason: Upstream describes no STM32L5 part.
+0037-dt-bindings-pinctrl-st-stm32-pinctrl-Add-STM32L562.patch:
+  type: permanent
+  reason: Upstream describes no STM32L5 part.
+0038-dt-bindings-interrupt-controller-st-stm32-exti-Add-STM32L5.patch:
+  type: permanent
+  reason: Upstream describes no STM32L5 part.
+0039-dt-bindings-arm-stm32-Add-STM32L562E-DK.patch:
+  type: permanent
+  reason: Upstream describes no STM32L5 part.
+0040-dt-bindings-pinctrl-st-stm32-pinctrl-Add-vddio2-supply.patch:
+  type: permanent
+  reason: Upstream describes no part with a VDDIO2 supply.
+0041-dt-bindings-spi-st-stm32mp25-ospi-Add-STM32L5.patch:
+  type: permanent
+  reason: Upstream describes no STM32L5 part.
+0042-dt-bindings-iio-adc-st-stm32-adc-Add-STM32L5.patch:
+  type: permanent
+  reason: Upstream describes no STM32L5 part.
+0043-dt-bindings-iio-dac-st-stm32-dac-Add-STM32L5.patch:
+  type: permanent
+  reason: Upstream describes no STM32L5 part.
+0044-dt-bindings-iio-adc-st-stm32-dfsdm-adc-Add-STM32L5.patch:
+  type: permanent
+  reason: Upstream describes no STM32L5 part.
+0045-dt-bindings-iio-adc-st-stm32-dfsdm-adc-Add-sound-dai-cells.patch:
+  type: permanent
+  reason: Upstream names a child node describing no hardware as the audio interface.

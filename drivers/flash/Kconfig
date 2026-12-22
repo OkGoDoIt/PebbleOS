@@ -27,7 +27,9 @@ rsource "Kconfig.otp"
 rsource "Kconfig.spi_nor"
 rsource "Kconfig.qemu"
 rsource "Kconfig.nrf_rramc"
+rsource "Kconfig.pac55xx"
 rsource "Kconfig.posix"
+rsource "Kconfig.s29vs"
 
 config FLASH_SHELL
     bool "Shell commands"

@@ -2,15 +2,16 @@
 
 #pragma once
 
-#include "applib/ui/click.h"
-#include "pebble/services/audio_companion_private.h"
-#include "pebble/services/runlevel.h"
-#include "pbl/util/uuid.h"
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <time.h>
+
+#include <pbl/util/uuid.h>
+
+#include <pebble/graphics/ui/click.h>
+#include <pebble/services/audio_companion_private.h>
+#include <pebble/services/runlevel.h>
 
 //! Audio companion background streaming service. Captures microphone audio,
 //! encodes it with Speex, and streams it over a dedicated watch-hosted GATT
@@ -187,9 +188,9 @@ typedef enum {
 
 //! Errors the watch decides itself, beside the receiver's AudioCompanionAssistantError codes.
 #define AUDIO_COMPANION_ASSISTANT_ERROR_PHONE_UNAVAILABLE (0x81)
-#define AUDIO_COMPANION_ASSISTANT_ERROR_MIC_UNAVAILABLE (0x82)
+#define AUDIO_COMPANION_ASSISTANT_ERROR_MIC_UNAVAILABLE   (0x82)
 
-#define AUDIO_COMPANION_ASSISTANT_HEARD_BYTES (AUDIO_COMPANION_ASSISTANT_TEXT_MAX_BYTES + 1)
+#define AUDIO_COMPANION_ASSISTANT_HEARD_BYTES  (AUDIO_COMPANION_ASSISTANT_TEXT_MAX_BYTES + 1)
 #define AUDIO_COMPANION_ASSISTANT_STATUS_BYTES (64)
 #define AUDIO_COMPANION_ASSISTANT_ANSWER_BYTES (1536)
 #define AUDIO_COMPANION_ASSISTANT_OPTION_BYTES (AUDIO_COMPANION_ASSISTANT_OPTION_MAX_BYTES + 1)
@@ -260,8 +261,7 @@ typedef struct {
 //! as a notification. Copies into `missed` (oldest first) the notifications posted while it was
 //! closed, for the screen to show those exchanges too, and returns how many; they stay until
 //! audio_companion_assistant_take_back().
-uint8_t audio_companion_assistant_screen_opened(AudioCompanionAssistantMissed *missed,
-                                                uint8_t max);
+uint8_t audio_companion_assistant_screen_opened(AudioCompanionAssistantMissed *missed, uint8_t max);
 
 //! Removes notifications the screen has now shown, like a message read on the phone. Any task.
 void audio_companion_assistant_take_back(const AudioCompanionAssistantMissed *missed,

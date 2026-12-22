@@ -6,12 +6,28 @@ menuconfig UART
     help
       UART class (pbl/drivers/uart.h) and its drivers.
 
+config UART_HAS_BT_HCI
+    bool
+    help
+      The board has a UART for a host Bluetooth controller, its
+      bt_hci_uart role.
+
 if UART
 
+config UART_TX_BUF_SIZE
+    int "Transmit buffer size in bytes"
+    default 1024
+    help
+      Size of the buffer each port queues output in, for its interrupt
+      to send. A writer waits only while it is full.
+
+rsource "Kconfig.gd32"
 rsource "Kconfig.nrf5"
 rsource "Kconfig.nrf54l"
+rsource "Kconfig.pac55xx"
 rsource "Kconfig.sf32lb"
 rsource "Kconfig.stm32"
+rsource "Kconfig.pl011"
 rsource "Kconfig.qemu"
 rsource "Kconfig.rtt"
 rsource "Kconfig.posix"

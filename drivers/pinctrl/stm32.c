@@ -5,6 +5,7 @@
 
 #include <pbl/devicetree.h>
 #include <pbl/drivers/pinctrl/stm32.h>
+#include <pbl/kernel/irq.h>
 #include <pbl/kernel/mmio.h>
 #include <pbl/util/bits.h>
 #include <pbl/util/misc.h>
@@ -16,6 +17,28 @@
 #define MODE_GPIO   0x00U
 #define MODE_AF0    0x01U
 #define MODE_ANALOG 0x11U
+
+// Other cores share the registers on some SoCs: their hardware spinlock takes them, and locks
+// interrupts, which alone protect them otherwise
+static int prv_lock(const struct pbl_pinctrl_stm32 *ctrl) {
+#ifdef CONFIG_HWSPINLOCK
+  return pbl_hwspinlock_lock(&ctrl->hwlock);
+#else
+  (void)ctrl;
+  pbl_irq_lock();
+
+  return 0;
+#endif
+}
+
+static void prv_unlock(const struct pbl_pinctrl_stm32 *ctrl) {
+#ifdef CONFIG_HWSPINLOCK
+  pbl_hwspinlock_unlock(&ctrl->hwlock);
+#else
+  (void)ctrl;
+  pbl_irq_unlock();
+#endif
+}
 
 static const struct pbl_pinctrl_stm32 *prv_ctrl(const struct pbl_pinctrl_controller *ctrl) {
   return PBL_CONTAINER_OF(ctrl, const struct pbl_pinctrl_stm32, ctrl);
@@ -33,26 +56,36 @@ static int prv_configure_pin(const struct pbl_pinctrl_stm32 *ctrl, uint32_t pin)
   uintptr_t base;
   int ret;
 
-  if (port >= PBL_PINCTRL_STM32_NUM_PORTS || mode > MODE_ANALOG) {
+  if (port >= ctrl->num_ports || mode > MODE_ANALOG) {
     return -EINVAL;
+  }
+
+  // A port the tree leaves disabled has no clock, and no pin to route
+  if (!pbl_clk_is_connected(&ctrl->clks[port])) {
+    return -ENODEV;
   }
 
   if (mode == MODE_ANALOG) {
     moder = GPIO_MODER_ANALOG;
   } else if (mode >= MODE_AF0) {
     moder = GPIO_MODER_AF;
+  } else if ((pin & PBL_PINCTRL_STM32_OUT) != 0U) {
+    moder = GPIO_MODER_OUTPUT;
   } else {
     moder = GPIO_MODER_INPUT;
   }
 
-  ret = pbl_clk_enable(&ctrl->clks[port]);
-  if (ret != 0) {
-    return ret;
+  // The clock stays on, the port keeping the pin configured: it is enabled once
+  if (!pbl_clk_is_enabled(&ctrl->clks[port])) {
+    ret = pbl_clk_enable(&ctrl->clks[port]);
+    if (ret != 0) {
+      return ret;
+    }
   }
 
   base = ctrl->base + port * STM32_GPIO_PORT_SIZE;
 
-  ret = pbl_hwspinlock_lock(&ctrl->hwlock);
+  ret = prv_lock(ctrl);
   if (ret != 0) {
     return ret;
   }
@@ -66,10 +99,14 @@ static int prv_configure_pin(const struct pbl_pinctrl_stm32 *ctrl, uint32_t pin)
             PBL_FIELD_GET(PBL_PINCTRL_STM32_SPEED_MSK, pin));
   prv_field(base + STM32_GPIO_PUPDR_OFFSET, GPIO_PUPDR_MASK(line),
             PBL_FIELD_GET(PBL_PINCTRL_STM32_PUPD_MSK, pin));
+  if (moder == GPIO_MODER_OUTPUT) {
+    pbl_writel(
+        (pin & PBL_PINCTRL_STM32_OUT_HIGH) != 0U ? GPIO_BSRR_SET(line) : GPIO_BSRR_RESET(line),
+        base + STM32_GPIO_BSRR_OFFSET);
+  }
   prv_field(base + STM32_GPIO_MODER_OFFSET, GPIO_MODER_MASK(line), moder);
-  pbl_hwspinlock_unlock(&ctrl->hwlock);
+  prv_unlock(ctrl);
 
-  // The clock stays on: the port keeps the pin configured
   return 0;
 }
 
@@ -86,6 +123,7 @@ static int prv_configure(const struct pbl_pinctrl_controller *ctrl, const uint32
   return 0;
 }
 
+#ifdef CONFIG_PINCTRL_SHELL
 // Pads are numbered 16 per port, from PA0
 static int prv_get(const struct pbl_pinctrl_controller *ctrl, uint16_t pad, uint32_t *val) {
   const struct pbl_pinctrl_stm32 *stm32 = prv_ctrl(ctrl);
@@ -93,7 +131,7 @@ static int prv_get(const struct pbl_pinctrl_controller *ctrl, uint16_t pad, uint
   uint32_t line = pad % STM32_GPIO_NUM_PINS;
   uintptr_t base;
 
-  if (port >= PBL_PINCTRL_STM32_NUM_PORTS) {
+  if (port >= stm32->num_ports || !pbl_clk_is_connected(&stm32->clks[port])) {
     return -EINVAL;
   }
 
@@ -108,10 +146,13 @@ static int prv_get(const struct pbl_pinctrl_controller *ctrl, uint16_t pad, uint
 
   return 0;
 }
+#endif
 
 const struct pbl_pinctrl_controller_ops pbl_pinctrl_stm32_ops = {
   .configure = prv_configure,
+#ifdef CONFIG_PINCTRL_SHELL
   .get = prv_get,
+#endif
 };
 
 #define PBL_PINCTRL_STM32_DT_STATE(sym, ...)          \
@@ -122,5 +163,8 @@ const struct pbl_pinctrl_controller_ops pbl_pinctrl_stm32_ops = {
     .num_pins = PBL_ARRAY_SIZE(sym##_pins),           \
   }
 
+#include PBL_DT_INSTANCES(st_stm32f429_pinctrl_pinctrl_controller)
+#include PBL_DT_INSTANCES(st_stm32g431_pinctrl_pinctrl_controller)
 #include PBL_DT_INSTANCES(st_stm32h743_pinctrl_pinctrl_controller)
-#include PBL_DT_INSTANCES(st_stm32h743_pinctrl_pinctrl)
+#include PBL_DT_INSTANCES(st_stm32l562_pinctrl_pinctrl_controller)
+#include PBL_DT_INSTANCES(st_stm32g431_pinctrl_pinctrl)

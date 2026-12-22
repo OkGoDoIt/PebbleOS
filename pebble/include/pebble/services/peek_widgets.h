@@ -6,15 +6,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "kernel/events.h"
-#include "process_management/app_install_types.h"
-#include "pbl/util/uuid.h"
+#include <pbl/util/uuid.h>
+
+#include <pebble/process_management/app_install_types.h>
+#include <pebble/services/music.h>
+#include <pebble/services/notifications/notifications.h>
 
 //! Quick View widgets generalize the Timeline Quick View overlay into a contextual widget
 //! surface at the bottom of the watchface. Sources (the timeline peek, now-playing music,
 //! recent notifications, app-published widgets) publish their state to this arbiter, which
 //! elects a single winner and drives the shared peek overlay in popups/timeline/peek.c.
-//! The arbiter runs on KernelMain; every entry point below is either KernelMain-only or
+//! The arbiter runs on Main; every entry point below is either Main-only or
 //! explicitly marked safe from other tasks.
 
 //! The source that owns the Quick View surface. Higher values outrank lower ones.
@@ -40,7 +42,7 @@ typedef struct PeekWidgetLaunch {
 } PeekWidgetLaunch;
 
 //! Longest app-widget title and subtitle, in bytes of UTF-8 excluding the terminator.
-#define PEEK_WIDGET_APP_TITLE_MAX_LEN (32)
+#define PEEK_WIDGET_APP_TITLE_MAX_LEN    (32)
 #define PEEK_WIDGET_APP_SUBTITLE_MAX_LEN (32)
 
 //! Longest app-widget lifetime. Widgets published with timeout_s == 0 stay until they are
@@ -52,12 +54,12 @@ typedef struct PeekWidgetLaunch {
 
 //! An app-published widget. Strings are copied.
 typedef struct PeekWidgetAppPublish {
-  Uuid owner;             //!< The publishing app's UUID
-  uint32_t icon;          //!< The app's published media id; 0 uses the app's own icon
-  const char *title;      //!< Required, truncated at PEEK_WIDGET_APP_TITLE_MAX_LEN
-  const char *subtitle;   //!< Optional, truncated at PEEK_WIDGET_APP_SUBTITLE_MAX_LEN
-  uint32_t launch_code;   //!< Returned by launch_get_args() on a widget launch
-  uint16_t timeout_s;     //!< Seconds until the widget expires; 0 = until withdrawn
+  Uuid owner;           //!< The publishing app's UUID
+  uint32_t icon;        //!< The app's published media id; 0 uses the app's own icon
+  const char *title;    //!< Required, truncated at PEEK_WIDGET_APP_TITLE_MAX_LEN
+  const char *subtitle; //!< Optional, truncated at PEEK_WIDGET_APP_SUBTITLE_MAX_LEN
+  uint32_t launch_code; //!< Returned by launch_get_args() on a widget launch
+  uint16_t timeout_s;   //!< Seconds until the widget expires; 0 = until withdrawn
 } PeekWidgetAppPublish;
 
 #ifdef CONFIG_SERVICE_PEEK_WIDGETS
@@ -65,16 +67,17 @@ typedef struct PeekWidgetAppPublish {
 //! Initializes the arbiter. Called from the shell event loop after timeline_peek_init().
 void peek_widgets_init(void);
 
-//! Consumes the timeline peek service's event in place of the peek overlay. The timeline
+//! Takes the timeline peek service's current state in place of the peek overlay. The timeline
 //! content is recorded and displayed unless another source outranks it.
-void peek_widgets_handle_timeline_peek_event(PebbleTimelinePeekEvent *event);
+void peek_widgets_handle_timeline_peek_changed(void);
 
 //! Tracks now-playing changes for the music widget.
-void peek_widgets_handle_media_event(PebbleMediaEvent *event);
+//! @param value See music_event_value().
+void peek_widgets_handle_media_event(PebbleMediaEventType type, uint8_t value);
 
 //! Arms the notification widget when a notification arrives and clears it when the
 //! notification is removed or acted upon.
-void peek_widgets_handle_notification_event(PebbleSysNotificationEvent *event);
+void peek_widgets_handle_notification_event(const PebbleSysNotificationEvent *event);
 
 //! Whether phone notifications alert as a vibration plus the notification widget instead of
 //! the full-screen popup. True when the Show As pref asks for it and the widget can show; with
@@ -89,10 +92,10 @@ bool peek_widgets_notifications_replace_popup(void);
 void peek_widgets_handle_notification_missed(const Uuid *notification_id);
 
 //! Starts the armed notification widget's display window when focus returns to the watchface.
-void peek_widgets_handle_app_focus_event(PebbleAppFocusEvent *event);
+void peek_widgets_handle_app_focus_changed(bool in_focus);
 
 //! Notifies the arbiter that a watchface process started. Called from the peek overlay's
-//! synchronous process-start hook; defers its work to a KernelMain callback.
+//! synchronous process-start hook; defers its work to a Main callback.
 void peek_widgets_handle_watchface_started(void);
 
 //! Re-evaluates the widget policies after a Quick View pref changed. Safe from any task.
@@ -107,7 +110,7 @@ bool peek_widgets_handle_dismiss(void);
 bool peek_widgets_get_launch(PeekWidgetLaunch *launch_out);
 
 //! Publishes (or replaces) an app's widget. Safe from any task; the display update is
-//! deferred to KernelMain.
+//! deferred to Main.
 //! @return true when the widget was accepted.
 bool peek_widgets_publish_app_widget(const PeekWidgetAppPublish *publish);
 
@@ -116,17 +119,28 @@ void peek_widgets_withdraw_app_widget(const Uuid *owner);
 
 #else // CONFIG_SERVICE_PEEK_WIDGETS
 
-static inline void peek_widgets_init(void) {}
-static inline void peek_widgets_handle_media_event(PebbleMediaEvent *event) {}
-static inline void peek_widgets_handle_notification_event(PebbleSysNotificationEvent *event) {}
-static inline void peek_widgets_handle_app_focus_event(PebbleAppFocusEvent *event) {}
-static inline void peek_widgets_handle_watchface_started(void) {}
-static inline void peek_widgets_handle_prefs_changed(void) {}
-static inline bool peek_widgets_handle_dismiss(void) { return false; }
-static inline bool peek_widgets_get_launch(PeekWidgetLaunch *launch_out) { return false; }
+static inline void peek_widgets_init(void) {
+}
+static inline void peek_widgets_handle_media_event(PebbleMediaEventType type, uint8_t value) {
+}
+static inline void peek_widgets_handle_notification_event(const PebbleSysNotificationEvent *event) {
+}
+static inline void peek_widgets_handle_app_focus_changed(bool in_focus) {
+}
+static inline void peek_widgets_handle_watchface_started(void) {
+}
+static inline void peek_widgets_handle_prefs_changed(void) {
+}
+static inline bool peek_widgets_handle_dismiss(void) {
+  return false;
+}
+static inline bool peek_widgets_get_launch(PeekWidgetLaunch *launch_out) {
+  return false;
+}
 static inline bool peek_widgets_publish_app_widget(const PeekWidgetAppPublish *publish) {
   return false;
 }
-static inline void peek_widgets_withdraw_app_widget(const Uuid *owner) {}
+static inline void peek_widgets_withdraw_app_widget(const Uuid *owner) {
+}
 
 #endif // CONFIG_SERVICE_PEEK_WIDGETS

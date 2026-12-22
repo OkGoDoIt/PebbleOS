@@ -10,6 +10,7 @@
 #include <pbl/drivers/input/touch/driver.h>
 #include <pbl/drivers/intc.h>
 #include <pbl/drivers/pinctrl.h>
+#include <pbl/drivers/regulator.h>
 #include <pbl/kernel/work.h>
 
 /**
@@ -48,6 +49,8 @@ struct pbl_touch_ft6236 {
   struct pbl_gpio reset;
   /** Pin states, the default one for the interrupt line. */
   struct pbl_pinctrl pinctrl;
+  /** Supply, on while the touchscreen is enabled, or NULL. */
+  const struct pbl_regulator *supply;
 };
 
 /** @cond INTERNAL_HIDDEN */
@@ -68,17 +71,22 @@ extern const struct pbl_touch_ops pbl_touch_ft6236_ops;
  * @param _inverted_y Y axis is inverted.
  * @param _swapped_x_y X and Y axes are swapped.
  * @param _pinctrl Default pin state, for the interrupt line, or NULL.
+ * @param _supply Supply, on while the touchscreen is enabled, or NULL.
  */
 #define PBL_TOUCH_FT6236_DEFINE(sym, _bus, _addr, _irq, _reset, _size_x, _size_y, _inverted_x,     \
-                                _inverted_y, _swapped_x_y, _pinctrl)                               \
+                                _inverted_y, _swapped_x_y, _pinctrl, _supply)                      \
   PBL_TOUCH_STATE_DEFINE(sym);                                                                     \
   static struct pbl_touch_ft6236_state sym##_ft6236_state;                                         \
-  PBL_DEVICE_INSTANCE(sym, struct pbl_touch_ft6236, struct pbl_touch, touch) {                     \
+  PBL_DEVICE_INSTANCE(sym, struct pbl_touch_ft6236, struct pbl_touch, touch) = {                   \
     .touch = PBL_TOUCH_INIT(sym, "ft6236", &(_bus)->dev, &pbl_touch_ft6236_ops,                    \
                             .size_x = (_size_x), .size_y = (_size_y), .inverted_x = (_inverted_x), \
                             .inverted_y = (_inverted_y), .swapped_x_y = (_swapped_x_y)),           \
-    .state = &sym##_ft6236_state, .i2c = PBL_I2C_DEV(_bus, _addr), .irq = _irq, .reset = _reset,   \
+    .state = &sym##_ft6236_state,                                                                  \
+    .i2c = PBL_I2C_DEV(_bus, _addr),                                                               \
+    .irq = _irq,                                                                                   \
+    .reset = _reset,                                                                               \
     .pinctrl = PBL_PINCTRL(_pinctrl, nullptr, 0),                                                  \
+    .supply = (_supply),                                                                           \
   }
 
 /** @} */

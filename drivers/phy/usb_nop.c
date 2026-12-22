@@ -19,13 +19,13 @@ static const struct pbl_phy_usb_nop *prv_nop(const struct pbl_phy *phy) {
 static int prv_power_on(const struct pbl_phy *phy) {
   const struct pbl_phy_usb_nop *nop = prv_nop(phy);
 
-  return !pbl_clk_is_connected(&nop->clk) ? 0 : pbl_clk_enable(&nop->clk);
+  return pbl_clk_enable(&nop->clk);
 }
 
 static int prv_power_off(const struct pbl_phy *phy) {
   const struct pbl_phy_usb_nop *nop = prv_nop(phy);
 
-  return !pbl_clk_is_connected(&nop->clk) ? 0 : pbl_clk_disable(&nop->clk);
+  return pbl_clk_disable(&nop->clk);
 }
 
 static const struct pbl_phy_ops s_ops = {
@@ -33,10 +33,11 @@ static const struct pbl_phy_ops s_ops = {
   .power_off = prv_power_off,
 };
 
-#define PBL_PHY_USB_NOP_DEFINE(sym, _name, _clk)                          \
-  PBL_PHY_STATE_DEFINE(sym);                                              \
-  PBL_DEVICE_INSTANCE(sym, struct pbl_phy_usb_nop, struct pbl_phy, phy) { \
-    .phy = PBL_PHY_INIT(sym, _name, nullptr, &s_ops), .clk = _clk,        \
+#define PBL_PHY_USB_NOP_DEFINE(sym, _name, _clk)                            \
+  PBL_PHY_STATE_DEFINE(sym);                                                \
+  PBL_DEVICE_INSTANCE(sym, struct pbl_phy_usb_nop, struct pbl_phy, phy) = { \
+    .phy = PBL_PHY_INIT(sym, _name, nullptr, &s_ops),                       \
+    .clk = _clk,                                                            \
   }
 
 #include PBL_DT_INSTANCES(usb_nop_xceiv)

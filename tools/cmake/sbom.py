@@ -15,11 +15,10 @@ import subprocess
 import sys
 import uuid
 
-import wafshim
 import yaml
-from wafshim import REPO_ROOT
 
-wafshim.setup_path()
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(REPO_ROOT, "tools"))
 
 import gitinfo
 
@@ -264,14 +263,14 @@ def cmd_generate(args):
         "name": "PebbleOS",
         "version": version,
         "supplier": {"name": SUPPLIER},
-        "description": f"PebbleOS {args.variant} firmware for {args.board}",
+        "description": f"PebbleOS {args.application} firmware for {args.board}",
         "hashes": file_hashes(args.image),
         "licenses": [{"expression": "Apache-2.0"}],
         "purl": f"pkg:github/coredevices/PebbleOS@{version}",
         "externalReferences": [{"type": "vcs", "url": REPO_URL}],
         "properties": [
             {"name": "pebbleos:board", "value": args.board},
-            {"name": "pebbleos:variant", "value": args.variant},
+            {"name": "pebbleos:application", "value": args.application},
             {"name": "pebbleos:image", "value": os.path.basename(args.image)},
         ],
     }
@@ -319,7 +318,7 @@ def main():
     p.add_argument("--target", required=True)
     p.add_argument("--image", required=True)
     p.add_argument("--board", required=True)
-    p.add_argument("--variant", required=True)
+    p.add_argument("--application", required=True)
     p.add_argument("--toolchain-root", required=True)
     p.add_argument("--toolchain-target", required=True)
     p.add_argument("--compiler-version", required=True)

@@ -1,11 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-
 #include <pbl/bluetooth/audio_companion.h>
 #include <pbl/bluetooth/gatts.h>
-#include <pebble/services/bluetooth/link.h>
 #include <pbl/logging/logging.h>
-#include <pebble/services/audio_companion_private.h>
 
 #include <host/ble_att.h>
 #include <host/ble_gap.h>
@@ -13,30 +10,28 @@
 #include <host/ble_hs.h>
 #include <host/ble_uuid.h>
 #include <os/os_mbuf.h>
+#include <pebble/services/audio_companion_private.h>
+#include <pebble/services/bluetooth/link.h>
 
 PBL_LOG_MODULE_DECLARE(bt, CONFIG_BT_LOG_LEVEL);
 
 #define AUDIO_COMPANION_INVALID_CONN_HANDLE (0xffff)
 
 //! 7C2B0001-9E4D-4FC2-A2B3-1D6E8A1C9F50
-static const ble_uuid128_t s_audio_companion_service_uuid =
-    BLE_UUID128_INIT(0x50, 0x9f, 0x1c, 0x8a, 0x6e, 0x1d, 0xb3, 0xa2,
-                     0xc2, 0x4f, 0x4d, 0x9e, 0x01, 0x00, 0x2b, 0x7c);
+static const ble_uuid128_t s_audio_companion_service_uuid = BLE_UUID128_INIT(
+    0x50, 0x9f, 0x1c, 0x8a, 0x6e, 0x1d, 0xb3, 0xa2, 0xc2, 0x4f, 0x4d, 0x9e, 0x01, 0x00, 0x2b, 0x7c);
 
 //! 7C2B0002-9E4D-4FC2-A2B3-1D6E8A1C9F50
-static const ble_uuid128_t s_audio_companion_info_uuid =
-    BLE_UUID128_INIT(0x50, 0x9f, 0x1c, 0x8a, 0x6e, 0x1d, 0xb3, 0xa2,
-                     0xc2, 0x4f, 0x4d, 0x9e, 0x02, 0x00, 0x2b, 0x7c);
+static const ble_uuid128_t s_audio_companion_info_uuid = BLE_UUID128_INIT(
+    0x50, 0x9f, 0x1c, 0x8a, 0x6e, 0x1d, 0xb3, 0xa2, 0xc2, 0x4f, 0x4d, 0x9e, 0x02, 0x00, 0x2b, 0x7c);
 
 //! 7C2B0003-9E4D-4FC2-A2B3-1D6E8A1C9F50
-static const ble_uuid128_t s_audio_companion_control_uuid =
-    BLE_UUID128_INIT(0x50, 0x9f, 0x1c, 0x8a, 0x6e, 0x1d, 0xb3, 0xa2,
-                     0xc2, 0x4f, 0x4d, 0x9e, 0x03, 0x00, 0x2b, 0x7c);
+static const ble_uuid128_t s_audio_companion_control_uuid = BLE_UUID128_INIT(
+    0x50, 0x9f, 0x1c, 0x8a, 0x6e, 0x1d, 0xb3, 0xa2, 0xc2, 0x4f, 0x4d, 0x9e, 0x03, 0x00, 0x2b, 0x7c);
 
 //! 7C2B0004-9E4D-4FC2-A2B3-1D6E8A1C9F50
-static const ble_uuid128_t s_audio_companion_data_uuid =
-    BLE_UUID128_INIT(0x50, 0x9f, 0x1c, 0x8a, 0x6e, 0x1d, 0xb3, 0xa2,
-                     0xc2, 0x4f, 0x4d, 0x9e, 0x04, 0x00, 0x2b, 0x7c);
+static const ble_uuid128_t s_audio_companion_data_uuid = BLE_UUID128_INIT(
+    0x50, 0x9f, 0x1c, 0x8a, 0x6e, 0x1d, 0xb3, 0xa2, 0xc2, 0x4f, 0x4d, 0x9e, 0x04, 0x00, 0x2b, 0x7c);
 
 static uint16_t s_control_attr_handle;
 static uint16_t s_data_attr_handle;
@@ -86,28 +81,29 @@ static const struct ble_gatt_svc_def s_audio_companion_svcs[] = {
   {
     .type = BLE_GATT_SVC_TYPE_PRIMARY,
     .uuid = &s_audio_companion_service_uuid.u,
-    .characteristics = (struct ble_gatt_chr_def[]) {
-      {
-        .uuid = &s_audio_companion_info_uuid.u,
-        .access_cb = prv_access_info,
-        .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
-      },
-      {
-        .uuid = &s_audio_companion_control_uuid.u,
-        .access_cb = prv_access_control,
-        .val_handle = &s_control_attr_handle,
-        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_NOTIFY,
-      },
-      {
-        .uuid = &s_audio_companion_data_uuid.u,
-        .val_handle = &s_data_attr_handle,
-        .access_cb = prv_access_notify_only,
-        .flags = BLE_GATT_CHR_F_NOTIFY,
-      },
-      { 0 },
-    },
+    .characteristics =
+        (struct ble_gatt_chr_def[]){
+          {
+            .uuid = &s_audio_companion_info_uuid.u,
+            .access_cb = prv_access_info,
+            .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
+          },
+          {
+            .uuid = &s_audio_companion_control_uuid.u,
+            .access_cb = prv_access_control,
+            .val_handle = &s_control_attr_handle,
+            .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_NOTIFY,
+          },
+          {
+            .uuid = &s_audio_companion_data_uuid.u,
+            .val_handle = &s_data_attr_handle,
+            .access_cb = prv_access_notify_only,
+            .flags = BLE_GATT_CHR_F_NOTIFY,
+          },
+          {0},
+        },
   },
-  { 0 },
+  {0},
 };
 
 //! msys blocks the audio companion must leave for everyone else on the shared link.
@@ -126,10 +122,10 @@ static const struct ble_gatt_svc_def s_audio_companion_svcs[] = {
 //! So refuse to allocate below a floor and let the drain's AIMD pacing treat it as backpressure.
 //! Data gets the higher floor: a lost control notification is a lost keepalive answer, which the
 //! phone counts as the watch being gone and answers with a resync, so control may dip further.
-//! Sized against MSYS_1_BLOCK_COUNT (24 with this service, see fw/services/audio_companion/Kconfig):
-//! a discovery step, a PPoGATT packet and its ACK, an AMS command and an ATT response each need
-//! one, with room for a burst of two.
-#define AUDIO_COMPANION_MSYS_FLOOR_DATA (8)
+//! Sized against MSYS_1_BLOCK_COUNT (24 with this service, see
+//! fw/services/audio_companion/Kconfig): a discovery step, a PPoGATT packet and its ACK, an AMS
+//! command and an ATT response each need one, with room for a burst of two.
+#define AUDIO_COMPANION_MSYS_FLOOR_DATA    (8)
 #define AUDIO_COMPANION_MSYS_FLOOR_CONTROL (3)
 
 // The pool must hold the data floor plus the drain's widest slice (DRAIN_MAX_BATCHES_CATCH_UP,
@@ -138,10 +134,9 @@ static const struct ble_gatt_svc_def s_audio_companion_svcs[] = {
 _Static_assert(MYNEWT_VAL(MSYS_1_BLOCK_COUNT) >= AUDIO_COMPANION_MSYS_FLOOR_DATA + 12,
                "msys pool too small for the audio companion's notify floor and catch-up burst");
 
-static bool prv_notify(uint16_t attr_handle, bool subscribed, const uint8_t *data,
-                       size_t length, int msys_floor) {
-  if (s_conn_handle == AUDIO_COMPANION_INVALID_CONN_HANDLE || !subscribed || !data ||
-      length == 0) {
+static bool prv_notify(uint16_t attr_handle, bool subscribed, const uint8_t *data, size_t length,
+                       int msys_floor) {
+  if (s_conn_handle == AUDIO_COMPANION_INVALID_CONN_HANDLE || !subscribed || !data || length == 0) {
     return false;
   }
 

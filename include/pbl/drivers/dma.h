@@ -105,6 +105,13 @@ struct pbl_dma_slave_config {
   enum pbl_dma_slave_buswidth src_addr_width;
   /** Width of @ref dst_addr. */
   enum pbl_dma_slave_buswidth dst_addr_width;
+  /**
+   * Most reads of @ref src_addr per request of the peripheral, as many as it has ready when it
+   * requests. 0 and 1 are one.
+   */
+  uint32_t src_maxburst;
+  /** Most writes of @ref dst_addr per request of the peripheral. 0 and 1 are one. */
+  uint32_t dst_maxburst;
 };
 
 /**
@@ -119,7 +126,7 @@ typedef void (*pbl_dma_callback_t)(void *arg, int status);
 struct pbl_dma_chan {
   /** Controller. */
   const struct pbl_dma_controller *ctrl;
-  /** Channel number, from 0. */
+  /** Channel number, from 0, unless the controller binds requests to channels itself. */
   uint8_t channel;
   /** Request line of the peripheral, from the controller's header. */
   uint8_t request;

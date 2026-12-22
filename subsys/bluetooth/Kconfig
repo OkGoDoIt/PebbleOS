@@ -22,7 +22,7 @@ source "subsys/logging/Kconfig.template.log_level"
 
 config BT_HOST_RESET_PANIC
     bool "Panic when the host resets"
-    default y if NIMBLE_HCI_SF32LB
+    default y if BT_HCI_SF32LB
     help
       Stop the system when the NimBLE host resets, which it does when the
       controller stops answering. For controllers that only a reboot
@@ -56,8 +56,18 @@ endmenu
 
 endif
 
+config BT_SHELL
+    bool
+    default y if BT && SHELL
+    help
+      The bt shell command, which the parts of the subsystem add their
+      commands to.
+
 rsource "adv/Kconfig"
 rsource "clients/Kconfig"
+rsource "handsfree/Kconfig"
+rsource "link/Kconfig"
+rsource "phonebook/Kconfig"
 rsource "services/Kconfig"
 rsource "prf_store/Kconfig"
 

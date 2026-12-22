@@ -3,8 +3,20 @@
 
 #pragma once
 
-#include <applib/ui/property_animation.h>
-#include <applib/ui/window.h>
+#include <pbl/wire/wire.h>
+
+#include <pebble/core/pebble_tasks.h>
+#include <pebble/graphics/animation/property_animation.h>
+#include <pebble/graphics/ui/window.h>
+
+//! The app is about to gain or lose the input focus, data is whether it will have it.
+PBL_WIRE_CHANNEL_DECLARE(app_will_focus_chan);
+
+//! The app gained or lost the screen to a modal, data is whether it is in focus.
+PBL_WIRE_CHANNEL_DECLARE(app_did_focus_chan);
+
+//! The app handed a frame to the compositor.
+PBL_WIRE_CHANNEL_DECLARE(app_render_ready_chan);
 
 /**
  * @defgroup services_compositor Compositor
@@ -22,7 +34,7 @@
  *   whenever compositor_modal_render_ready() is called.
  *
  * Changes between apps or modals can be animated with a @ref CompositorTransition. All functions
- * run on KernelMain unless noted otherwise.
+ * run on Main unless noted otherwise.
  *
  * @code{.c}
  * static void prv_init(Animation *animation) {
@@ -143,7 +155,7 @@ void compositor_transition_render(CompositorTransitionUpdateFunc func, Animation
  * @brief Write the app framebuffer into the system framebuffer.
  *
  * Clears the system framebuffer to black, copies the app framebuffer (scaled or centered as
- * needed) and renders the modals on top when they are transparent. Must run on KernelMain.
+ * needed) and renders the modals on top when they are transparent. Must run on Main.
  */
 void compositor_render_app(void);
 
@@ -168,6 +180,14 @@ void compositor_modal_render_ready(void);
  * framebuffer is released back to the app once copied, or when the transition completes.
  */
 void compositor_app_render_ready(void);
+
+/**
+ * @brief Report a new app frame from a syscall of the app.
+ *
+ * Calls compositor_app_render_ready() on Main once the app's earlier calls ran, then publishes
+ * app_render_ready_chan.
+ */
+void compositor_queue_app_render_ready(void);
 
 /**
  * @brief Get the system framebuffer.
@@ -220,7 +240,7 @@ typedef void (*CompositorFrozenCallback)(void *data);
 /**
  * @brief Stop new frames from the app or the modal reaching the display.
  *
- * Callable from any task. @p callback runs on KernelMain once the freeze is in effect and no
+ * Callable from any task. @p callback runs on Main once the freeze is in effect and no
  * display update is in flight, at which point the system framebuffer is stable until
  * compositor_unfreeze(). Only one freeze may be outstanding at a time.
  *
@@ -232,7 +252,7 @@ void compositor_freeze(CompositorFrozenCallback callback, void *data);
 /**
  * @brief Resume pushing frames to the display, undoing compositor_freeze().
  *
- * Renders deferred while frozen run on KernelMain.
+ * Renders deferred while frozen run on Main.
  */
 void compositor_unfreeze(void);
 

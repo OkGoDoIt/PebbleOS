@@ -12,12 +12,12 @@
 #include <pbl/kernel/work.h>
 #include <pbl/util/circular_buffer.h>
 #include <pbl/util/list.h>
+#include <pbl/wire/wire.h>
 
-#include <applib/event_service_client.h>
-#include <kernel/events.h>
+#include <pebble/core/pebble_tasks.h>
+#include <pebble/process_management/app_install_types.h>
 #include <pebble/services/hrm/hrm_activity_scene.h>
 #include <pebble/services/time.h>
-#include <process_management/app_install_types.h>
 
 /**
  * @defgroup services_hrm_hrm_manager_private HRM manager internals
@@ -27,7 +27,7 @@
  */
 
 /**
- * @brief Callback receiving HRM events, for SysWorkq and KernelMain subscribers.
+ * @brief Callback receiving HRM events, for SysWorkq and Main subscribers.
  *
  * Called on SysWorkq with the HRM manager lock held.
  *
@@ -65,9 +65,6 @@ typedef struct HRMSubscriberState {
   AppInstallId app_id;
   /** Task of the subscriber. */
   PebbleTask task;
-  /** Queue events are sent to; NULL for SysWorkq. */
-  struct pbl_msgq *queue;
-
   /** Callback, only for SysWorkq subscribers. */
   HRMSubscriberCallback callback_handler;
   /** Callback context, only for SysWorkq subscribers. */
@@ -155,10 +152,12 @@ struct HRMManagerState {
   HRMAccelData accel_data;
 
   /** Battery state subscription, to track the charger. */
-  EventServiceInfo charger_subscription;
+  struct pbl_wire_subscriber charger_subscriber;
 
   /** Timer checking due, expired, and unserved subscriptions. */
   struct pbl_delayed_work update_enable_timer;
+  /** Work applying a run level disable, waited for by hrm_manager_enable(). */
+  struct pbl_work disable_work;
 
   /** Driver reports since the last turn-off check, up to @ref HRM_CHECK_SENSOR_DISABLE_COUNT. */
   uint8_t check_disable_counter;
@@ -191,9 +190,9 @@ struct HRMManagerState {
 };
 
 /**
- * @brief Subscribe a SysWorkq or KernelMain client to sensor updates.
+ * @brief Subscribe a SysWorkq or Main client to sensor updates.
  *
- * SysWorkq clients must pass a callback. KernelMain clients may instead receive events through
+ * SysWorkq clients must pass a callback. Main clients may instead receive events through
  * the event service. Apps and workers use sys_hrm_manager_app_subscribe().
  *
  * @param app_id App install id, @c INSTALL_ID_INVALID for system subscribers.

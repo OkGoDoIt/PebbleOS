@@ -253,13 +253,15 @@ A driver implements a class for one kind of hardware. It lives in
   the device's parent:
 
   ```c
-  #define PBL_TEMP_VENDOR_DEFINE(sym, _bus, _addr, _supply, _resolution_bits)              \
-    PBL_TEMP_STATE_DEFINE(sym);                                                          \
-    static struct pbl_temp_vendor_state sym##_vendor_state;                              \
-    PBL_DEVICE_INSTANCE(sym, struct pbl_temp_vendor, struct pbl_temp, temp) {            \
-      .temp = PBL_TEMP_INIT(sym, "temp-vendor", &(_bus)->dev, &pbl_temp_vendor_ops),     \
-      .state = &sym##_vendor_state, .i2c = PBL_I2C_DEV(_bus, _addr), .supply = (_supply), \
-      .resolution_bits = (_resolution_bits),                                             \
+  #define PBL_TEMP_VENDOR_DEFINE(sym, _bus, _addr, _supply, _resolution_bits)        \
+    PBL_TEMP_STATE_DEFINE(sym);                                                      \
+    static struct pbl_temp_vendor_state sym##_vendor_state;                          \
+    PBL_DEVICE_INSTANCE(sym, struct pbl_temp_vendor, struct pbl_temp, temp) = {      \
+      .temp = PBL_TEMP_INIT(sym, "temp-vendor", &(_bus)->dev, &pbl_temp_vendor_ops), \
+      .state = &sym##_vendor_state,                                                  \
+      .i2c = PBL_I2C_DEV(_bus, _addr),                                               \
+      .supply = (_supply),                                                           \
+      .resolution_bits = (_resolution_bits),                                         \
     }
   ```
 
@@ -298,8 +300,8 @@ from Kconfig.
 
 ## Instances
 
-`PBL_DEVICE_INSTANCE(sym, type, class_type, member)` defines a device and
-registers it in the device table, the `devices` iterable section. The device
+`PBL_DEVICE_INSTANCE(sym, type, class_type, member) = {...}` defines a device
+and registers it in the device table, the `devices` iterable section. The device
 has two names: `sym`, with the type of its class, for any code, and
 `sym##_inst`, with the type of the driver, for the driver. The class member
 has to come first in the driver struct, which the macro checks.
@@ -427,16 +429,16 @@ config TEMP_VENDOR
 
 In C, the board enables it in its `defconfig`, with `CONFIG_TEMP_VENDOR=y`.
 
-**Instances.** `devicetree/instances/vendor_temp.inc` has one call per
+**Instances.** `pbl/devicetree/instances/vendor_temp.inc` has one call per
 enabled node, with the symbol `dt_<label>`, followed by the list of the
 devices the node refers to that are not its parent, so they are brought up
-first. The lists are in `devicetree/deps.c`, so that only it needs the types
+first. The lists are in `pbl/devicetree/deps.c`, so that only it needs the types
 of those devices; see {ref}`devicetree-init-order`:
 
 ```c
 /* Generated from the board devicetree. */
 
-#include <devicetree/devices.h>
+#include <pbl/devicetree/devices.h>
 #include <pbl/drivers/i2c.h>
 #include <pbl/drivers/regulator.h>
 
@@ -445,7 +447,7 @@ PBL_DEVICE_DEPENDS_LIST(dt_temp0, &dt_temp0.dev);
 ```
 
 ```c
-/* devicetree/deps.c */
+/* pbl/devicetree/deps.c */
 PBL_DEVICE_DEPS_DEFINE(dt_temp0, &dt_ldo1.dev);
 ```
 
@@ -464,7 +466,7 @@ PBL_TEMP_VENDOR_DEFINE(temp0, &i2c1, 0x48, &ldo1, 12);
 PBL_DEVICE_DEPENDS(temp0, &temp0.dev, &ldo1.dev);
 ```
 
-**Declarations.** `devicetree/devices.h` declares every device with a driver,
+**Declarations.** `pbl/devicetree/devices.h` declares every device with a driver,
 with the type of its class, so any code can name it, and lists the enabled
 nodes left without a driver:
 
@@ -521,10 +523,10 @@ Each driver gets its own instance file, named after the compatible and the
 class, and includes its own:
 
 ```c
-/* devicetree/instances/vendor_soc_rcc_clk.inc */
+/* pbl/devicetree/instances/vendor_soc_rcc_clk.inc */
 PBL_CLK_SOC_DEFINE(dt_rcc, "rcc", 0x40000000);
 
-/* devicetree/instances/vendor_soc_rcc_reset.inc */
+/* pbl/devicetree/instances/vendor_soc_rcc_reset.inc */
 PBL_RESET_SOC_DEFINE(dt_rcc_reset, "rcc", 0x40000000);
 ```
 
@@ -576,7 +578,7 @@ are their own layer, independent of how devices are defined:
   own, so an application can swap the device behind a role, for a simulator
   for instance.
 
-`tools/devicetree/dtmap.py` turns them into `devicetree/roles.c`, defining
+`tools/devicetree/dtmap.py` turns them into `pbl/devicetree/roles.c`, defining
 each role whose symbol is enabled:
 
 ```c
@@ -604,7 +606,7 @@ table position:
   interrupt controller, are listed next to the instance with
   `PBL_DEVICE_DEPENDS()`, in the `dev_deps` iterable section. The devicetree
   writes these for the devices a node refers to, with
-  `PBL_DEVICE_DEPENDS_LIST()` and the lists of `devicetree/deps.c`; see
+  `PBL_DEVICE_DEPENDS_LIST()` and the lists of `pbl/devicetree/deps.c`; see
   {ref}`devicetree-init-order`;
 - a device the tree cannot tell, as one inside the node of the device using
   it, is brought up by the driver's init with `pbl_device_init()`.
@@ -687,6 +689,41 @@ interrupt, lets a consumer register a listener with
 `pbl_<class>_report_<what>()`. The class hands the report to the listener, so
 a driver does not know who consumes its data, and a consumer does not know
 which driver produced it.
+
+## Locking
+
+A class takes a device lock, a `struct pbl_mutex` in its state, when its
+devices are shared: several threads call the API, such as a service, the shell
+and test apps, and a call is more than one step on the hardware or touches
+state the class keeps across calls, such as a use count, listeners or the
+brightness last applied. The class holds the lock around each call into the
+driver, so the ops need no lock of their own, and its driver header says so.
+A driver whose own work, such as an interrupt bottom half, touches the device
+takes the same lock, through `pbl_<class>_lock()`. A bus class whose lock is
+released from the controller's interrupt, as SPI's at the end of a transfer,
+takes a semaphore instead, as a mutex is released only by its owner.
+
+A class calls its listeners and callbacks without the device lock, as they may
+call back into it or block, which would otherwise rely on the lock being
+recursive or hold up every other user of the device. When reports must not
+interleave, a second lock in the state serializes them and the changes to the
+listeners, as the charger and network PHY classes do.
+
+A class takes no lock when its calls are single steps on a driver that keeps
+no state, when they must work from interrupts, as GPIO calls do, or when it
+already serializes requests another way, as the I2C class, which queues
+transfers and runs them in order: a blocking transfer waits for its own
+completion rather than holding a lock across the bus.
+
+A driver keeps a lock of its own for what no class lock covers:
+
+- hardware that several of its devices share, such as a codec whose input and
+  output run from one clock, a chip that is both a keypad and a GPIO port, or
+  the core of a multi-function device;
+- a device behind a class that takes no lock, such as a GPIO expander whose
+  pins are set by read-modify-write over its bus;
+- data it shares with its own work, such as the samples a simulator queues
+  for its timer to deliver.
 
 ## Adding a class
 
@@ -881,12 +918,12 @@ struct pbl_humidity_vendor {
 
 extern const struct pbl_humidity_ops pbl_humidity_vendor_ops;
 
-#define PBL_HUMIDITY_VENDOR_DEFINE(sym, _bus, _addr, _supply)                            \
-  PBL_HUMIDITY_STATE_DEFINE(sym);                                                        \
-  PBL_DEVICE_INSTANCE(sym, struct pbl_humidity_vendor, struct pbl_humidity, humidity) {  \
-    .humidity = PBL_HUMIDITY_INIT(sym, "humidity-vendor", &(_bus)->dev,                  \
-                                  &pbl_humidity_vendor_ops),                             \
-    .i2c = PBL_I2C_DEV(_bus, _addr), .supply = (_supply),                                \
+#define PBL_HUMIDITY_VENDOR_DEFINE(sym, _bus, _addr, _supply)                                      \
+  PBL_HUMIDITY_STATE_DEFINE(sym);                                                                  \
+  PBL_DEVICE_INSTANCE(sym, struct pbl_humidity_vendor, struct pbl_humidity, humidity) = {          \
+    .humidity = PBL_HUMIDITY_INIT(sym, "humidity-vendor", &(_bus)->dev, &pbl_humidity_vendor_ops), \
+    .i2c = PBL_I2C_DEV(_bus, _addr),                                                               \
+    .supply = (_supply),                                                                           \
   }
 ```
 

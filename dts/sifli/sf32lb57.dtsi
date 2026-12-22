@@ -151,8 +151,9 @@
 			/* LPSYS SRAM through the code bus, HPSYS SRAM */
 			dma-ranges = <0x00400000 0x20400000 0x14000>,
 				     <0x2a000000 0x20000000 0x80000>;
-			mboxes = <&mailbox1 0>, <&mailbox2 0>;
-			mbox-names = "tx", "rx";
+			mboxes = <&mailbox1 0>, <&mailbox2 0>,
+				 <&mailbox1 6>, <&mailbox2 6>;
+			mbox-names = "tx", "rx", "audio-tx", "audio-rx";
 			memory-region = <&lcpu_ipc>;
 			sram = <&lcpu_sram>;
 			clocks = <&lpsys_rcc SF32LB52_LPSYS_RCC_CLK_HCLK>,
@@ -295,6 +296,15 @@
 			clocks = <&hpsys_rcc SF32LB57_HPSYS_RCC_CLK_TRNG>;
 		};
 
+		dcmi: dcmi@50040000 {
+			compatible = "sifli,sf32lb57-dcmi";
+			reg = <0x50040000 0x1000>;
+			interrupts = <97>;
+			clocks = <&hpsys_rcc SF32LB57_HPSYS_RCC_CLK_DCMI>;
+			resets = <&hpsys_rcc SF32LB57_HPSYS_RCC_RST_DCMI>;
+			status = "disabled";
+		};
+
 		mpi1: spi@50041000 {
 			compatible = "sifli,sf32lb57-mpi";
 			reg = <0x50041000 0x1000>, <0x10000000 0x2000000>,
@@ -328,6 +338,26 @@
 			clocks = <&hpsys_rcc SF32LB57_HPSYS_RCC_CLK_MPI3>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		sdmmc1: mmc@50045000 {
+			compatible = "sifli,sf32lb57-sdmmc";
+			reg = <0x50045000 0x1000>;
+			interrupts = <79>;
+			clocks = <&hpsys_rcc SF32LB57_HPSYS_RCC_CLK_SDMMC1>;
+			resets = <&hpsys_rcc SF32LB57_HPSYS_RCC_RST_SDMMC1>;
+			max-frequency = <48000000>;
+			status = "disabled";
+		};
+
+		sdmmc2: mmc@50046000 {
+			compatible = "sifli,sf32lb57-sdmmc";
+			reg = <0x50046000 0x1000>;
+			interrupts = <81>;
+			clocks = <&hpsys_rcc SF32LB57_HPSYS_RCC_CLK_SDMMC2>;
+			resets = <&hpsys_rcc SF32LB57_HPSYS_RCC_RST_SDMMC2>;
+			max-frequency = <48000000>;
 			status = "disabled";
 		};
 
@@ -596,6 +626,16 @@
 					regulator-pull-down;
 				};
 			};
+		};
+
+		rtc: rtc@500cb000 {
+			compatible = "sifli,sf32lb57-rtc", "sifli,sf32lb52-rtc";
+			reg = <0x500cb000 0x1000>;
+			interrupts = <49>;
+			#clock-cells = <0>;
+			clocks = <&pmuc SF32LB57_PMUC_CLK_LRC10>, <&pmuc SF32LB57_PMUC_CLK_LXT32>;
+			clock-names = "lrc10", "lxt32";
+			sifli,hpsys-cfg = <&hpsys_cfg>;
 		};
 
 		iwdt: watchdog@500cc000 {

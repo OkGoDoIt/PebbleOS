@@ -75,12 +75,12 @@ static void prv_edge(void *arg) {
 
 int pbl_input_adc_keys_init(const struct pbl_device *dev) {
   const struct pbl_input_adc_keys *keys =
-      PBL_CONTAINER_OF(dev, const struct pbl_input_adc_keys, dev);
+      PBL_CONTAINER_OF(dev, const struct pbl_input_adc_keys, input.dev);
   struct pbl_input_adc_keys_state *state = keys->state;
   int ret;
 
   ret = pbl_pinctrl_select_state(&keys->pinctrl, PBL_PINCTRL_STATE_DEFAULT);
-  if (ret != 0 && ret != -ENOENT) {
+  if (ret != 0) {
     return ret;
   }
 

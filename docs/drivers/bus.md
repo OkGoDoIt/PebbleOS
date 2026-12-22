@@ -12,8 +12,10 @@ i2c.md
 spi.md
 spi_mem.md
 hyperbus.md
+mmc.md
 uart.md
 can.md
+bluetooth.md
 ethernet.md
 net_phy.md
 mdio.md
@@ -21,6 +23,7 @@ mipi_dbi.md
 mipi_dsi.md
 phy.md
 adc.md
+dac.md
 pwm.md
 dma.md
 mbox.md

@@ -57,7 +57,7 @@ class QemuRunner(Runner):
 
     @classmethod
     def supports(cls, cfg):
-        return bool(cfg.build.config.CONFIG_QEMU)
+        return bool(cfg.build.config.CONFIG_SOC_QEMU_PEBBLE)
 
     @classmethod
     def do_add_parser(cls, parser):
@@ -81,7 +81,7 @@ class QemuRunner(Runner):
         parser.add_argument(
             "--bt-hci",
             metavar="CHARDEV",
-            help="H4 Bluetooth controller for builds with CONFIG_NIMBLE_HCI_UART, "
+            help="H4 Bluetooth controller for builds with CONFIG_NIMBLE_HCI_DRIVER, "
             "e.g. the serial port /dev/cu.usbmodem1101",
         )
         parser.add_argument(
@@ -117,14 +117,14 @@ class QemuRunner(Runner):
         build = self.cfg.build
         decoration = self._decoration(build)
 
-        hci_uart = bool(build.config.CONFIG_NIMBLE_HCI_UART)
+        hci_uart = bool(build.config.CONFIG_BT_HCI_UART)
         if hci_uart and not self.bt_hci:
             raise RunnerError(
-                "the build uses CONFIG_NIMBLE_HCI_UART; pass --bt-hci with the "
+                "the build uses CONFIG_NIMBLE_HCI_DRIVER; pass --bt-hci with the "
                 "controller's serial port"
             )
         if self.bt_hci and not hci_uart:
-            raise RunnerError("--bt-hci needs a build with CONFIG_NIMBLE_HCI_UART=y")
+            raise RunnerError("--bt-hci needs a build with CONFIG_NIMBLE_HCI_DRIVER=y")
         if self.bt_addr:
             if not build.config.CONFIG_NIMBLE_ID_ADDR_QEMU:
                 raise RunnerError("--bt-addr needs a build with CONFIG_NIMBLE_ID_ADDR_QEMU=y")
@@ -193,7 +193,10 @@ class QemuRunner(Runner):
     def _qemu(build):
         qemu = os.getenv("PEBBLE_QEMU_BIN")
         if not qemu or not (os.path.isfile(qemu) and os.access(qemu, os.X_OK)):
-            qemu = build.tool("qemu") or "qemu-pebble"
+            if build.config.CONFIG_ARCH_RISCV:
+                qemu = build.tool("qemu_riscv32") or "qemu-pebble-riscv32"
+            else:
+                qemu = build.tool("qemu") or "qemu-pebble"
         return qemu
 
     def _gdb_proxy(self, port):
@@ -206,7 +209,7 @@ class QemuRunner(Runner):
         ]
 
     def _decoration(self, build):
-        available = (build.config.CONFIG_QEMU_DECORATIONS or "").split()
+        available = (build.config.CONFIG_SOC_QEMU_PEBBLE_DECORATIONS or "").split()
         if self.decoration is None:
             return available[0] if available else None
         if self.decoration == NO_DECORATION:

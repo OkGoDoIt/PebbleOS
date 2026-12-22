@@ -7,13 +7,16 @@
 #include <time.h>
 
 #include <pbl/util/units.h>
+#include <pbl/wire/wire.h>
+
+#include <pebble/core/pebble_tasks.h>
 
 /**
  * @defgroup services_alarms Alarms
  * @ingroup services
  * @brief User alarms, persisted across resets.
  *
- * When an enabled alarm goes off, a @c PEBBLE_ALARM_CLOCK_EVENT is put and a pin is added to the
+ * When an enabled alarm goes off, it is published on @ref alarm_chan and a pin is added to the
  * timeline. Each scheduled alarm also keeps a pin for its next occurrence in the timeline. A
  * smart alarm starts watching for light sleep or movement @ref SMART_ALARM_RANGE_S before its
  * time and fires as soon as the user is awake or moving, or at its time at the latest. Up to 10
@@ -108,6 +111,8 @@ typedef struct AlarmInfo {
   bool vibrate_enabled;
   /** Tone played when @ref sound_enabled is set. */
   AlarmTone tone;
+  /** Whether an @ref ALARM_KIND_JUST_ONCE alarm is deleted when the user dismisses it. */
+  bool delete_on_dismiss;
 } AlarmInfo;
 
 /**
@@ -189,6 +194,16 @@ void alarm_set_vibrate_enabled(AlarmId id, bool enabled);
 void alarm_set_tone(AlarmId id, AlarmTone tone);
 
 /**
+ * @brief Set whether an alarm is deleted when the user dismisses it.
+ *
+ * Only @ref ALARM_KIND_JUST_ONCE alarms are deleted.
+ *
+ * @param id Alarm to update.
+ * @param enabled Whether to delete the alarm on dismiss.
+ */
+void alarm_set_delete_on_dismiss(AlarmId id, bool enabled);
+
+/**
  * @brief Get the configuration of an alarm.
  *
  * @param id Alarm to look up.
@@ -207,6 +222,16 @@ bool alarm_get_info(AlarmId id, AlarmInfo *info_out);
  *         (or it was since disabled or deleted).
  */
 AlarmId alarm_get_most_recent_id(void);
+
+/**
+ * @brief Published when an alarm goes off.
+ *
+ * The data is the time it went off, a @c time_t cast through @c uintptr_t.
+ */
+PBL_WIRE_CHANNEL_DECLARE(alarm_chan);
+
+/** @brief Published, with no data, when an alarm is deleted as it is dismissed. */
+PBL_WIRE_CHANNEL_DECLARE(alarm_updated_chan);
 
 /**
  * @brief Get the days of the week an alarm runs on.
@@ -305,6 +330,14 @@ void alarm_set_snooze_delay(uint16_t delay_m);
 
 /** @brief Dismiss the most recently fired alarm, cancelling its snooze. */
 void alarm_dismiss_alarm(void);
+
+/**
+ * @brief Dismiss the most recently fired alarm on user request, deleting it if it is an
+ * @ref ALARM_KIND_JUST_ONCE alarm set to be deleted on dismiss.
+ *
+ * @return true if the alarm was deleted.
+ */
+bool alarm_dismiss_and_delete(void);
 
 /**
  * @brief Call a function for each configured alarm.

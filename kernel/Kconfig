@@ -112,6 +112,14 @@ config KERNEL_SYS_WORKQ_HIGH_PRIO
 
 endif # KERNEL_SYS_WORKQ_HIGH
 
+config KERNEL_HEAP_LOCAL_RAM
+    bool "Kernel heap in local RAM"
+    depends on LOCAL_RAM_SIZE != 0x0
+    help
+      Place the kernel heap in the RAM only the CPU reaches, after the
+      stacks, instead of in the RAM left after the kernel's data. No DMA
+      reaches memory allocated from it.
+
 config KERNEL_ISR_STACK_SIZE
     int "ISR stack size in bytes"
     default 1024
@@ -231,6 +239,14 @@ config KERNEL_MPU_IN_FAULTS
     help
       Keep the MPU on in the HardFault and NMI handlers.
 
+config KERNEL_MPU_FAULT_DUMP
+    bool "Log the MPU regions on a memory management fault"
+    depends on MPU
+    help
+      Log every MPU region when a memory management fault is taken, to
+      tell which one the access hit. A debugging aid, which links the
+      formatting of the regions into the image.
+
 config KERNEL_TICK_HZ
     int "Tick rate in Hz"
     default 1000
@@ -296,6 +312,13 @@ config MALLOC_INSTRUMENTATION
       Record the caller of every heap allocation, so heap reports can
       attribute each block.
 
+config KERNEL_SHELL
+    bool "Kernel shell commands"
+    depends on SHELL
+    help
+      Debugging subcommands of the kernel command, e.g. hang, mpu or idle.
+      The kernel command always has reboot, panic and fault.
+
 config ARCH_HAS_RESET
     bool
     help
@@ -355,7 +378,8 @@ config RAMFUNC
     help
       Code and read-only data can be placed in RAM: the .ramfunc
       section is loaded from flash and copied to RAM at boot. Selected
-      by SoCs that need code to run while flash is unavailable.
+      by SoCs that need code to run while flash is unavailable, and by
+      drivers that run time-critical interrupt handlers from RAM.
 
 config SCRATCH_HEAP_SHARED
     bool "Scratch heap in the kernel heap" if RAM

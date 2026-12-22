@@ -5,14 +5,14 @@
 
 #include <stdint.h>
 
-#include <kernel/pebble_tasks.h>
+#include <pebble/core/pebble_tasks.h>
 
 /**
  * @defgroup services_evented_timer Evented timers
  * @ingroup services
  * @brief Timers whose callbacks run on the registering task's event loop.
  *
- * Callbacks run as events on the task that registered the timer (KernelMain, App or Worker), so
+ * Callbacks run as events on the task that registered the timer (Main, App or Worker), so
  * they need no locking against the rest of that task's code. Timers are backed by delayed work;
  * when they fire, a callback event is posted to the owning task. A one-shot timer is freed right
  * before its callback runs.
@@ -47,13 +47,10 @@ typedef uintptr_t EventedTimerID;
  */
 typedef void (*EventedTimerCallback)(void *data);
 
-/** @brief Initialize the evented timer service, once at startup. */
-void evented_timer_init(void);
-
 /**
  * @brief Cancel all timers of a task, without calling their callbacks.
  *
- * Called by the kernel on KernelMain when a process exits.
+ * Called by the kernel on Main when a process exits.
  *
  * @param task Task whose timers are cancelled.
  */
@@ -62,7 +59,7 @@ void evented_timer_clear_process_timers(PebbleTask task);
 /**
  * @brief Start a timer.
  *
- * Must be called from KernelMain, App or Worker.
+ * Must be called from Main, App or Worker.
  *
  * @param timeout_ms Delay in milliseconds; 0 is treated as 1.
  * @param repeating true to fire every @p timeout_ms until cancelled.
@@ -122,6 +119,28 @@ bool evented_timer_exists(EventedTimerID timer);
  * @return true if the timer exists and was registered by the current task.
  */
 bool evented_timer_is_current_task(EventedTimerID timer);
+
+/**
+ * @brief Take the callback of a fired timer, on the task it was registered from.
+ *
+ * Releases the timer unless it repeats.
+ *
+ * @param timer Timer.
+ * @param[out] out_cb Callback, or NULL if the timer no longer exists.
+ * @param[out] out_cb_data Callback data, left untouched if @p out_cb is NULL.
+ */
+void evented_timer_consume(EventedTimerID timer, EventedTimerCallback *out_cb, void **out_cb_data);
+
+/**
+ * @brief As evented_timer_consume(), for a timer registered by @p task only.
+ *
+ * @param timer Timer.
+ * @param task Task the timer must belong to.
+ * @param[out] out_cb Callback, or NULL if the timer no longer exists or belongs to another task.
+ * @param[out] out_cb_data Callback data, left untouched if @p out_cb is NULL.
+ */
+void evented_timer_consume_for_task(EventedTimerID timer, PebbleTask task,
+                                    EventedTimerCallback *out_cb, void **out_cb_data);
 
 /** @brief Forget all timers, without freeing them. Only for unit tests. */
 void evented_timer_reset(void);

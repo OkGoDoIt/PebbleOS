@@ -418,6 +418,7 @@ static const struct pbl_uart_ops s_ops = {
   .early_init = prv_early_init,
   .configure = prv_configure,
   .poll_out = prv_poll_out,
+  .tx_start = pbl_uart_tx_start_polled,
   .rx_enable = prv_rx_enable,
   .rx_disable = prv_rx_disable,
 };
@@ -433,11 +434,11 @@ bool pbl_usb_cdc_acm_dtr(const struct pbl_uart *uart) {
   return open;
 }
 
-#define PRV_PORT_DEFINE(n)                                                                 \
-  PBL_UART_STATE_DEFINE(pbl_usb_cdc_acm_##n);                                              \
-  PBL_DEVICE_INSTANCE(pbl_usb_cdc_acm_##n, struct pbl_usb_cdc_acm, struct pbl_uart, uart){ \
-    .uart = PBL_UART_INIT(pbl_usb_cdc_acm_##n, "usb_acm" #n, nullptr, &s_ops, 115200),     \
-    .port = (n),                                                                           \
+#define PRV_PORT_DEFINE(n)                                                                    \
+  PBL_UART_STATE_DEFINE(pbl_usb_cdc_acm_##n);                                                 \
+  PBL_DEVICE_INSTANCE(pbl_usb_cdc_acm_##n, struct pbl_usb_cdc_acm, struct pbl_uart, uart) = { \
+    .uart = PBL_UART_INIT(pbl_usb_cdc_acm_##n, "usb_acm" #n, nullptr, &s_ops, 115200),        \
+    .port = (n),                                                                              \
   };
 
 PBL_LISTIFY(NUM_PORTS, PRV_PORT_DEFINE)

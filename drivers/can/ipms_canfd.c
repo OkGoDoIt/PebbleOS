@@ -14,7 +14,7 @@
 #include <pbl/kernel/idle.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/kernel/mmio.h>
-#include <pbl/soc/sf32lb/idle.h>
+#include <pbl/soc/sifli/idle.h>
 #include <pbl/util/bits.h>
 #include <pbl/util/math.h>
 #include <pbl/util/misc.h>
@@ -477,11 +477,12 @@ static int prv_send(const struct pbl_can *can, const struct pbl_can_frame *frame
   return 0;
 }
 
-static void prv_abort(const struct pbl_can *can) {
+static void prv_abort(const struct pbl_can *can, pbl_can_tx_callback_t cb, void *arg) {
   const struct pbl_can_ipms_canfd *c = prv_canfd(can);
+  const struct pbl_can_ipms_canfd_state *state = c->state;
 
   // A frame that keeps failing ignores TPA: reset drops it
-  if (c->state->tx_busy) {
+  if (state->tx_busy && state->tx_cb == cb && state->tx_arg == arg) {
     prv_write(c, CANFD_CR, CANFD_CR_RESET);
     prv_leave_reset(c);
     prv_tx_complete(c, -ECANCELED);
@@ -535,7 +536,7 @@ static const struct pbl_can_ops s_ops = {
   PBL_CAN_STATE_DEFINE(sym, 1U);                                                              \
   static struct pbl_can_ipms_canfd_state sym##_canfd_state;                                   \
   static const struct pbl_pinctrl sym##_canfd_pins = PBL_PINCTRL(_pinctrl, nullptr, 0);       \
-  PBL_DEVICE_INSTANCE(sym, struct pbl_can_ipms_canfd, struct pbl_can, can){                   \
+  PBL_DEVICE_INSTANCE(sym, struct pbl_can_ipms_canfd, struct pbl_can, can) = {                \
     .can = PBL_CAN_INIT(sym, _name, nullptr, &s_ops, &s_limits, nullptr, MODES, NUM_FILTERS), \
     .base = (_base),                                                                          \
     .irq = (_irq),                                                                            \

@@ -28,7 +28,7 @@ controller structure, its operations and the calls only drivers make, as
 | --- | --- |
 | Directory | `drivers/can` |
 | Headers | `pbl/drivers/can.h`, `pbl/drivers/can/driver.h` |
-| Kconfig | `CONFIG_CAN`, enabled by the application |
+| Kconfig | `CONFIG_CAN`, enabled by the application, or `CONFIG_CAN_BUS` for the board's bus |
 | API | {apidoc}`API reference <drivers_can>` |
 
 ## Drivers
@@ -36,9 +36,40 @@ controller structure, its operations and the calls only drivers make, as
 | Driver | Compatible | Kconfig |
 | --- | --- | --- |
 | Fraunhofer IPMS CAN-CTRL | `sifli,sf32lb57-can` | `CONFIG_CAN_IPMS_CANFD` |
+| SocketCAN, on native builds |  | `CONFIG_CAN_SOCKETCAN` |
+| Console |  | `CONFIG_CAN_CONSOLE` |
+| Qorvo PAC55XX CAN | `qorvo,pac55723-can` | `CONFIG_CAN_PAC55XX` |
+| STM32 bxCAN | `gd,gd32e507-can` | `CONFIG_CAN_STM32_BXCAN` |
+| Bosch M_CAN (STM32L5 FDCAN) | `st,stm32l5-fdcan` | `CONFIG_CAN_M_CAN` |
 
 The IPMS CAN-CTRL controllers of the SF32LB57 support neither loopback nor CAN
 FD.
+
+A native build joins the host's CAN interface given with its `-n` option, as
+`vcan0`, through SocketCAN, on Linux. The bit rates are the interface's.
+
+The console controller carries CAN frames on the console's `C` frame channel
+(see {doc}`../subsystems/console`), so a host reaches a CAN stack, as CANopen,
+over the console of a device without a CAN bus. An application uses it as
+`CONSOLE_CAN` (`pbl/drivers/can/console.h`), or makes it the `can_bus` role in
+its `roles.yml`.
+
+The PAC55XX controller supports neither loopback nor CAN FD, and sends one
+frame at a time. Its hardware filter cannot tell standard identifiers from
+extended ones, so it takes every frame and the driver applies the filters.
+
+The bxCAN driver serves the controllers with the registers of the bxCAN of
+the STM32, as CAN0 and CAN2 of the GD32E507, for classic CAN. It holds three
+frames to send, which go out in the order they were queued, and gives each
+filter a bank of the hardware. Once error passive it stops reporting bus
+errors. The controller does not tell when its error counters fall, so while
+it is not error active the driver reads the state of the bus again when a
+frame goes through and every 100 ms, which is how long the end of a bus off
+or of an error passive state may take to be reported on a quiet bus.
+
+The M_CAN controller of the STM32L5 sends up to three frames at a time, from its
+transmit FIFO, and takes eight filters, standard or extended. Its loopback is
+internal: the frames sent are received, and the bus only sees recessive bits.
 
 ## Shell
 

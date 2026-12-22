@@ -5,8 +5,8 @@
 
 #include <pbl/util/uuid.h>
 
-#include <applib/graphics/gdraw_command_image.h>
-#include <applib/graphics/gtypes.h>
+#include <pebble/applib/graphics/gdraw_command_image.h>
+#include <pebble/applib/graphics/gtypes.h>
 
 /**
  * @defgroup services_timeline_timeline_resources Timeline resources
@@ -21,7 +21,7 @@
  * @{
  */
 
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_SYSTEM_RESOURCES_PACK
 #include <resource/timeline_resource_ids.auto.h>
 #else
 /** @brief Timeline resource id; generated with the resources in normal firmware. */
@@ -151,17 +151,5 @@ bool timeline_resources_get_id_system(TimelineResourceId timeline_id, TimelineRe
  */
 void timeline_resources_get_id(const TimelineResourceInfo *timeline_res, TimelineResourceSize size,
                                AppResourceInfo *res_info_out);
-
-/**
- * @brief Syscall version of timeline_resources_get_id().
- *
- * Validates the buffers of unprivileged callers.
- *
- * @param timeline_res Timeline resource and the app that published it.
- * @param size Icon size.
- * @param[out] res_info_out Resolved resource; zeroed on invalid arguments.
- */
-void sys_timeline_resources_get_id(const TimelineResourceInfo *timeline_res,
-                                   TimelineResourceSize size, AppResourceInfo *res_info_out);
 
 /** @} */

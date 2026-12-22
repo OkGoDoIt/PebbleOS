@@ -36,6 +36,12 @@ static const char s_key_layout[] = "layout";
 static const char s_key_our_secs[] = "our_secs";
 static const char s_key_peer_secs[] = "peer_secs";
 static const char s_key_cccds[] = "cccds";
+#ifdef CONFIG_NIMBLE_BLE_BREDR
+static const char s_key_br_link_keys[] = "br_link_keys";
+/* The size of a link key as saved, in a key of its own: the layout above stays as it was */
+static const char s_key_br_layout[] = "br_layout";
+static const uint16_t s_br_layout = sizeof(struct ble_store_value_br_link_key);
+#endif
 static const char s_key_irk[] = "irk";
 
 static const struct layout s_layout = {
@@ -136,6 +142,13 @@ int ble_store_config_persist_cccds(void) {
                   ble_store_config_num_cccds * sizeof(ble_store_config_cccds[0]));
 }
 
+#ifdef CONFIG_NIMBLE_BLE_BREDR
+int ble_store_config_persist_br_link_keys(void) {
+  return prv_save(s_key_br_link_keys, ble_store_config_br_link_keys,
+                  ble_store_config_num_br_link_keys * sizeof(ble_store_config_br_link_keys[0]));
+}
+#endif
+
 /* The local IRK, generated once. LTKs and CSRKs are left to NimBLE. */
 static int prv_gen_key(uint8_t key, struct ble_store_gen_key *gen_key, uint16_t conn_handle) {
   struct pbl_settings_file file;
@@ -173,9 +186,19 @@ static int prv_gen_key(uint8_t key, struct ble_store_gen_key *gen_key, uint16_t 
 /* The bonding of the PRF store is the device's: the recovery firmware may have made it. */
 static void prv_mirror_init(void) {
 #ifdef CONFIG_NIMBLE_STORE_SETTINGS_PRF_MIRROR
+  bool changed;
+  int ret;
+
   pbl_bt_prf_store_init();
 
-  if (nimble_store__prf_sync_load()) {
+  // Neither store is taken to the other while what the PRF store holds is not known
+  ret = nimble_store__prf_sync_load(&changed);
+  if (ret != 0) {
+    PBL_LOG_ERR("Could not read the PRF store (%d)", ret);
+    return;
+  }
+
+  if (changed) {
     (void)prv_save_our_secs();
     (void)prv_save_peer_secs();
   } else {
@@ -183,6 +206,25 @@ static void prv_mirror_init(void) {
   }
 #endif
 }
+
+#ifdef CONFIG_NIMBLE_BLE_BREDR
+static void prv_load_br_link_keys(struct pbl_settings_file *file) {
+  uint16_t br_layout;
+
+  if (pbl_settings_get(file, s_key_br_layout, strlen(s_key_br_layout), &br_layout,
+                       sizeof(br_layout)) != 0 ||
+      br_layout != s_br_layout) {
+    (void)pbl_settings_delete(file, s_key_br_link_keys, strlen(s_key_br_link_keys));
+    (void)pbl_settings_set(file, s_key_br_layout, strlen(s_key_br_layout), &s_br_layout,
+                           sizeof(s_br_layout));
+    return;
+  }
+
+  ble_store_config_num_br_link_keys =
+      prv_load(file, s_key_br_link_keys, ble_store_config_br_link_keys,
+               sizeof(ble_store_config_br_link_keys[0]), MYNEWT_VAL(BLE_BREDR_MAX_LINK_KEYS));
+}
+#endif
 
 static void prv_load_all(void) {
   struct pbl_settings_file file;
@@ -200,6 +242,12 @@ static void prv_load_all(void) {
     (void)pbl_settings_delete(&file, s_key_our_secs, strlen(s_key_our_secs));
     (void)pbl_settings_delete(&file, s_key_peer_secs, strlen(s_key_peer_secs));
     (void)pbl_settings_delete(&file, s_key_cccds, strlen(s_key_cccds));
+#ifdef CONFIG_NIMBLE_BLE_BREDR
+    /* The link keys go with the bonds */
+    (void)pbl_settings_delete(&file, s_key_br_link_keys, strlen(s_key_br_link_keys));
+    (void)pbl_settings_set(&file, s_key_br_layout, strlen(s_key_br_layout), &s_br_layout,
+                           sizeof(s_br_layout));
+#endif
     (void)pbl_settings_set(&file, s_key_layout, strlen(s_key_layout), &s_layout, sizeof(s_layout));
     pbl_settings_close(&file);
     return;
@@ -214,6 +262,9 @@ static void prv_load_all(void) {
   ble_store_config_num_cccds =
       prv_load(&file, s_key_cccds, ble_store_config_cccds, sizeof(ble_store_config_cccds[0]),
                MYNEWT_VAL(BLE_STORE_MAX_CCCDS));
+#ifdef CONFIG_NIMBLE_BLE_BREDR
+  prv_load_br_link_keys(&file);
+#endif
 
   pbl_settings_close(&file);
 }

@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <kernel/pebble_tasks.h>
+#include <pebble/core/pebble_tasks.h>
 
 //! Arbitrates the single microphone between kernel clients.
 //!
@@ -93,3 +93,13 @@ void mic_manager_set_background_free_cb(MicManagerFreeCb cb, void *context);
 //! counts as busy; dictation still takes it. Has effect only while the background client owns
 //! the mic; the client clears it when the user action ends.
 void mic_manager_set_background_held(bool held);
+
+//! Audio lost before it reached any client, since boot. Neither is reported any other way.
+struct mic_source_drop_stats {
+  //! Milliseconds of samples dropped because the queue to SysWorkq was full.
+  uint32_t dropped_ms;
+  //! Periods the device reported missed.
+  uint32_t xruns;
+};
+
+void mic_source_get_drop_stats(struct mic_source_drop_stats *stats);

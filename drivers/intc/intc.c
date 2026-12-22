@@ -28,14 +28,20 @@ static void prv_mark_enabled(const struct pbl_intc *intc, uint16_t hwirq, bool e
   }
 }
 
+// The line the controller of spec took, not one another controller sharing it holds
 static struct pbl_intc_line *prv_requested_line(const struct pbl_irq_spec *spec) {
   const struct pbl_intc *intc = spec->intc;
+  struct pbl_intc_line *line = pbl_intc_line(intc, spec->hwirq);
 
-  if (spec->hwirq >= intc->num_irqs || intc->lines[spec->hwirq].handler == nullptr) {
+  if (line == nullptr || line->handler == nullptr) {
     return nullptr;
   }
 
-  return &intc->lines[spec->hwirq];
+  if (intc->owners != nullptr && intc->owners[spec->hwirq] != intc) {
+    return nullptr;
+  }
+
+  return line;
 }
 
 int pbl_intc_request(const struct pbl_irq_spec *spec, pbl_intc_handler_t handler, void *arg) {
@@ -45,11 +51,10 @@ int pbl_intc_request(const struct pbl_irq_spec *spec, pbl_intc_handler_t handler
 
   PBL_ASSERTN(pbl_device_is_ready(&intc->dev));
 
-  if (spec->hwirq >= intc->num_irqs || !prv_type_valid(spec->type) || handler == nullptr) {
+  line = pbl_intc_line(intc, spec->hwirq);
+  if (line == nullptr || !prv_type_valid(spec->type) || handler == nullptr) {
     return -EINVAL;
   }
-
-  line = &intc->lines[spec->hwirq];
 
   pbl_irq_lock();
 
@@ -66,6 +71,9 @@ int pbl_intc_request(const struct pbl_irq_spec *spec, pbl_intc_handler_t handler
 
   line->handler = handler;
   line->arg = arg;
+  if (intc->owners != nullptr) {
+    intc->owners[spec->hwirq] = intc;
+  }
   prv_mark_enabled(intc, spec->hwirq, false);
 
   pbl_irq_unlock();
@@ -99,6 +107,9 @@ int pbl_intc_free(const struct pbl_irq_spec *spec) {
 
   line->handler = nullptr;
   line->arg = nullptr;
+  if (spec->intc->owners != nullptr) {
+    spec->intc->owners[spec->hwirq] = nullptr;
+  }
   prv_mark_enabled(spec->intc, spec->hwirq, false);
 
   pbl_irq_unlock();
@@ -159,6 +170,28 @@ int pbl_intc_trigger(const struct pbl_irq_spec *spec) {
   return ret;
 }
 
+int pbl_intc_clear_pending(const struct pbl_irq_spec *spec) {
+  const struct pbl_intc *intc = spec->intc;
+  int ret;
+
+  if (intc->ops->clear_pending == nullptr) {
+    return -ENOTSUP;
+  }
+
+  pbl_irq_lock();
+
+  if (prv_requested_line(spec) == nullptr) {
+    pbl_irq_unlock();
+    return -EINVAL;
+  }
+
+  ret = intc->ops->clear_pending(intc, spec->hwirq);
+
+  pbl_irq_unlock();
+
+  return ret;
+}
+
 int pbl_intc_set_wake(const struct pbl_irq_spec *spec, uint32_t type) {
   const struct pbl_intc *intc = spec->intc;
   int ret;
@@ -193,8 +226,8 @@ void pbl_intc_dispatch(const struct pbl_intc *intc, uint32_t hwirq) {
     return;
   }
 
-  line = &intc->lines[hwirq];
-  if (line->handler == nullptr) {
+  line = pbl_intc_line(intc, hwirq);
+  if (line == nullptr || line->handler == nullptr) {
     pbl_irq_lock();
     (void)intc->ops->disable(intc, hwirq);
     pbl_irq_unlock();

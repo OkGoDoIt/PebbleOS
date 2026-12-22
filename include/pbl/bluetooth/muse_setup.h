@@ -17,20 +17,20 @@
 
 //! Why a window closed.
 typedef enum {
-  PblBtMuseSetupCloseReasonClosed = 1,         //!< pbl_bt_muse_setup_close()
-  PblBtMuseSetupCloseReasonTimeout = 2,        //!< the window's duration passed
-  PblBtMuseSetupCloseReasonPhoneLinkLost = 3,  //!< the phone link dropped
-  PblBtMuseSetupCloseReasonError = 4,          //!< advertising could not (re)start
+  PblBtMuseSetupCloseReasonClosed = 1,        //!< pbl_bt_muse_setup_close()
+  PblBtMuseSetupCloseReasonTimeout = 2,       //!< the window's duration passed
+  PblBtMuseSetupCloseReasonPhoneLinkLost = 3, //!< the phone link dropped
+  PblBtMuseSetupCloseReasonError = 4,         //!< advertising could not (re)start
 } PblBtMuseSetupCloseReason;
 
 //! What happens on the window, reported on the Bluetooth host task with the Bluetooth lock held:
 //! handlers must only record and post work elsewhere.
 typedef enum {
-  PblBtMuseSetupEventClientConnected,     //!< detail: the link's ATT MTU
-  PblBtMuseSetupEventSubscribed,          //!< detail: 1 subscribed to TX, 0 unsubscribed
-  PblBtMuseSetupEventMtu,                 //!< detail: the new ATT MTU
-  PblBtMuseSetupEventClientDisconnected,  //!< detail: the HCI reason
-  PblBtMuseSetupEventClosed,              //!< detail: a PblBtMuseSetupCloseReason
+  PblBtMuseSetupEventClientConnected,    //!< detail: the link's ATT MTU
+  PblBtMuseSetupEventSubscribed,         //!< detail: 1 subscribed to TX, 0 unsubscribed
+  PblBtMuseSetupEventMtu,                //!< detail: the new ATT MTU
+  PblBtMuseSetupEventClientDisconnected, //!< detail: the HCI reason
+  PblBtMuseSetupEventClosed,             //!< detail: a PblBtMuseSetupCloseReason
 } PblBtMuseSetupEvent;
 
 typedef void (*PblBtMuseSetupEventHandler)(PblBtMuseSetupEvent event, uint16_t detail);

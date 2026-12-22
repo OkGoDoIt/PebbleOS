@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
-
 #include <string.h>
 
 #include <pbl/bluetooth/gatts.h>
@@ -31,17 +30,14 @@ PBL_LOG_MODULE_DECLARE(bt, CONFIG_BT_LOG_LEVEL);
 
 // Meta's Muse Gadget SDK setup service (linux/src/musegadget/ble_server.py).
 //! 7fdd3d1c-38ea-46cf-8b46-314ecf5f240c
-static const ble_uuid128_t s_service_uuid =
-    BLE_UUID128_INIT(0x0c, 0x24, 0x5f, 0xcf, 0x4e, 0x31, 0x46, 0x8b,
-                     0xcf, 0x46, 0xea, 0x38, 0x1c, 0x3d, 0xdd, 0x7f);
+static const ble_uuid128_t s_service_uuid = BLE_UUID128_INIT(
+    0x0c, 0x24, 0x5f, 0xcf, 0x4e, 0x31, 0x46, 0x8b, 0xcf, 0x46, 0xea, 0x38, 0x1c, 0x3d, 0xdd, 0x7f);
 //! 4d593029-28a2-4a6e-a1f0-3c2d5e8f9b01, written by the Muse app.
-static const ble_uuid128_t s_rx_uuid =
-    BLE_UUID128_INIT(0x01, 0x9b, 0x8f, 0x5e, 0x2d, 0x3c, 0xf0, 0xa1,
-                     0x6e, 0x4a, 0xa2, 0x28, 0x29, 0x30, 0x59, 0x4d);
+static const ble_uuid128_t s_rx_uuid = BLE_UUID128_INIT(
+    0x01, 0x9b, 0x8f, 0x5e, 0x2d, 0x3c, 0xf0, 0xa1, 0x6e, 0x4a, 0xa2, 0x28, 0x29, 0x30, 0x59, 0x4d);
 //! d75dc4ca-7b2b-4e9c-8f0a-1d2e3f4a5b6c, notified (and readable) to the Muse app.
-static const ble_uuid128_t s_tx_uuid =
-    BLE_UUID128_INIT(0x6c, 0x5b, 0x4a, 0x3f, 0x2e, 0x1d, 0x0a, 0x8f,
-                     0x9c, 0x4e, 0x2b, 0x7b, 0xca, 0xc4, 0x5d, 0xd7);
+static const ble_uuid128_t s_tx_uuid = BLE_UUID128_INIT(
+    0x6c, 0x5b, 0x4a, 0x3f, 0x2e, 0x1d, 0x0a, 0x8f, 0x9c, 0x4e, 0x2b, 0x7b, 0xca, 0xc4, 0x5d, 0xd7);
 
 #define MUSE_SETUP_NAME_PREFIX "MuseGadget"
 //! The setup framing's largest packet is 160 bytes (ble_framing.py); leave headroom.
@@ -100,10 +96,14 @@ static void prv_emit_locked(PblBtMuseSetupEvent event, uint16_t detail) {
 
 static const char *prv_close_reason_string(PblBtMuseSetupCloseReason reason) {
   switch (reason) {
-    case PblBtMuseSetupCloseReasonClosed: return "closed";
-    case PblBtMuseSetupCloseReasonTimeout: return "window ended";
-    case PblBtMuseSetupCloseReasonPhoneLinkLost: return "phone link lost";
-    case PblBtMuseSetupCloseReasonError: return "advertising failed";
+    case PblBtMuseSetupCloseReasonClosed:
+      return "closed";
+    case PblBtMuseSetupCloseReasonTimeout:
+      return "window ended";
+    case PblBtMuseSetupCloseReasonPhoneLinkLost:
+      return "phone link lost";
+    case PblBtMuseSetupCloseReasonError:
+      return "advertising failed";
   }
   return "?";
 }
@@ -161,22 +161,23 @@ static const struct ble_gatt_svc_def s_muse_setup_svcs[] = {
   {
     .type = BLE_GATT_SVC_TYPE_PRIMARY,
     .uuid = &s_service_uuid.u,
-    .characteristics = (struct ble_gatt_chr_def[]) {
-      {
-        .uuid = &s_rx_uuid.u,
-        .access_cb = prv_access_rx,
-        .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
-      },
-      {
-        .uuid = &s_tx_uuid.u,
-        .access_cb = prv_access_tx,
-        .val_handle = &s_tx_attr_handle,
-        .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
-      },
-      { 0 },
-    },
+    .characteristics =
+        (struct ble_gatt_chr_def[]){
+          {
+            .uuid = &s_rx_uuid.u,
+            .access_cb = prv_access_rx,
+            .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
+          },
+          {
+            .uuid = &s_tx_uuid.u,
+            .access_cb = prv_access_tx,
+            .val_handle = &s_tx_attr_handle,
+            .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+          },
+          {0},
+        },
   },
-  { 0 },
+  {0},
 };
 
 bool pbl_bt_muse_setup_notify(const uint8_t *data, size_t length) {
@@ -206,7 +207,8 @@ bool pbl_bt_muse_setup_notify(const uint8_t *data, size_t length) {
     pbl_mutex_unlock(&s_lock);
     return false;
   }
-  // ble_gatts_notify_custom() consumes `om` on every path (see services/audio_companion/audio_companion.c).
+  // ble_gatts_notify_custom() consumes `om` on every path (see
+  // services/audio_companion/audio_companion.c).
   const int rc = ble_gatts_notify_custom(conn_handle, s_tx_attr_handle, om);
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (rc == 0) {
@@ -253,7 +255,7 @@ static int prv_start_advertising_locked(void) {
   adv[len++] = BLE_HS_ADV_TYPE_MFG_DATA;
   adv[len++] = 0xFF;
   adv[len++] = 0xFF;
-  adv[len++] = 0x00;  // not paired
+  adv[len++] = 0x00; // not paired
 
   uint8_t rsp[2 + sizeof(s_state.name) - 1];
   const size_t name_len = strlen(s_state.name);
@@ -290,8 +292,8 @@ static void prv_restore_peer_locked(void) {
     return;
   }
   s_state.peer_hidden = false;
-  const int rc = ble_hs_pvcy_add_entry(s_state.hidden_peer.val, s_state.hidden_peer.type,
-                                       s_state.hidden_irk);
+  const int rc =
+      ble_hs_pvcy_add_entry(s_state.hidden_peer.val, s_state.hidden_peer.type, s_state.hidden_irk);
   if (rc != 0) {
     PBL_LOG_ERR("Muse setup: restoring the phone's IRK failed (0x%04x)", (uint16_t)rc);
     s_state.last_error = rc;
@@ -546,7 +548,7 @@ static void prv_handle_disconnect(const struct ble_gap_event *event) {
     if (rc != 0) {
       s_state.last_error = rc;
       prv_end_window_locked(rc == BLE_HS_ETIMEOUT ? PblBtMuseSetupCloseReasonTimeout
-                                                   : PblBtMuseSetupCloseReasonError);
+                                                  : PblBtMuseSetupCloseReasonError);
     }
   }
 }
@@ -609,7 +611,7 @@ static int prv_add_service(void) {
   s_state.advertising = false;
   s_state.conn_handle = BLE_HS_CONN_HANDLE_NONE;
   s_state.subscribed = false;
-  s_state.peer_hidden = false;  // the host reloads the resolving list from the store at start
+  s_state.peer_hidden = false; // the host reloads the resolving list from the store at start
   pbl_mutex_unlock(&s_lock);
 
   const int add_rc = pbl_bt_gatts_add(s_muse_setup_svcs);

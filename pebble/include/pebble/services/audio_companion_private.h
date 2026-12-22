@@ -2,29 +2,29 @@
 
 #pragma once
 
-#include <pbl/kernel/compiler.h>
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include <pbl/kernel/compiler.h>
 
 //! Wire definitions for the Audio Companion GATT protocol, version 1.
 //! Normative spec: src/fw/services/audio_companion/PROTOCOL.md (mirrored from
 //! the pebble-audio-companion repo). All integers little-endian, structs packed.
 
-#define AUDIO_COMPANION_PROTOCOL_VERSION (1)
-#define AUDIO_COMPANION_MAX_ENCODED_FRAME_BYTES (200)
-#define AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES (320)
-#define AUDIO_COMPANION_DEFAULT_SAMPLE_RATE_HZ (16000)
+#define AUDIO_COMPANION_PROTOCOL_VERSION          (1)
+#define AUDIO_COMPANION_MAX_ENCODED_FRAME_BYTES   (200)
+#define AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES     (320)
+#define AUDIO_COMPANION_DEFAULT_SAMPLE_RATE_HZ    (16000)
 #define AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS (20)
-#define AUDIO_COMPANION_DEFAULT_BIT_RATE_BPS (9800)
-#define AUDIO_COMPANION_MAX_FRAMES_PER_DATA_MSG (32)
-#define AUDIO_COMPANION_MAX_RECEIVER_NAME_BYTES (24)
-#define AUDIO_COMPANION_RECEIVER_ID_BYTES (32)
-#define AUDIO_COMPANION_CONSENT_TIMEOUT_SECONDS (60)
+#define AUDIO_COMPANION_DEFAULT_BIT_RATE_BPS      (9800)
+#define AUDIO_COMPANION_MAX_FRAMES_PER_DATA_MSG   (32)
+#define AUDIO_COMPANION_MAX_RECEIVER_NAME_BYTES   (24)
+#define AUDIO_COMPANION_RECEIVER_ID_BYTES         (32)
+#define AUDIO_COMPANION_CONSENT_TIMEOUT_SECONDS   (60)
 //! A version-1 snapshot is the first 20 bytes; the builder emits only those for info_version 1.
 #define AUDIO_COMPANION_INFO_V1_SIZE (20)
-#define AUDIO_COMPANION_INFO_SIZE (32)
+#define AUDIO_COMPANION_INFO_SIZE    (32)
 //! Largest control write the watch accepts: a MUSE_SETUP_TX carrying a 240-byte value, or any
 //! other request with room to spare. An ATT MTU of 256 carries 253.
 #define AUDIO_COMPANION_MAX_CONTROL_WRITE_BYTES (253)
@@ -149,11 +149,11 @@ typedef enum {
   AudioCompanionErrorCodeUnsupportedVersion = 4,
 } AudioCompanionErrorCode;
 
-#define AUDIO_COMPANION_RECEIVER_FLAG_LOW_STORAGE (1u << 0)
+#define AUDIO_COMPANION_RECEIVER_FLAG_LOW_STORAGE     (1u << 0)
 #define AUDIO_COMPANION_RECEIVER_FLAG_PAUSE_REQUESTED (1u << 1)
 
-#define AUDIO_COMPANION_INFO_FLAG_RECEIVER_BOUND (1u << 0)
-#define AUDIO_COMPANION_INFO_FLAG_ENABLED (1u << 1)
+#define AUDIO_COMPANION_INFO_FLAG_RECEIVER_BOUND  (1u << 0)
+#define AUDIO_COMPANION_INFO_FLAG_ENABLED         (1u << 1)
 #define AUDIO_COMPANION_INFO_FLAG_CONSENT_PENDING (1u << 2)
 //! send_backpressure_events carries a real count. Firmware that predates the field leaves those
 //! bytes zero, which is indistinguishable from "no backpressure" without this bit.
@@ -174,9 +174,9 @@ typedef enum {
 //! The watch keeps the conversation: the exchange outlives its screen, an answer that arrives
 //! while the screen is closed becomes a notification, options come with the answer (Option) and
 //! are picked with PTT_EVENT Pick, and the receiver can begin a turn of its own (Begin).
-#define AUDIO_COMPANION_CAPABILITY_CONVERSATION (1u << 5)
+#define AUDIO_COMPANION_CAPABILITY_CONVERSATION    (1u << 5)
 #define AUDIO_COMPANION_CAPABILITY_DURABLE_MOMENTS (1u << 6)
-#define AUDIO_COMPANION_CAPABILITY_PHONE_FOCUS (1u << 7)
+#define AUDIO_COMPANION_CAPABILITY_PHONE_FOCUS     (1u << 7)
 //! RECEIVER_OPTIONS is understood, and WATCH_STATS and STREAM_TIME are sent to a receiver that
 //! asks for them with it.
 #define AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS (1u << 8)
@@ -283,26 +283,26 @@ typedef enum {
 } AudioCompanionAssistantError;
 
 //! Options an answer can carry (ASSISTANT_UPDATE Option), and the longest one.
-#define AUDIO_COMPANION_ASSISTANT_MAX_OPTIONS (6)
+#define AUDIO_COMPANION_ASSISTANT_MAX_OPTIONS      (6)
 #define AUDIO_COMPANION_ASSISTANT_OPTION_MAX_BYTES (48)
 
 // ---- Watch actions (Section 4.5) ----
 
 //! Largest WATCH_ACTION fragment, and the largest joined payload.
 #define AUDIO_COMPANION_WATCH_ACTION_FRAGMENT_MAX_BYTES (180)
-#define AUDIO_COMPANION_WATCH_ACTION_PAYLOAD_MAX_BYTES (512)
-#define AUDIO_COMPANION_WATCH_ACTION_FLAG_MORE (1u << 0)
-#define AUDIO_COMPANION_WATCH_ACTION_LABEL_MAX_BYTES (48)
+#define AUDIO_COMPANION_WATCH_ACTION_PAYLOAD_MAX_BYTES  (512)
+#define AUDIO_COMPANION_WATCH_ACTION_FLAG_MORE          (1u << 0)
+#define AUDIO_COMPANION_WATCH_ACTION_LABEL_MAX_BYTES    (48)
 #define AUDIO_COMPANION_WATCH_ACTION_QUESTION_MAX_BYTES (120)
-#define AUDIO_COMPANION_WATCH_ACTION_OPTION_MAX_BYTES (48)
-#define AUDIO_COMPANION_WATCH_ACTION_MIN_OPTIONS (2)
-#define AUDIO_COMPANION_WATCH_ACTION_MAX_OPTIONS (6)
+#define AUDIO_COMPANION_WATCH_ACTION_OPTION_MAX_BYTES   (48)
+#define AUDIO_COMPANION_WATCH_ACTION_MIN_OPTIONS        (2)
+#define AUDIO_COMPANION_WATCH_ACTION_MAX_OPTIONS        (6)
 //! Longest text a WATCH_ACTION_RESULT carries (now playing, an app's name, health numbers).
 #define AUDIO_COMPANION_WATCH_ACTION_RESULT_TEXT_MAX_BYTES (160)
-#define AUDIO_COMPANION_WATCH_ACTION_APP_NAME_MAX_BYTES (48)
-#define AUDIO_COMPANION_WATCH_ACTION_HEALTH_MAX_DAYS (7)
-#define AUDIO_COMPANION_WATCH_ACTION_FIND_MAX_SECONDS (30)
-#define AUDIO_COMPANION_WATCH_ACTION_NOTICE_MAX_BYTES (120)
+#define AUDIO_COMPANION_WATCH_ACTION_APP_NAME_MAX_BYTES    (48)
+#define AUDIO_COMPANION_WATCH_ACTION_HEALTH_MAX_DAYS       (7)
+#define AUDIO_COMPANION_WATCH_ACTION_FIND_MAX_SECONDS      (30)
+#define AUDIO_COMPANION_WATCH_ACTION_NOTICE_MAX_BYTES      (120)
 
 typedef enum {
   //! u32 seconds, str label: a countdown on the watch.
@@ -376,8 +376,8 @@ typedef enum {
 #define AUDIO_COMPANION_MUSE_TX_MAX_BYTES (240)
 //! Largest MUSE_SETUP_RX payload per notification; a longer characteristic value is split across
 //! notifications with the MORE flag set on all but the last.
-#define AUDIO_COMPANION_MUSE_RX_MAX_BYTES (249)
-#define AUDIO_COMPANION_MUSE_RX_FLAG_MORE (1u << 0)
+#define AUDIO_COMPANION_MUSE_RX_MAX_BYTES    (249)
+#define AUDIO_COMPANION_MUSE_RX_FLAG_MORE    (1u << 0)
 #define AUDIO_COMPANION_MUSE_WINDOW_MIN_SECS (30)
 #define AUDIO_COMPANION_MUSE_WINDOW_MAX_SECS (600)
 
@@ -553,8 +553,8 @@ typedef struct PBL_PACKED {
 
 //! PHONE_MEDIA_STATE flags: what the phone's own audio system says, as opposed to what its media
 //! service (AMS) says. The two disagree when a player publishes "playing" while paused.
-#define AUDIO_COMPANION_PHONE_MEDIA_CHECKED (1 << 0)       //!< the phone could check
-#define AUDIO_COMPANION_PHONE_MEDIA_OTHER_AUDIO (1 << 1)   //!< another app is playing audio
+#define AUDIO_COMPANION_PHONE_MEDIA_CHECKED       (1 << 0) //!< the phone could check
+#define AUDIO_COMPANION_PHONE_MEDIA_OTHER_AUDIO   (1 << 1) //!< another app is playing audio
 #define AUDIO_COMPANION_PHONE_MEDIA_PRIMARY_AUDIO (1 << 2) //!< ... and it is non-mixable audio
 
 typedef struct PBL_PACKED {
@@ -585,7 +585,7 @@ typedef struct PBL_PACKED {
 typedef struct PBL_PACKED {
   uint8_t msg_id;
   uint8_t request_token;
-  uint8_t reason;  // AudioCompanionMuseAppCloseReason
+  uint8_t reason; // AudioCompanionMuseAppCloseReason
 } AudioCompanionMuseSetupCloseMsg;
 
 typedef struct PBL_PACKED {
@@ -605,14 +605,14 @@ typedef struct PBL_PACKED {
   uint8_t msg_id;
   //! Increments per characteristic value; the fragments of one value share it.
   uint8_t seq;
-  uint8_t flags;  // AUDIO_COMPANION_MUSE_RX_FLAG_MORE
+  uint8_t flags; // AUDIO_COMPANION_MUSE_RX_FLAG_MORE
   uint8_t length;
   //! Followed by length bytes of the value the Muse app wrote.
 } AudioCompanionMuseSetupRxHeader;
 
 typedef struct PBL_PACKED {
   uint8_t msg_id;
-  uint8_t event;  // AudioCompanionMuseEvent
+  uint8_t event; // AudioCompanionMuseEvent
   uint8_t detail;
   uint16_t mtu;
   uint16_t seconds_left;
@@ -622,8 +622,8 @@ typedef struct PBL_PACKED {
   uint8_t msg_id;
   //! 1-255, new for each press; never 0.
   uint8_t turn;
-  uint8_t event;   // AudioCompanionPttEvent
-  uint8_t detail;  // trigger (Start), AudioCompanionPttEndReason (End), cancel reason (Cancel)
+  uint8_t event;  // AudioCompanionPttEvent
+  uint8_t detail; // trigger (Start), AudioCompanionPttEndReason (End), cancel reason (Cancel)
   //! End/Cancel: frames captured in the turn (PTT_AUDIO frames 0 .. frame_count-1).
   uint16_t frame_count;
   //! Start: the longest question the watch records, in seconds.
@@ -669,8 +669,8 @@ typedef struct PBL_PACKED {
   uint8_t msg_id;
   uint8_t request_token;
   uint8_t turn;
-  uint8_t kind;    // AudioCompanionAssistantUpdateKind
-  uint8_t detail;  // Error: AudioCompanionAssistantError
+  uint8_t kind;   // AudioCompanionAssistantUpdateKind
+  uint8_t detail; // Error: AudioCompanionAssistantError
   uint8_t length;
   //! Followed by length bytes of UTF-8 text.
 } AudioCompanionAssistantUpdateHeader;
@@ -680,7 +680,7 @@ typedef struct PBL_PACKED {
   uint8_t request_token;
   //! Chosen by the phone, nonzero; the fragments of one action share it.
   uint8_t action_id;
-  uint8_t flags;  // AUDIO_COMPANION_WATCH_ACTION_FLAG_MORE
+  uint8_t flags; // AUDIO_COMPANION_WATCH_ACTION_FLAG_MORE
   uint8_t length;
   //! Followed by length bytes of the action's payload (see Section 4.5).
 } AudioCompanionWatchActionHeader;
@@ -688,7 +688,7 @@ typedef struct PBL_PACKED {
 typedef struct PBL_PACKED {
   uint8_t msg_id;
   uint8_t action_id;
-  uint8_t status;  // AudioCompanionWatchActionStatus
+  uint8_t status; // AudioCompanionWatchActionStatus
   //! Choose: the chosen option, from 0.
   uint8_t value;
   //! Optionally followed by u8 text_length (1-160) and that much UTF-8 (Section 4.5).
@@ -791,7 +791,7 @@ typedef struct {
   uint8_t request_token;
   uint8_t receiver_id[AUDIO_COMPANION_RECEIVER_ID_BYTES];
   uint8_t name_len;
-  char name[AUDIO_COMPANION_MAX_RECEIVER_NAME_BYTES + 1];  // NUL-terminated
+  char name[AUDIO_COMPANION_MAX_RECEIVER_NAME_BYTES + 1]; // NUL-terminated
 } AudioCompanionAuthRequest;
 
 typedef struct {
@@ -818,7 +818,7 @@ typedef struct {
 } AudioCompanionWatchActionFragment;
 
 typedef struct {
-  uint8_t msg_id;  // AudioCompanionCtrlMsgId
+  uint8_t msg_id; // AudioCompanionCtrlMsgId
   union {
     AudioCompanionAssistantUpdate assistant_update;
     AudioCompanionWatchActionFragment watch_action;
@@ -844,8 +844,8 @@ typedef struct {
 
 //! Parse a phone->watch control write. Tolerates trailing bytes (append-only versioning),
 //! rejects short or internally inconsistent messages, reports unknown ids distinctly.
-AudioCompanionParseResult audio_companion_protocol_parse_control(
-    const uint8_t *data, size_t length, AudioCompanionControlMsg *msg_out);
+AudioCompanionParseResult audio_companion_protocol_parse_control(const uint8_t *data, size_t length,
+                                                                 AudioCompanionControlMsg *msg_out);
 
 //! All builders return the number of bytes written.
 size_t audio_companion_protocol_build_info(uint8_t *buf, size_t buf_size,
@@ -859,19 +859,18 @@ size_t audio_companion_protocol_build_phone_media_query(uint8_t *buf, size_t buf
 size_t audio_companion_protocol_build_muse_setup_rx(uint8_t *buf, size_t buf_size, uint8_t seq,
                                                     uint8_t flags, const uint8_t *data,
                                                     uint8_t length);
-size_t audio_companion_protocol_build_muse_setup_event(uint8_t *buf, size_t buf_size,
-                                                       uint8_t event, uint8_t detail,
-                                                       uint16_t mtu, uint16_t seconds_left);
+size_t audio_companion_protocol_build_muse_setup_event(uint8_t *buf, size_t buf_size, uint8_t event,
+                                                       uint8_t detail, uint16_t mtu,
+                                                       uint16_t seconds_left);
 size_t audio_companion_protocol_build_ptt_event(uint8_t *buf, size_t buf_size, uint8_t turn,
-                                                uint8_t event, uint8_t detail,
-                                                uint16_t frame_count, uint16_t max_seconds);
+                                                uint8_t event, uint8_t detail, uint16_t frame_count,
+                                                uint16_t max_seconds);
 size_t audio_companion_protocol_build_moment_mark(uint8_t *buf, size_t buf_size, uint8_t mark_id,
                                                   uint8_t flags, uint32_t stream_id,
                                                   uint64_t sample_index, uint64_t wall_ms);
 //! Writes only the 5-byte PTT_AUDIO header; the caller appends frame entries.
-size_t audio_companion_protocol_build_ptt_audio_header(uint8_t *buf, size_t buf_size,
-                                                       uint8_t turn, uint16_t first_frame,
-                                                       uint8_t frame_count);
+size_t audio_companion_protocol_build_ptt_audio_header(uint8_t *buf, size_t buf_size, uint8_t turn,
+                                                       uint16_t first_frame, uint8_t frame_count);
 //! `text` may be NULL; longer than AUDIO_COMPANION_WATCH_ACTION_RESULT_TEXT_MAX_BYTES is cut on
 //! a character boundary.
 size_t audio_companion_protocol_build_watch_action_result(uint8_t *buf, size_t buf_size,

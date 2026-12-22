@@ -365,6 +365,14 @@ const struct pbl_mbox_chan *pbl_rproc_sf32lb_get_rx_chan(const struct pbl_rproc 
   return &prv_lcpu(rproc)->rx_chan;
 }
 
+const struct pbl_mbox_chan *pbl_rproc_sf32lb_get_audio_tx_chan(const struct pbl_rproc *rproc) {
+  return &prv_lcpu(rproc)->audio_tx_chan;
+}
+
+const struct pbl_mbox_chan *pbl_rproc_sf32lb_get_audio_rx_chan(const struct pbl_rproc *rproc) {
+  return &prv_lcpu(rproc)->audio_rx_chan;
+}
+
 const struct pbl_rproc_ops pbl_rproc_sf32lb_ops = {
   .start = prv_start,
   .stop = prv_stop,
@@ -388,7 +396,7 @@ int pbl_rproc_sf32lb_init(const struct pbl_device *dev) {
 }
 
 #ifdef CONFIG_SOC_SF32LB57
-#include PBL_DT_INSTANCES(sifli_sf32lb57_lcpu)
+#include PBL_DT_INSTANCES(sifli_sf32lb57_lcpu_rproc)
 #else
-#include PBL_DT_INSTANCES(sifli_sf32lb52_lcpu)
+#include PBL_DT_INSTANCES(sifli_sf32lb52_lcpu_rproc)
 #endif

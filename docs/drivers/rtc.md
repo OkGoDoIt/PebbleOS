@@ -21,7 +21,10 @@ structure, its operations and the class initializer macro.
 
 | Driver | Compatible | Kconfig |
 | --- | --- | --- |
-| Retained RAM | — | `CONFIG_RTC_RETAINED` |
+| Retained memory | — | `CONFIG_RTC_RETAINED` |
+| GigaDevice GD32E507 | `gd,gd32e507-rtc` | `CONFIG_RTC_GD32E507` |
 | SiFli SF32LB | `sifli,sf32lb52-rtc` | `CONFIG_RTC_SF32LB` |
+| SiFli SF32LB | `sifli,sf32lb57-rtc` | `CONFIG_RTC_SF32LB` |
+| Raspberry Pi RP2350 | `raspberrypi,rp2350-rtc` | `CONFIG_RTC_RP2350` |
 | QEMU RTC | `qemu,pebble-rtc` | `CONFIG_RTC_QEMU` |
 | POSIX RTC | — | `CONFIG_RTC_POSIX` |

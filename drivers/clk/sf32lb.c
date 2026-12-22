@@ -15,7 +15,7 @@
 #include <pbl/kernel/mmio.h>
 #include <pbl/kernel/section.h>
 #include <pbl/kernel/time.h>
-#include <pbl/soc/sf32lb/idle.h>
+#include <pbl/soc/sifli/idle.h>
 #include <pbl/util/bits.h>
 #include <pbl/util/math.h>
 #include <pbl/util/misc.h>
@@ -139,7 +139,7 @@ static const uint8_t s_sf32lb57_gate_parents[NUM_GATES] = {
   [SF32LB57_HPSYS_CLK_CRC1] = SF32LB_HPSYS_CLK_HCLK,
   [SF32LB57_HPSYS_CLK_TRNG] = SF32LB_HPSYS_CLK_PCLK,
   [SF32LB57_HPSYS_CLK_GPTIM1] = SF32LB_HPSYS_CLK_PCLK,
-  [SF32LB57_HPSYS_CLK_GPTIM2] = SF32LB_HPSYS_CLK_PERI_DIV2,
+  [SF32LB57_HPSYS_CLK_GPTIM2] = SF32LB_HPSYS_CLK_PERI,
   [SF32LB57_HPSYS_CLK_BTIM1] = SF32LB_HPSYS_CLK_PCLK,
   [SF32LB57_HPSYS_CLK_BTIM2] = SF32LB_HPSYS_CLK_PERI_DIV2,
   [SF32LB57_HPSYS_CLK_PWM1] = SF32LB_HPSYS_CLK_PERI_DIV2,

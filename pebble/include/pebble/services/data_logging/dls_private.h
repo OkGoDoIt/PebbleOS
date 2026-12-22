@@ -16,8 +16,8 @@
 #include <pbl/util/units.h>
 #include <pbl/util/uuid.h>
 
-#include <applib/data_logging.h>
-#include <kernel/pebble_tasks.h>
+#include <pebble/applib/data_logging.h>
+#include <pebble/core/pebble_tasks.h>
 #include <pebble/services/time.h>
 
 /**
@@ -90,6 +90,8 @@ typedef enum {
   DataLoggingEndpointCmdGetSendEnableRsp = 0x0A,
   /** Phone enables or disables sending. */
   DataLoggingEndpointCmdSetSendEnable = 0x0B,
+  /** Watch opens a session, with a 64-bit creation time, to phones with the time64 capability. */
+  DataLoggingEndpointCmdOpen64 = 0x0C,
 } DataLoggingEndpointCmd;
 
 /**

@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <pbl/wire/wire.h>
+
+#include <pebble/core/pebble_tasks.h>
+
 /**
  * @defgroup services_music Music
  * @ingroup services
@@ -13,8 +17,8 @@
  *
  * Abstracts the music backend (the Pebble Protocol music endpoint or the Apple Media Service)
  * behind a single interface used by the Music app. Only one backend is connected at a time. The
- * service caches the last reported metadata and player state, and emits @c PEBBLE_MEDIA_EVENT
- * events when they change. All functions are thread safe.
+ * service caches the last reported metadata and player state, and publishes on @ref music_chan
+ * when they change. All functions are thread safe.
  *
  * @code{.c}
  * char title[MUSIC_BUFFER_LENGTH], artist[MUSIC_BUFFER_LENGTH], album[MUSIC_BUFFER_LENGTH];
@@ -47,6 +51,47 @@ typedef enum {
   /** Backend reported an unrecognized state. */
   MusicPlayStateInvalid = 0xFF,
 } MusicPlayState;
+
+/** @brief What changed, in a publication on @ref music_chan. */
+typedef enum {
+  PebbleMediaEventTypeNowPlayingChanged,
+  PebbleMediaEventTypePlaybackStateChanged,
+  PebbleMediaEventTypeVolumeChanged,
+  PebbleMediaEventTypeServerConnected,
+  PebbleMediaEventTypeServerDisconnected,
+  PebbleMediaEventTypeTrackPosChanged,
+  PebbleMediaEventTypeAlbumArtUpdated,
+  /** The phone answered whether its audio is playing, see music_get_phone_audio_report(). */
+  PebbleMediaEventTypePhoneAudioReported,
+} PebbleMediaEventType;
+
+/**
+ * @brief Published when the cached state changes, with a datum read by music_event_type() and
+ * music_event_value().
+ *
+ * Now-playing and track position changes are coalesced until the previous one was
+ * taken: subscribers read the current state through the music_get_*() functions.
+ */
+PBL_WIRE_CHANNEL_DECLARE(music_chan);
+
+/** @cond INTERNAL_HIDDEN */
+static inline void *music_event_datum(PebbleMediaEventType type, uint8_t value) {
+  return (void *)(uintptr_t)(((uint32_t)type & 0xFFU) | ((uint32_t)value << 8));
+}
+/** @endcond */
+
+/** @brief What changed. */
+static inline PebbleMediaEventType music_event_type(void *datum) {
+  return (PebbleMediaEventType)((uintptr_t)datum & 0xFFU);
+}
+
+/**
+ * @brief The new @ref MusicPlayState for @c PebbleMediaEventTypePlaybackStateChanged, the new
+ * volume percent for @c PebbleMediaEventTypeVolumeChanged, 0 otherwise.
+ */
+static inline uint8_t music_event_value(void *datum) {
+  return (uint8_t)(((uintptr_t)datum >> 8) & 0xFFU);
+}
 
 /** @brief Control command sent to the player. */
 typedef enum {
@@ -142,8 +187,8 @@ bool music_get_ms_until_track_end(int64_t *ms_out);
  *
  * The media service (AMS on iOS) reports what a player publishes, and a player can publish
  * "playing" while paused. A companion app on the phone can ask the phone's audio system directly
- * whether another app is playing audio; this records its answer and puts a
- * PebbleMediaEventTypePhoneAudioReported event. Safe from any task.
+ * whether another app is playing audio; this records its answer and publishes
+ * PebbleMediaEventTypePhoneAudioReported. Safe from any task.
  *
  * @param playing Whether another app on the phone is playing audio.
  */

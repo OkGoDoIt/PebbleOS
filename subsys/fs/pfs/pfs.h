@@ -21,6 +21,9 @@
  * - The flash is NOR: once a bit is written to 0, the file must be erased or rewritten to set it
  *   back to 1. Opening with @ref OP_FLAG_OVERWRITE provides a safe way to do this.
  * - Erasing flash sectors is slow and costs power: avoid repeatedly deleting and creating files.
+ * - If a sector cannot be restored after a garbage collection, PFS stops: it leaves the flash
+ *   untouched and file operations fail with @c -EIO, until the next boot retries the recovery
+ *   or the filesystem is formatted.
  *
  * @code{.c}
  * int fd = pfs_open("myfile", OP_FLAG_WRITE | OP_FLAG_READ, FILE_TYPE_STATIC, 128);
@@ -183,13 +186,22 @@ extern int pfs_close(int fd);
  */
 extern int pfs_close_and_remove(int fd);
 
-//! Discard an uncommitted OP_FLAG_OVERWRITE file without replacing or closing its original.
-//! Refuses descriptors that are not temporary replacements.
-extern int pfs_abort_overwrite(int fd);
-
 //! Mark a fully written replacement recoverable before closing it. After interruption during
 //! close, reboot cleanup keeps the original if present, otherwise the complete replacement.
 extern int pfs_prepare_overwrite_commit(int fd);
+
+/**
+ * @brief Close a file and remove its data, without committing an @ref OP_FLAG_OVERWRITE.
+ *
+ * The original of a file opened with @ref OP_FLAG_OVERWRITE is kept, open or not; any other
+ * file is removed.
+ *
+ * @param fd File descriptor.
+ * @retval 0 Success.
+ * @retval -EINVAL Invalid descriptor.
+ * @retval -EIO Corrupt page chain.
+ */
+extern int pfs_discard(int fd);
 
 /**
  * @brief Remove a file.
@@ -237,7 +249,7 @@ extern size_t pfs_get_file_size(int fd);
  * pre-erases some space.
  *
  * @param run_filesystem_check Format the flash if PFS is not active on it.
- * @retval 0 Always.
+ * @return 0 or a negative errno if the filesystem cannot be used.
  */
 extern int pfs_init(bool run_filesystem_check);
 

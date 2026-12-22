@@ -5,7 +5,6 @@
 
 #include <stdint.h>
 
-#include <pbl/device.h>
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/section.h>
 
@@ -40,9 +39,6 @@
  * @{
  */
 
-/** @brief Class of the input devices. */
-extern const struct pbl_device_class pbl_input_class;
-
 /** @brief Event type. */
 enum pbl_input_type : uint8_t {
   /** Key or button, @c value 1 when pressed and 0 when released. */
@@ -59,6 +55,8 @@ enum pbl_input_type : uint8_t {
 
 /** @brief @ref PBL_INPUT_EV_KEY codes, with the Linux input event code values. */
 enum : uint16_t {
+  PBL_INPUT_KEY_1 = 2,
+  PBL_INPUT_KEY_2 = 3,
   PBL_INPUT_KEY_UP = 103,
   PBL_INPUT_KEY_DOWN = 108,
   PBL_INPUT_KEY_BACK = 158,

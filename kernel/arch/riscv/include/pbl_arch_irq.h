@@ -13,11 +13,23 @@
 #include <riscv_cpu.h>
 #include <soc_irqs.h>
 
+#ifdef CONFIG_RISCV_CLIC
 // CLIC levels, the most urgent last; level 0 is the threads', which no interrupt preempts. Level 1
 // switches threads, so that a switch only ever interrupts a thread, and the others are the lines'.
 #define ARCH_IRQ_LEVELS (1U << CONFIG_RISCV_CLIC_INTCTL_BITS)
 
 #define ARCH_IRQ_PRIO_LOWEST (ARCH_IRQ_LEVELS - 3U)
+#else
+// PLIC priorities, the most urgent last; priority 0 never interrupts. Handlers run with interrupts
+// masked, so a priority only orders the lines that are pending together, and the software
+// interrupt, which switches threads, only ever interrupts a thread.
+#define ARCH_IRQ_LEVELS (CONFIG_RISCV_PLIC_PRIORITIES + 1U)
+
+#define ARCH_IRQ_PRIO_LOWEST (ARCH_IRQ_LEVELS - 2U)
+
+//! The machine timer, which is no PLIC source: source 0 means none.
+#define ARCH_IRQ_MTIMER      0
+#endif
 #define ARCH_IRQ_PRIO_KERNEL ARCH_IRQ_PRIO_LOWEST
 
 struct arch_irq_prio {
@@ -30,7 +42,7 @@ struct arch_irq_prio {
 #define ARCH_IRQ_PRIO(_n)     ARCH_IRQ_PRIO_(_n)
 #define ARCH_IRQ_PRIO_(_n)    pbl_irq_prio_##_n
 
-#define ARCH_IRQ_DECLARE(_n, _name, _prio, _flags)                                                 \
+#define ARCH_IRQ_DECLARE(_n, _name, _prio, _flags, _attr)                                          \
   static_assert((_prio) >= 0 && (_prio) <= ARCH_IRQ_PRIO_LOWEST, _name ": priority out of range"); \
   static_assert(!((_flags) & PBL_IRQ_ZERO_LATENCY), _name ": no zero-latency interrupts");         \
   static const struct arch_irq_prio ARCH_IRQ_PRIO(_n)                                              \
@@ -38,17 +50,17 @@ struct arch_irq_prio {
         .irq = (_n),                                                                               \
         .prio = (_prio),                                                                           \
   };                                                                                               \
-  void ARCH_IRQ_HANDLER(_n)(void)
+  _attr void ARCH_IRQ_HANDLER(_n)(void)
 
-#define ARCH_IRQ_CONNECT(_n, _name, _prio, _isr, _arg, _flags) \
-  ARCH_IRQ_DECLARE(_n, _name, _prio, _flags);                  \
-  void ARCH_IRQ_HANDLER(_n)(void) {                            \
-    _isr(_arg);                                                \
-  }                                                            \
+#define ARCH_IRQ_CONNECT(_n, _name, _prio, _isr, _arg, _flags, _attr) \
+  ARCH_IRQ_DECLARE(_n, _name, _prio, _flags, _attr);                  \
+  void ARCH_IRQ_HANDLER(_n)(void) {                                   \
+    _isr(_arg);                                                       \
+  }                                                                   \
   static_assert(1, "")
 
-#define ARCH_IRQ_DIRECT(_n, _name, _prio, _flags) \
-  ARCH_IRQ_DECLARE(_n, _name, _prio, _flags);     \
+#define ARCH_IRQ_DIRECT(_n, _name, _prio, _flags, _attr) \
+  ARCH_IRQ_DECLARE(_n, _name, _prio, _flags, _attr);     \
   void ARCH_IRQ_HANDLER(_n)(void)
 
 // The kernel lock masks every interrupt: none is more urgent than the kernel's own

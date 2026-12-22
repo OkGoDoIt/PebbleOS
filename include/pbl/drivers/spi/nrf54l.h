@@ -8,7 +8,7 @@
 #include <pbl/drivers/gpio.h>
 #include <pbl/drivers/spi/driver.h>
 #include <pbl/kernel/irq.h>
-#include <pbl/soc/nrf/psel.h>
+#include <pbl/soc/nordic/psel.h>
 
 /**
  * @defgroup drivers_spi_nrf54l Nordic nRF54L SPIM
@@ -69,7 +69,7 @@ void pbl_spi_nrf54l_irq_handler(const struct pbl_spi_nrf54l *spi);
 #define PBL_SPI_NRF54L_DEFINE(sym, _name, _base, _irq, _clock_hz, _max_hz, _sck, _sck_psel, _mosi, \
                               _mosi_psel, _miso, _miso_psel, ...)                                  \
   PBL_SPI_BUS_STATE_DEFINE(sym, __VA_ARGS__);                                                      \
-  PBL_DEVICE_INSTANCE(sym, struct pbl_spi_nrf54l, struct pbl_spi_bus, bus){                        \
+  PBL_DEVICE_INSTANCE(sym, struct pbl_spi_nrf54l, struct pbl_spi_bus, bus) = {                     \
     .bus = PBL_SPI_BUS_INIT(sym, _name, nullptr, &pbl_spi_nrf54l_ops),                             \
     .base = (_base),                                                                               \
     .irq = (_irq),                                                                                 \

@@ -155,6 +155,10 @@ static int prv_close(struct pbl_fs_file *file) {
   return pfs_close(prv_fd(file));
 }
 
+static int prv_discard(struct pbl_fs_file *file) {
+  return pfs_discard(prv_fd(file));
+}
+
 static int prv_opendir(struct pbl_fs_dir *dir, const char *name) {
   if (*name != '\0') {
     return -ENOENT;
@@ -260,6 +264,7 @@ const struct pbl_fs_ops pbl_fs_pfs_ops = {
   .size = prv_size,
   .truncate = prv_truncate,
   .close = prv_close,
+  .discard = prv_discard,
   .opendir = prv_opendir,
   .readdir = prv_readdir,
   .closedir = prv_closedir,
@@ -279,17 +284,6 @@ int pbl_fs_pfs_optimal_size(const char *path, size_t min_size) {
   }
 
   return pfs_sector_optimal_size(min_size, strlen(name));
-}
-
-int pbl_fs_pfs_abort_replace(struct pbl_fs_file *file) {
-  if (!file->mp || file->mp->ops != &pbl_fs_pfs_ops || !(file->flags & PBL_FS_O_REPLACE)) {
-    return -EINVAL;
-  }
-  int ret = pfs_abort_overwrite(prv_fd(file));
-  if (ret == 0) {
-    *file = (struct pbl_fs_file){};
-  }
-  return ret;
 }
 
 int pbl_fs_pfs_prepare_replace(struct pbl_fs_file *file) {

@@ -28,6 +28,11 @@ The architecture
   code too, so the `.pbw` files built with the app SDK, including those
   from the app store, install and run unmodified.
 
+  A third core, `rv32`, runs the firmware as RISC-V code, on an RV32IMAC
+  hart with the memory of `m33`, for the parts of the firmware that
+  depend on the architecture. No watch has that CPU, and it does not run
+  the apps built for one.
+
 Everything below the platform is simplified. Instead of the nRF52840 or
 SF32LB52 and the chips around it, the machine has a small set of devices
 designed for the emulator, such as a framebuffer display, simple UARTs, an
@@ -37,6 +42,7 @@ therefore not exercised: use a watch for those.
 
 | Platform | Same platform as | Board | Option |
 | --- | --- | --- | --- |
+| Basalt | Pebble Time | `qemu_pebble/m4` | `CONFIG_PLATFORM_BASALT` |
 | Flint | Pebble 2 Duo | `qemu_pebble/m4` | `CONFIG_PLATFORM_FLINT`, the default |
 | Emery | Pebble Time 2 | `qemu_pebble/m33` | `CONFIG_PLATFORM_EMERY`, the default |
 | Gabbro | Pebble Round 2 | `qemu_pebble/m33` | `CONFIG_PLATFORM_GABBRO` |
@@ -51,15 +57,15 @@ Configure a build for the emulator board, build it and launch it, here for
 Emery:
 
 ```shell
-pbl configure --board qemu_pebble/m33
+pbl configure --board qemu_pebble/m33 pebble/apps/normal
 pbl build
 pbl run
 ```
 
 A window opens with the watch's screen, drawn inside a bezel of the watch,
 and the firmware boots. Each platform offers a few bezels, in the
-colors of its watches, listed in `CONFIG_QEMU_DECORATIONS` with the
-default first; `--decoration` picks another, or `none`. The terminal that launched it is the QEMU monitor;
+colors of its watches, listed in `CONFIG_SOC_QEMU_PEBBLE_DECORATIONS`
+with the default first; `--decoration` picks another, or `none`. The terminal that launched it is the QEMU monitor;
 quit with `quit` there or by closing the window.
 
 `--sunlight` shows the colors as a watch's panel does in sunlight, like
@@ -119,13 +125,13 @@ pbl emulator screenshot   # writes build/screenshot.png
 
 ### Phone data
 
-There is no phone attached, but {doc}`pbl emulator feed <../../pbl/emulator>`
+There is no phone attached, but {doc}`../../pbl/feed`
 writes what the phone app would, such as weather, music, notifications and calendar events, in a
 Pebble protocol session on the console port. The port serves one client, so it needs
 {doc}`../../pbl/console` detached:
 
 ```shell
-pbl emulator feed weather
+pbl feed weather
 ```
 
 ### Apps
@@ -170,7 +176,7 @@ session.
 | --- | --- |
 | The launching terminal | Interactive QEMU monitor |
 | `build/qemu-mon.sock` | Socket monitor, used by `pbl emulator screenshot` and scripts |
-| `localhost:12345` | Serial console, used by `pbl console`, and by `pbl emulator feed` and the `pebble` tool for the Pebble protocol; one client at a time |
+| `localhost:12345` | Serial console, used by `pbl console`, and by `pbl feed` and the `pebble` tool for the Pebble protocol; one client at a time |
 | `localhost:12344` | QEMU serial protocol, which drives the emulated hardware, used by `pbl emulator mic` and the `pebble` tool |
 | `localhost:1234` | GDB server |
 | `uart1.log` | The first UART's output, in the repository root |
@@ -194,7 +200,7 @@ nrfutil dfu usb-serial -pkg hci_uart.zip -p /dev/cu.usbmodemXXXX
 Then build with the UART transport and pass the controller's port:
 
 ```shell
-pbl configure --board qemu_pebble/m4 -DCONFIG_NIMBLE_HCI_UART=y
+pbl configure --board qemu_pebble/m4 -DCONFIG_NIMBLE_HCI_DRIVER=y pebble/apps/normal
 pbl build
 pbl run --bt-hci /dev/cu.usbmodemXXXX
 ```

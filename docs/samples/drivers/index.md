@@ -7,6 +7,7 @@ One sample per {doc}`driver class <../../drivers/index>`, in `samples/drivers`.
 
 als.md
 backlight.md
+camera.md
 can.md
 charger.md
 display.md
@@ -22,5 +23,5 @@ rtc_alarm.md
 sensor.md
 speaker.md
 touch.md
-vibe.md
+haptics.md
 ```

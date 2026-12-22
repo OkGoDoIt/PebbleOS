@@ -29,38 +29,37 @@ endpoint's own format, most of them little endian.
 | ID | Name | In PRF | Defined in |
 |---|---|---|---|
 | `0x0000` | Meta | yes | `subsys/pp/meta.c` |
-| `0x000b` | Clock (time) | | `pebble/services/clock/service.c` |
-| `0x0010` | System version | yes | `pebble/kernel/system_versions.c` |
+| `0x000b` | Clock (time) | | `pebble/apps/common/services/clock/service.c` |
+| `0x0010` | System version | yes | `pebble/apps/common/services/system_versions/service.c` |
 | `0x0011` | Remote version | yes | `subsys/pp/version.c` |
-| `0x0012` | System message | yes | `pebble/kernel/system_message.c` |
-| `0x0020` | Music | | `pebble/services/music/endpoint.c` |
-| `0x0021` | Phone | | `pebble/services/phone_pp/service.c` |
-| `0x0030` | AppMessage | | `pebble/services/app_message/app_message_receiver.c` |
-| `0x0031` | Launcher AppMessage | | `pebble/process_management/launcher_app_message.c` |
-| `0x0032` | App customization | | `pebble/process_management/app_custom_icon.c` |
-| `0x0033` | BLE control | yes | `pebble/services/bluetooth/pp_ble_control.c` |
-| `0x0034` | App run state | | `pebble/process_management/app_run_state.c` |
-| `0x0035` | Imaging | | `pebble/services/imaging/imaging.c` |
-| `0x038f` | Health sync | | `pebble/services/health_sync_endpoint/service.c` |
-| `0x07d1` | Ping | | `pebble/services/ping/service.c` |
-| `0x07d2` | Log dump | yes | `pebble/services/log_dump_endpoint/service.c` |
-| `0x07d3` | Reset | yes | `pebble/kernel/util/fw_reset.c` |
-| `0x07d6` | App log | | `pebble/services/app_log_endpoint/service.c` |
-| `0x1389` | Factory registry | yes | `pebble/services/registry_endpoint/service.c` |
-| `0x1771` | App fetch | | `pebble/services/app_fetch_endpoint/service.c` |
-| `0x1a7a` | Data logging | | `pebble/services/data_logging/dls_endpoint.c` |
-| `0x1f40` | Screenshot | | `pebble/services/compositor/screenshot_pp.c` |
-| `0x2328` | Get Bytes | yes | `pebble/services/get_bytes/get_bytes.c` |
-| `0x2710` | Audio | | `pebble/services/audio_endpoint/service.c` |
-| `0x2af8` | Voice | | `pebble/services/voice_endpoint/service.c` |
-| `0x2cb0` | Timeline action | | `pebble/services/timeline/actions_endpoint.c` |
-| `0xabcd` | App order | | `pebble/services/app_order_endpoint/service.c` |
-| `0xb1db` | BlobDB | | `pebble/services/blob_db/endpoint.c` |
-| `0xb2db` | BlobDB v2 | | `pebble/services/blob_db/endpoint2.c` |
-| `0xbeef` | Put Bytes | yes | `pebble/services/put_bytes/put_bytes.c` |
-| `0xcafe` | Poll remote | | `pebble/services/poll_remote/service.c` |
-| `0xcaff` | xsbug | | `pebble/applib/moddable/moddable.c`, with moddable |
-| `0xf00d` | Remote input | yes | `pebble/kernel/remote_input.c` |
+| `0x0012` | System message | yes | `pebble/apps/common/services/system_message/service.c` |
+| `0x0020` | Music | | `pebble/apps/common/services/music/endpoint.c` |
+| `0x0021` | Phone | | `pebble/apps/common/services/phone_pp/service.c` |
+| `0x0030` | AppMessage | | `pebble/apps/common/services/app_message/app_message_receiver.c` |
+| `0x0031` | Launcher AppMessage | | `pebble/apps/common/process_management/launcher_app_message.c` |
+| `0x0033` | BLE control | yes | `pebble/apps/common/services/bluetooth/pp_ble_control.c` |
+| `0x0034` | App run state | | `pebble/apps/common/process_management/app_run_state.c` |
+| `0x0035` | Imaging | | `pebble/apps/common/services/imaging/imaging.c` |
+| `0x038f` | Health sync | | `pebble/apps/common/services/health_sync_endpoint/service.c` |
+| `0x07d1` | Ping | | `pebble/apps/common/services/ping/service.c` |
+| `0x07d2` | Log dump | yes | `pebble/apps/common/services/log_dump_endpoint/service.c` |
+| `0x07d3` | Reset | yes | `pebble/apps/common/system/fw_reset.c` |
+| `0x07d6` | App log | | `pebble/apps/common/services/app_log_endpoint/service.c` |
+| `0x1389` | Factory registry | yes | `pebble/apps/common/services/registry_endpoint/service.c` |
+| `0x1771` | App fetch | | `pebble/apps/common/services/app_fetch_endpoint/service.c` |
+| `0x1a7a` | Data logging | | `pebble/apps/common/services/data_logging/dls_endpoint.c` |
+| `0x1f40` | Screenshot | | `pebble/apps/common/services/compositor/screenshot_pp.c` |
+| `0x2328` | Get Bytes | yes | `pebble/apps/common/services/get_bytes/get_bytes.c` |
+| `0x2710` | Audio | | `pebble/apps/common/services/audio_endpoint/service.c` |
+| `0x2af8` | Voice | | `pebble/apps/common/services/voice_endpoint/service.c` |
+| `0x2cb0` | Timeline action | | `pebble/apps/common/services/timeline/actions_endpoint.c` |
+| `0xabcd` | App order | | `pebble/apps/common/services/app_order_endpoint/service.c` |
+| `0xb1db` | BlobDB | | `pebble/apps/common/services/blob_db/endpoint.c` |
+| `0xb2db` | BlobDB v2 | | `pebble/apps/common/services/blob_db/endpoint2.c` |
+| `0xbeef` | Put Bytes | yes | `pebble/apps/common/services/put_bytes/put_bytes.c` |
+| `0xcafe` | Poll remote | | `pebble/apps/common/services/poll_remote/service.c` |
+| `0xcaff` | xsbug | | `pebble/apps/common/applib/moddable/moddable.c`, with moddable |
+| `0xf00d` | Remote input | yes | `pebble/apps/common/services/remote_input/service.c` |
 
 The watch sends on any endpoint, including ones it does not receive on.
 
@@ -99,7 +98,7 @@ sequenceDiagram
   Note over W: session opens
   W->>P: 0x0011 [0x00] version request
   P->>W: 0x0011 [0x01, response]
-  Note over W: set capabilities,<br/>PBL_PP_SESSION_CAPABILITIES,<br/>PEBBLE_REMOTE_APP_INFO_EVENT (system only)
+  Note over W: set capabilities,<br/>PBL_PP_SESSION_CAPABILITIES,<br/>remote_app_info_chan (system only)
 ```
 
 The phone asks for the watch's versions the same way, on the system version
@@ -122,7 +121,7 @@ v2 one; it then has no capabilities. A response shorter than v1 is ignored.
 
 The phone OS, `enum pbl_pp_remote_os`, is unknown (0), iOS (1), Android
 (2), macOS (3), Linux (4) or Windows (5). It reaches the rest of the firmware
-in `PEBBLE_REMOTE_APP_INFO_EVENT`.
+through `remote_app_info_chan`.
 
 ### Capabilities
 

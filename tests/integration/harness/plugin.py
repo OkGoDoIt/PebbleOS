@@ -10,7 +10,7 @@ import pytest
 from pbl.lab import default_path as default_lab_path
 
 from harness import lab as labs
-from harness.build import Build
+from harness.build import FIRMWARE, Build
 from harness.errors import HarnessError, Unsupported
 
 pytest_plugins = ("harness.fixtures",)
@@ -24,8 +24,9 @@ SCOPE_MARKERS = {
     "platforms": "platforms(*names): only on these platforms (emery, flint, gabbro)",
     "device_types": "device_types(*types): only on these device types (qemu, native, hardware)",
     "requires_config": "requires_config(*symbols): only when these Kconfig symbols are set",
-    "variants": "variants(*names): only on these firmware variants (normal, prf); "
-    "unmarked tests are for normal",
+    "application": "application(*paths): only on builds of these applications, as "
+    "their directories in the tree (e.g. pebble/apps/prf or a sample's); unmarked "
+    "tests are for the firmware, pebble/apps/normal",
     "integration_boards": "integration_boards(*names): with --integration, only on "
     "these boards (board or board@revision); with none, never",
 }
@@ -38,22 +39,27 @@ FIXTURE_NEEDS = {
 }
 
 
+def pytest_addhooks(pluginmanager):
+    from harness import hooks
+
+    pluginmanager.add_hookspecs(hooks)
+
+
 def pytest_addoption(parser):
     group = parser.getgroup("PebbleOS integration")
     group.addoption(
         "--lab",
         metavar="PATH",
         default=default_lab_path(),
-        help="Lab file: the hardware wired to this host (watches, power "
+        help="Lab file: the hardware wired to this host (devices, power "
         "supplies, Bluetooth dongles), which the setup is taken from (default: "
         "$PBL_LAB, else ~/.config/pbl/lab.yaml); the options below override it",
     )
     group.addoption(
-        "--watch",
-        "--lab-watch",
-        dest="lab_watch",
+        "--lab-device",
+        dest="lab_device",
         metavar="NAME",
-        help="The lab's watch to test, when several run the build",
+        help="The lab's device to test, when several run the build",
     )
     group.addoption(
         "--phone",
@@ -146,7 +152,7 @@ def pytest_addoption(parser):
         "--bt-hci",
         metavar="CONTROLLER",
         help="H4 controller for emulator and native builds with "
-        "CONFIG_NIMBLE_HCI_UART: 'virtual' for Bumble's software controllers, "
+        "CONFIG_NIMBLE_HCI_DRIVER: 'virtual' for Bumble's software controllers, "
         "which also give the phone one (the default), 'lab' for the lab's "
         "first dongle (the phone taking its second), or the serial port of an "
         "hci_uart dongle (for QEMU, any -serial spec)",
@@ -172,6 +178,11 @@ def pytest_addoption(parser):
         metavar="PATH",
         help="A normal firmware build, bundled ('pbl build bundle'), for tests "
         "that install it",
+    )
+    group.addoption(
+        "--app-bundle",
+        metavar="PATH",
+        help="An app bundle (.pbb) built with the app SDK, for tests that install it",
     )
     group.addoption(
         "--update-golden",
@@ -243,7 +254,7 @@ def _resolve_setup(config, build, board, device_type):
             "voltage_mv": config.getoption("voltage_mv"),
             "bt_hci": config.getoption("bt_hci"),
             "ble_controller": config.getoption("ble_controller"),
-            "watch": config.getoption("lab_watch"),
+            "device": config.getoption("lab_device"),
             "phone": config.getoption("phone"),
         },
         lab,
@@ -272,9 +283,9 @@ def _applies(item, config):
     if types and device_type and device_type not in types:
         return f"device type {device_type} not in {sorted(types)}"
     if build is not None and board == build.board:
-        variants = _marker_args(item, "variants") or {"normal"}
-        if build.variant not in variants:
-            return f"variant {build.variant} not in {sorted(variants)}"
+        applications = _marker_args(item, "application") or {FIRMWARE}
+        if build.application not in applications:
+            return f"application {build.application} not in {sorted(applications)}"
     if config.getoption("integration") and item.get_closest_marker(
         "integration_boards"
     ):
@@ -323,7 +334,7 @@ def pytest_report_header(config):
         ),
     ]
     if build is not None:
-        lines.append(f"build: {build.path} ({build.variant})")
+        lines.append(f"build: {build.path} ({build.application})")
     lines.append(f"setup: {config.pbl_setup.describe()}")
     return lines
 

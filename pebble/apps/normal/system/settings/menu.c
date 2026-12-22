@@ -1,0 +1,57 @@
+/* SPDX-FileCopyrightText: 2024 Google LLC */
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#include "activity_tracker.h"
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION
+#include "audio_companion.h"
+#endif
+#include "bluetooth.h"
+#include "display.h"
+#include "health.h"
+#include "notifications.h"
+#include "quick_view.h"
+#include "quiet_time.h"
+#include "system.h"
+#include "themes.h"
+#include "time.h"
+#include "timeline.h"
+#include "vibe_patterns.h"
+
+#include <pbl/kernel/assert.h>
+
+#include <pebble/apps/system/settings/menu.h>
+#include <pebble/apps/system/settings/quick_launch.h>
+#include <pebble/ui/app_window_stack.h>
+
+static const SettingsModuleGetMetadata s_submodule_registry[] = {
+  [SettingsMenuItemBluetooth] = settings_bluetooth_get_info,
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION
+  [SettingsMenuItemAudioCompanion] = settings_audio_companion_get_info,
+#endif
+  [SettingsMenuItemNotifications] = settings_notifications_get_info,
+#if defined(CONFIG_HAPTICS) || defined(CONFIG_SPEAKER)
+  [SettingsMenuItemVibrations] = settings_vibe_patterns_get_info,
+#endif
+  [SettingsMenuItemQuietTime] = settings_quiet_time_get_info,
+  [SettingsMenuItemTimeline] = settings_timeline_get_info,
+#ifdef CONFIG_SERVICE_PEEK_WIDGETS
+  [SettingsMenuItemQuickView] = settings_quick_view_get_info,
+#endif
+  [SettingsMenuItemHealth] = settings_health_get_info,
+  [SettingsMenuItemActivity] = settings_activity_tracker_get_info,
+  [SettingsMenuItemQuickLaunch] = settings_quick_launch_get_info,
+  [SettingsMenuItemDateTime] = settings_time_get_info,
+  [SettingsMenuItemDisplay] = settings_display_get_info,
+  [SettingsMenuItemThemes] = settings_themes_get_info,
+  [SettingsMenuItemSystem] = settings_system_get_info,
+};
+
+const SettingsModuleMetadata *settings_menu_get_submodule_info(SettingsMenuItem category) {
+  PBL_ASSERTN(category < SettingsMenuItem_Count);
+  return s_submodule_registry[category]();
+}
+
+void settings_menu_push(SettingsMenuItem category) {
+  Window *window = settings_menu_get_submodule_info(category)->init();
+  app_window_stack_push(window, true /* animated */);
+}

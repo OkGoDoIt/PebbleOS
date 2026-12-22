@@ -3,14 +3,14 @@
 
 #pragma once
 
-#include <applib/graphics/text.h>
-#include <applib/ui/kino/kino_layer.h>
-#include <apps/system/timeline/text_node.h>
+#include <pebble/apps/system/timeline/text_node.h>
+#include <pebble/graphics/text/text.h>
 #include <pebble/services/timeline/attribute.h>
 #include <pebble/services/timeline/layout_layer.h>
 #include <pebble/services/timeline/timeline_resources.h>
+#include <pebble/shell/system_theme.h>
+#include <pebble/ui/kino/layer.h>
 #include <resource/resource_ids.auto.h>
-#include <shell/system_theme.h>
 
 /**
  * @defgroup services_timeline_layout_node Layout nodes

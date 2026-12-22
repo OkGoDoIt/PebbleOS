@@ -5,9 +5,9 @@
 
 #include <stddef.h>
 
-#include <kernel/pebble_tasks.h>
-#include <process_management/app_install_types.h>
-#include <process_management/pebble_process_info.h>
+#include <pebble/core/pebble_tasks.h>
+#include <pebble/process_management/app_install_types.h>
+#include <pebble/process_management/pebble_process_info.h>
 
 /**
  * @defgroup services_process_management Process management
@@ -38,6 +38,8 @@ typedef enum AppStorageGetAppInfoResult {
   GET_APP_INFO_COULD_NOT_READ_FORMAT,
   /** The app was built with an SDK newer than the firmware supports. */
   GET_APP_INFO_INCOMPATIBLE_SDK,
+  /** The app was built for a processor other than this firmware's. */
+  GET_APP_INFO_INCOMPATIBLE_ABI,
 } AppStorageGetAppInfoResult;
 
 /**

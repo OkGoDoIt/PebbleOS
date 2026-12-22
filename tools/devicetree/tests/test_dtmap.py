@@ -189,7 +189,7 @@ def body(gen):
 
 
 def instances(gen, name):
-    return gen.instances()[f"devicetree/instances/{name}.inc"]
+    return gen.instances()[f"pbl/devicetree/instances/{name}.inc"]
 
 
 def test_instances_go_to_their_driver(tmp_path):
@@ -209,11 +209,11 @@ def test_instance_files_only_include_class_headers(tmp_path):
     assert set(re.findall(r"#include <(.+)>", instances(gen, "acme_bus"))) == {
         "clk.h",
         "intc.h",
-        "devicetree/devices.h",
+        "pbl/devicetree/devices.h",
     }
     assert set(re.findall(r"#include <(.+)>", instances(gen, "acme_sensor"))) == {
         "bus.h",
-        "devicetree/devices.h",
+        "pbl/devicetree/devices.h",
     }
 
 
@@ -293,9 +293,9 @@ def test_no_tree_gives_empty_files():
     gen.run()
     assert not body(gen)
     assert sorted(gen.instances()) == [
-        "devicetree/instances/acme_bus.inc",
-        "devicetree/instances/acme_pinctrl.inc",
-        "devicetree/instances/acme_sensor.inc",
+        "pbl/devicetree/instances/acme_bus.inc",
+        "pbl/devicetree/instances/acme_pinctrl.inc",
+        "pbl/devicetree/instances/acme_sensor.inc",
     ]
     assert "extern" not in gen.header()
 
@@ -856,6 +856,35 @@ def test_interrupts_extended_and_names(tmp_path):
         generate(tmp_path, specs={"acme,bus": spec("acme,bus", data)}, dts=dts)
 
 
+def test_optional_named_interrupt_may_be_absent(tmp_path):
+    data = {
+        **SPECS["acme,bus"],
+        "args": [{"irq": 0}, {"irq": "wakeup", "optional": True}],
+    }
+    gen = generate(tmp_path, specs={"acme,bus": spec("acme,bus", data)})
+    assert "BUS_DT_DEFINE(dt_bus, IRQ(&acme_intc, 7));" in body(gen)
+    dts = DTS.replace(
+        "        interrupt-parent = <&ctrl>;\n        interrupts = <7>;",
+        '        interrupts-extended = <&ctrl 7>, <&ctrl 5>;\n        interrupt-names = "event", "wakeup";',
+    )
+    gen = generate(tmp_path, specs={"acme,bus": spec("acme,bus", data)}, dts=dts)
+    assert "BUS_DT_DEFINE(dt_bus, IRQ(&acme_intc, 7), IRQ(&acme_intc, 5));" in body(gen)
+
+
+def test_irq_a_node_may_lack(tmp_path):
+    args = [
+        {"irq": 0},
+        {"irq": 1, "default": "NONE"},
+        {"irq": "wake", "default": "NONE"},
+    ]
+    data = {**SPECS["acme,bus"], "args": args}
+    gen = generate(tmp_path, specs={"acme,bus": spec("acme,bus", data)})
+    assert "BUS_DT_DEFINE(dt_bus, IRQ(&acme_intc, 7), NONE, NONE);" in body(gen)
+    data = {**SPECS["acme,bus"], "args": [{"irq": 1}]}
+    with pytest.raises(DtError, match="no interrupt 1"):
+        generate(tmp_path, specs={"acme,bus": spec("acme,bus", data)})
+
+
 def test_irqs_list_every_interrupt(tmp_path):
     dts = DTS.replace(
         "        interrupt-parent = <&ctrl>;\n        interrupts = <7>;",
@@ -875,6 +904,55 @@ def test_irqs_list_every_interrupt(tmp_path):
     data = {**SPECS["acme,bus"], "args": [{"irqs": True}]}
     with pytest.raises(DtError, match="needs 'default'"):
         generate(tmp_path, specs={"acme,bus": spec("acme,bus", data)}, dts=dts)
+
+
+def test_irqs_used_leave_the_others_empty(tmp_path):
+    # Lines 2 and 3 are used, through a port passing its lines on and directly; the line of a
+    # disabled node is not, nor that of a hog of the port
+    dts = DTS.replace(
+        "        interrupt-parent = <&ctrl>;\n        interrupts = <7>;",
+        "        interrupts-extended = <&ctrl 5>, <0>, <&ctrl 7>, <&ctrl 5>, <&ctrl 9>;\n"
+        "        interrupt-controller;\n        #interrupt-cells = <1>;",
+    ).replace(
+        "    bus: bus@2000 {",
+        "    port: port {\n        interrupt-parent = <&bus>;\n        interrupt-controller;\n"
+        "        #interrupt-cells = <2>;\n        gpio-controller;\n        #gpio-cells = <2>;\n"
+        "        hog {\n            gpio-hog;\n            gpios = <6 0>;\n"
+        "            output-low;\n        };\n"
+        "    };\n"
+        "    key {\n        gpios = <&port 2 0>;\n    };\n"
+        '    led {\n        gpios = <&port 4 0>;\n        status = "disabled";\n    };\n'
+        "    timer {\n        interrupt-parent = <&bus>;\n        interrupts = <3>;\n    };\n"
+        "    bus: bus@2000 {",
+    )
+    args = [
+        {"irqs": True, "item": "PARENT({sym}, {irq}, {mask})", "used": True},
+        {"irqs": True, "default": "NONE", "used": True},
+    ]
+    data = {**SPECS["acme,bus"], "args": args}
+    gen = generate(tmp_path, specs={"acme,bus": spec("acme,bus", data)}, dts=dts)
+    assert (
+        "BUS_DT_DEFINE(dt_bus, PARENT(dt_bus, IRQ(&acme_intc, 7), 0x4) "
+        "PARENT(dt_bus, IRQ(&acme_intc, 5), 0x8), NONE, NONE, IRQ(&acme_intc, 7), "
+        "IRQ(&acme_intc, 5), NONE);"
+    ) in body(gen)
+
+
+def test_irqs_slots_and_compact(tmp_path):
+    # Each line with an interrupt gets the next slot, and the compact list has them alone
+    dts = DTS.replace(
+        "        interrupt-parent = <&ctrl>;\n        interrupts = <7>;",
+        "        interrupts-extended = <&ctrl 5>, <0>, <&ctrl 7>;",
+    )
+    args = [
+        {"irqs": True, "slots": True, "default": "NO_SLOT", "wrap": "SLOTS"},
+        {"irqs": True, "compact": True},
+    ]
+    data = {**SPECS["acme,bus"], "args": args}
+    gen = generate(tmp_path, specs={"acme,bus": spec("acme,bus", data)}, dts=dts)
+    assert (
+        "BUS_DT_DEFINE(dt_bus, SLOTS(0, NO_SLOT, 1), IRQ(&acme_intc, 5), IRQ(&acme_intc, 7));"
+    ) in body(gen)
 
 
 @pytest.mark.parametrize("spi_status, fails", [("disabled", False), ("okay", True)])
@@ -1288,6 +1366,12 @@ def test_list_items_read_from_each_child(tmp_path):
             linux,code = <48>;
         };
 
+        key-d {
+            label = "D";
+            linux,code = <32>;
+            pair = <3>;
+        };
+
         key-c {
             label = "C";
             linux,code = <46>;
@@ -1329,8 +1413,8 @@ def test_list_items_read_from_each_child(tmp_path):
     )
     gen.run()
     assert (
-        'KEYS_DEFINE(dt_keys, "keys", KEY("A", 30, 40, 7), KEY("B", 48, 5, 0));'
-        in body(gen)
+        'KEYS_DEFINE(dt_keys, "keys", KEY("A", 30, 40, 7), KEY("B", 48, 5, 0), '
+        'KEY("D", 32, 5, 0));' in body(gen)
     )
 
 
@@ -1597,6 +1681,79 @@ def test_flags_and_all_gpios(tmp_path, cs_gpios, expected):
     assert f"LCDC_DEFINE(dt_lcdc, CS_HIGH | LSB, {expected});" in body(gen)
 
 
+def generate_lcdc(tmp_path, args, props):
+    specs = dict(GRAPH_SPECS)
+    specs["acme,lcdc"] = {
+        "compatible": "acme,lcdc",
+        "config": "LCDC",
+        "class": "display",
+        "define": "LCDC_DEFINE",
+        "args": args,
+    }
+    text = GRAPH_DTS.replace(
+        'compatible = "acme,lcdc";',
+        'compatible = "acme,lcdc";\n' + "".join(f"        {p}\n" for p in props),
+    )
+    path, dtb = tmp_path / "f.dts", tmp_path / "f.dtb"
+    path.write_text(text)
+    subprocess.run(
+        [dtc(), "-@", "-q", "-I", "dts", "-O", "dtb", "-o", str(dtb), str(path)],
+        check=True,
+    )
+    loaded = {
+        name: dtmap.Spec(name, data, GRAPH_CLASSES) for name, data in specs.items()
+    }
+    gen = dtmap.Generator(fdt.load(dtb), loaded, {s["config"] for s in specs.values()})
+    gen.run()
+    return gen
+
+
+def test_singular_gpio_and_sized_prop(tmp_path):
+    gen = generate_lcdc(
+        tmp_path,
+        [{"gpio": "pendown"}, {"prop": "acme,x-max", "bits": 16}],
+        ["pendown-gpio = <&gpio 3 1>;", "acme,x-max = /bits/ 16 <3850>;"],
+    )
+    assert "LCDC_DEFINE(dt_lcdc, PIN(&dt_gpio, 3, 1), 3850);" in body(gen)
+
+
+def test_singular_and_plural_gpio_fails(tmp_path):
+    with pytest.raises(DtError, match="both 'pendown-gpios' and 'pendown-gpio'"):
+        generate_lcdc(
+            tmp_path,
+            [{"gpio": "pendown"}],
+            ["pendown-gpios = <&gpio 3 1>;", "pendown-gpio = <&gpio 4 1>;"],
+        )
+
+
+def test_sized_prop_of_another_width_fails(tmp_path):
+    for value in ("<3850>", "/bits/ 16 <300 3850>"):
+        with pytest.raises(DtError, match="is not one value of 16 bits"):
+            generate_lcdc(
+                tmp_path,
+                [{"prop": "acme,x-max", "bits": 16}],
+                [f"acme,x-max = {value};"],
+            )
+
+
+def test_sized_prop_missing_takes_its_default(tmp_path):
+    gen = generate_lcdc(
+        tmp_path, [{"prop": "acme,x-max", "bits": 16, "default": 4095}], []
+    )
+    assert "LCDC_DEFINE(dt_lcdc, 4095);" in body(gen)
+
+
+def test_sized_prop_is_a_single_value():
+    for arg in (
+        {"prop": "acme,x-max", "bits": 16, "index": 0},
+        {"prop": "acme,x-max", "bits": 16, "item": "{}"},
+        {"string": "acme,x-max", "bits": 16},
+    ):
+        data = {**SPECS["acme,bus"], "args": [arg]}
+        with pytest.raises(DtError, match="'bits' is of a 'prop' of a single value"):
+            spec("acme,bus", data)
+
+
 def test_spec_provides_of_a_driver_defined_device(tmp_path):
     specs = dict(GRAPH_SPECS)
     specs["acme,osc"] = {
@@ -1861,6 +2018,20 @@ def test_references_of_a_redirected_node_alone(tmp_path):
     sensor = "sub { reset-gpios = <&gpio 9 0>; };"
     gen = sensor_generate(tmp_path, [{"gpio": "reset", "child": "sub"}], sensor)
     assert "SENSOR_DT_DEFINE(dt_sensor, PIN(&dt_gpio, 9, 0));" in body(gen)
+
+
+def test_registers_of_a_disabled_child(tmp_path):
+    # Its registers are there all the same; what else it has is not
+    sensor = (
+        "#address-cells = <1>; #size-cells = <0>;\n"
+        'port@40 { reg = <0x40>; clocks = <&ctrl 5>; status = "disabled"; };'
+    )
+    args = [
+        {"reg": 0, "child": "port"},
+        {"clock": 0, "child": "port", "optional": True},
+    ]
+    gen = sensor_generate(tmp_path, args, sensor)
+    assert "SENSOR_DT_DEFINE(dt_sensor, 0x40);" in body(gen)
 
 
 MEMORY_DTS = DTS.replace(
@@ -2376,8 +2547,8 @@ def test_instance_files_of_specs_sharing_one_of_their_compatibles(tmp_path):
         },
     )
     assert dtmap.instance_files(dtmap.load_specs(tmp_path)) == [
-        "devicetree/instances/acme_one_clk.inc",
-        "devicetree/instances/acme_two_bus.inc",
+        "pbl/devicetree/instances/acme_one_clk.inc",
+        "pbl/devicetree/instances/acme_two_bus.inc",
     ]
 
 
@@ -2389,7 +2560,7 @@ def test_instance_file_of_a_spec_for_several_compatibles(tmp_path):
         },
     )
     assert dtmap.instance_files(dtmap.load_specs(tmp_path)) == [
-        "devicetree/instances/panel.inc",
+        "pbl/devicetree/instances/panel.inc",
     ]
 
 
@@ -2428,14 +2599,14 @@ def test_main_only_writes_what_changed_and_drops_stale_files(tmp_path, monkeypat
     )
     (tmp_path / ".config").write_text("")
     out = tmp_path / "out"
-    stale = out / "devicetree" / "instances" / "gone.inc"
+    stale = out / "pbl" / "devicetree" / "instances" / "gone.inc"
     stale.parent.mkdir(parents=True)
     stale.write_text("")
     argv = ["dtmap.py", "--srcdir", str(tmp_path), "--outdir", str(out)]
     monkeypatch.setattr(sys, "argv", [*argv, "--config", str(tmp_path / ".config")])
     dtmap.main()
     assert not stale.exists()
-    files = [out / "devicetree" / "devices.h", stale.with_name("acme_a.inc")]
+    files = [out / "pbl" / "devicetree" / "devices.h", stale.with_name("acme_a.inc")]
     for path in files:
         os.utime(path, (1, 1))
     dtmap.main()
@@ -2491,7 +2662,7 @@ def test_a_needed_device_is_listed_once(tmp_path):
         "bus.h",
         "clk.h",
         "gpio.h",
-        "devicetree/devices.h",
+        "pbl/devicetree/devices.h",
     }
 
 
@@ -2557,7 +2728,7 @@ def test_only_dependency_lists_include_driver_headers(tmp_path):
     assert set(re.findall(r"#include <(.+)>", gen.deps_source())) == {
         "clk/driver.h",
         "intc.h",
-        "devicetree/devices.h",
+        "pbl/devicetree/devices.h",
         "pbl/device.h",
     }
     assert "clk/driver.h" not in instances(gen, "acme_bus")
@@ -3309,7 +3480,7 @@ def roles_c(tmp_path, chosen, config=ALL, roles=ROLES, **kwargs):
 
 def test_roles_point_at_their_device(tmp_path):
     source = roles_c(tmp_path, {"sensor": "sensor", "main_bus": "bus"})
-    assert "#include <devicetree/devices.h>" in source
+    assert "#include <pbl/devicetree/devices.h>" in source
     assert "#include <sensor.h>" in source
     assert "const struct sensor *const SENSOR = &dt_sensor;" in source
     assert "const struct bus *const MAIN_BUS = &dt_bus;" in source
@@ -3582,6 +3753,102 @@ def test_bad_io_channels_fail(tmp_path, keys, message):
             IO_CHANNEL_SPECS,
             IO_CHANNEL_CLASSES,
         )
+
+
+BLOCK_DTS = """/dts-v1/;
+/ {
+    #address-cells = <1>;
+    #size-cells = <1>;
+
+    timer@2000 {
+        reg = <0x2000 0x400>;
+
+        pwm: pwm {
+            #pwm-cells = <3>;
+        };
+    };
+
+    vref: regulator {
+        regulator-min-microvolt = <3300000>;
+    };
+
+    adc@3000 {
+        reg = <0x3000 0x400>;
+        vref-supply = <&vref>;
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        adc: adc@100 {
+            reg = <0x100>;
+            #io-channel-cells = <1>;
+        };
+    };
+
+    sense0: amplifier-0 {
+        #io-channel-cells = <0>;
+        io-channels = <&adc 4>;
+        sense-resistor-micro-ohms = <330000>;
+    };
+
+    sense1: amplifier-1 {
+        #io-channel-cells = <0>;
+        io-channels = <&adc 9>;
+        sense-resistor-micro-ohms = <220000>;
+    };
+
+    stage {
+        compatible = "acme,stage";
+        pwms = <&pwm 0 50000 0>, <&pwm 1 50000 0>;
+        io-channels = <&sense0>, <&sense1>;
+    };
+};
+"""
+
+
+def test_blocks_and_cells_of_functions_pointed_at(tmp_path):
+    specs = {
+        "acme,stage": {
+            "compatible": "acme,stage",
+            "config": "STAGE",
+            "class": "input",
+            "define": "STAGE_DEFINE",
+            "args": [
+                {"reg": 0, "of": ["pwms", ".."]},
+                {"reg": 0, "of": ["io-channels", "io-channels", ".."]},
+                {"prop": "reg", "of": ["io-channels", "io-channels"]},
+                {"cell": 0, "of": "pwms", "entry": 1},
+                {"cell": 0, "of": ["io-channels", "io-channels"], "entry": 1},
+                {"prop": "sense-resistor-micro-ohms", "of": "io-channels", "entry": 1},
+                {
+                    "prop": "regulator-min-microvolt",
+                    "of": ["io-channels", "io-channels", "..", "vref-supply"],
+                },
+            ],
+        },
+    }
+    gen = generate_with(tmp_path, BLOCK_DTS, specs, IO_CHANNEL_CLASSES)
+    assert (
+        "STAGE_DEFINE(dt_node_stage, 0x2000, 0x3000, 256, 1, 9, 220000, 3300000);"
+        in body(gen)
+    )
+
+
+@pytest.mark.parametrize(
+    "arg, message",
+    [
+        ({"cell": 0}, "needs 'of'"),
+    ],
+)
+def test_bad_block_args_fail(arg, message):
+    data = {
+        "compatible": "acme,stage",
+        "config": "STAGE",
+        "class": "input",
+        "define": "STAGE_DEFINE",
+        "args": [arg],
+    }
+    with pytest.raises(DtError, match=message):
+        dtmap.Spec("acme,stage", data, IO_CHANNEL_CLASSES)
 
 
 NVMEM_CLASSES = {

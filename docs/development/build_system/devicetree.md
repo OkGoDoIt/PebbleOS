@@ -72,7 +72,7 @@ flowchart TD
   dtmap["dtmap.py"]
   specs["*.dtmap.yaml, *.class.yaml, *.regs.yaml"]
   roles["roles.yml"]
-  out["devicetree/devices.h<br/>devicetree/partitions.h<br/>devicetree/idle_states.h<br/>devicetree/regs.h<br/>devicetree/instances/*.inc<br/>devicetree/roles.c"]
+  out["pbl/devicetree/devices.h<br/>pbl/devicetree/partitions.h<br/>pbl/devicetree/idle_states.h<br/>pbl/devicetree/regs.h<br/>pbl/devicetree/instances/*.inc<br/>pbl/devicetree/roles.c"]
   drv["drivers"]
   dts --> dtc --> dtb --> kdt --> kconfig --> cfg --> dtmap
   dtb --> dtmap
@@ -104,7 +104,7 @@ flowchart TD
    to it.
 3. **Generate.** At build time, `dtmap.py` reads the compiled tree, the
    resolved `.config` and the specs of the drivers, and writes, under
-   `generated/include/devicetree/`:
+   `generated/include/pbl/devicetree/`:
    - `instances/<compatible>.inc` for every driver with a spec: one call to
      its instance macro per enabled node it binds to, followed by the devices
      it needs; see [](#devicetree-init-order). The file exists, empty, on
@@ -328,19 +328,22 @@ class header, as `SPEAKER`:
 | --- | --- | --- |
 | `console_uart` | `uart` | |
 | `qemu_uart` | `uart` | |
-| `bt_hci_uart` | `uart` | `NIMBLE_HCI_UART` |
-| `bt_controller` | `rproc` | `NIMBLE_HCI_SF32LB` |
+| `bt_hci` | `bt_hci` | `NIMBLE_HCI_DRIVER` |
+| `bt_hci_uart` | `uart` | `BT_HCI_UART` |
 | `display` | `display` | `DISPLAY` |
 | `backlight` | `backlight` | `BACKLIGHT` |
 | `status_led` | `led` | |
 | `flash` | `flash` | `FLASH` |
+| `sd_card` | `disk` | |
 | `accel` | `sensor` | `SENSOR_ACCEL` |
 | `gyro` | `sensor` | `SENSOR_GYRO` |
 | `mag` | `sensor` | `SENSOR_MAG` |
 | `als` | `als` | `ALS` |
 | `pressure` | `sensor` | `SENSOR_PRESSURE` |
+| `ppg` | `sensor` | `SENSOR_PPG` |
 | `touch` | `touch` | `TOUCH` |
-| `vibe` | `vibe` | `VIBE` |
+| `pointer` | `input` | |
+| `haptics` | `haptics` | `HAPTICS` |
 | `mic` | `audio` | `MIC` |
 | `speaker` | `audio` | `SPEAKER` |
 | `die_temp` | `sensor` | `SENSOR_TEMP` |
@@ -350,10 +353,11 @@ class header, as `SPEAKER`:
 | `reset_cause` | `reset_cause` | `RESET_CAUSE` |
 | `battery` | `battery` | |
 | `charger` | `charger` | `CHARGER` |
-| `can_bus` | `can` | |
+| `can_bus` | `can` | `CAN_BUS` |
 | `crc` | `crc` | `CRC_HW_ACCEL` |
 | `crypto` | `crypto` | `CRYPTO_HW` |
 | `socinfo` | `socinfo` | `SOCINFO` |
+| `retained` | `nvmem` | `NVMEM_RETAINED` |
 | `system_clocksource` | `clocksource` | |
 | `system_clockevent` | `clockevent` | |
 
@@ -379,7 +383,7 @@ The add-ons of the board add theirs in their `roles.yml`; see
 there replaces the board's, and `null` removes it. A class object of the node is taken, so a node implementing
 several classes, as a display with its backlight, can have several roles.
 
-`dtmap.py` writes `devicetree/roles.c`, defining each role whose symbol is
+`dtmap.py` writes `pbl/devicetree/roles.c`, defining each role whose symbol is
 enabled:
 
 ```c
@@ -509,7 +513,7 @@ type is the device itself, or `false` for objects that are not devices, as
 pin states.
 
 A class whose header keeps its object opaque to its users names the header
-of its drivers with `driver-include`. Only `devicetree/deps.c`, which lists
+of its drivers with `driver-include`. Only `pbl/devicetree/deps.c`, which lists
 the devices each instance needs first, includes it.
 
 A class takes what the nodes of its devices have in common with `entries`, so
@@ -600,12 +604,13 @@ An argument takes its value from one place:
 | `clock`, `reset`, `mbox`, `hwlock`, `pwm`, `power-domain` | A specifier of `clocks`, `resets`, `mboxes`, `hwlocks`, `pwms`, `power-domains`, by index or by name; a `clock` name missing from `clock-names` is absent, for an input a node may lack, as is an `optional` clock whose controller is `reserved`, controlled by another image |
 | `assigned-clocks: <macro>` | The macro of each clock of `assigned-clocks`, with its parent from `assigned-clock-parents`, `{}` for none, and its rate in Hz from `assigned-clock-rates`, 0 for none |
 | `dma: <name>` | A specifier of `dmas`, by name; absent when `dma-names` does not list it |
-| `gpio: <name>` | `<name>-gpios`, or `gpios` for an empty name; with `as`, what else the port provides for the pin, as the value a peripheral selects it by |
+| `gpio: <name>` | `<name>-gpios`, or `gpios` for an empty name, or the `<name>-gpio` some bindings still have, a node with both being an error; with `as`, what else the port provides for the pin, as the value a peripheral selects it by |
 | `supply: <name>` | The regulator of `<name>-supply` |
 | `nvmem-cell: <name>` | A cell of `nvmem-cells`, by index or by name; `true` for a cell of the node's own, reached with `child`, as the unique ID in an eFuse |
 | `pinctrl: <state>` | A pin control state, by name |
-| `prop`, `string`, `strings` | A property, as a number, a string or a list of strings; with `item`, a `prop` is a table whose rows of `cells` cells are each formatted by `item`, as the OCV points of a battery |
+| `prop`, `string`, `strings` | A property, as a number, a string or a list of strings; with `item`, a `prop` is a table whose rows of `cells` cells are each formatted by `item`, as the OCV points of a battery; with `bits`, which goes with neither `index` nor `item`, a single value of that width, written after `/bits/` |
 | `flag: <property>` | `true` when a boolean property is present |
+| `cell: <index>` | A cell of the specifier of the `of` entry, as the channel of an `io-channels` entry |
 | `flags: {<property>: <C>}` | The C of each present boolean property, ORed |
 | `parent: <kind>` | What the parent provides, as the bus of a device on it |
 | `self: <kind>` | What a node provides, with `remote`, the device at the other end of a port |
@@ -623,13 +628,16 @@ with these options:
 | `default` | Value when the node does not have it; without one, the build fails |
 | `optional` | The `absent` value of the class of what the argument refers to when the node does not have it, so it may come anywhere: the class providing the kind, `regulator` for a `supply`, `ram` for a `memory`, or the `pinctrl` class of pin states. Without one, leave the argument out, for the trailing arguments of a variadic macro: a node that has an argument after an absent one fails the build. `list` arguments, `prop` tables and `irqs` without `item` are variadic too, so they come last |
 | `variadic` | With `optional`, leave the argument out even when its class has an `absent` value, for a macro whose variadic tail means something by its presence, as a receive DMA channel that also gets a buffer |
-| `index` | Which cell of a `prop`, or which entry of a `gpio` list |
+| `used` | For `irqs`, only the interrupts of the lines enabled nodes use, the others empty: as their interrupt, or as an interrupt or a GPIO of a controller passing its lines on unchanged, one without interrupts of its own whose interrupt parent the node is, as a GPIO port its EXTI. Only those interrupts get connected, and a line no node uses gets none |
+| `slots` | For `irqs`, with `default` for the others: the rank of each line among those with an interrupt, as the slot of its state in a controller that keeps state for those lines alone |
+| `compact` | For `irqs`: the interrupts of the lines that have one alone, in order, a slot each |
+| `index` | Which cell of a `prop`, one past its end taking the `default`, or which entry of a `gpio` list |
 | `cells` | The width of the rows of a `prop` table, 1 by default |
 | `all` | Every entry of a `gpio` list |
-| `of: <property>` | Read from the node this phandle property points to, e.g. `monitored-battery`. With `self`, the cells after the phandle, as many as the target's `#<property>-cells`, are the specifier of its `provides` template, e.g. the DAI of a codec in `sound-dai` |
+| `of: <property>` | Read from the node this phandle property points to, e.g. `monitored-battery`, or through a list of them, each read from the node the previous one points to, e.g. `[io-channels, io-channels]` for the ADC channel behind a current sense amplifier; `..` steps to the parent, e.g. `[pwms, ..]` for the timer of a PWM. With `self`, the cells after the phandle, as many as the target's `#<property>-cells`, are the specifier of its `provides` template, e.g. the DAI of a codec in `sound-dai` |
 | `from: <property>` | Read from the enabled node that points at this one with this phandle property, e.g. the `simple-framebuffer` that names a display controller as its `display` |
-| `entry` | Which phandle of an `of` property listing several, 0 by default, e.g. the DMA controllers of `dma-masters` |
-| `child: <unit address or name>` | Read from a child, e.g. the memory on a controller, or from a descendant by a path of names, e.g. `panel/panel-timing`; a name without a unit address also finds a child that has one, e.g. `sdram` for `sdram@70000000` |
+| `entry` | Which phandle of an `of` property listing several, 0 by default, e.g. the DMA controllers of `dma-masters`; of the first property of a list |
+| `child: <unit address or name>` | Read from a child, e.g. the memory on a controller, or from a descendant by a path of names, e.g. `panel/panel-timing`; a name without a unit address also finds a child that has one, e.g. `sdram` for `sdram@70000000`; a disabled child only gives its `reg` and `size`, its registers being there all the same, e.g. those of a port of a pin controller no board uses |
 | `remote: <port>` | Read from the device connected to a port |
 | `up: true` | Read from the parent, for a function of a block, or from the device a child of `children` is part of |
 | `wrap`, `field`, `as`, `item` | Wrap the value in a macro, make it a designated initializer, take another kind from a provider, format list items |
@@ -665,12 +673,12 @@ description gives, never an index into a table in the driver:
 
 ```c
 #define PBL_I2C_SOC_DEFINE(sym, _name, _base, _irq, _clock, _clock_hz, _pinctrl) \
-  PBL_I2C_BUS_STATE_DEFINE(sym);                                                \
-  static struct pbl_i2c_soc_state sym##_soc_state;                              \
-  PBL_DEVICE_INSTANCE(sym, struct pbl_i2c_soc, struct pbl_i2c_bus, bus){        \
-    .bus = PBL_I2C_BUS_INIT(sym, _name, nullptr, &pbl_i2c_soc_ops),             \
-    ...                                                                         \
-  };                                                                            \
+  PBL_I2C_BUS_STATE_DEFINE(sym);                                                 \
+  static struct pbl_i2c_soc_state sym##_soc_state;                               \
+  PBL_DEVICE_INSTANCE(sym, struct pbl_i2c_soc, struct pbl_i2c_bus, bus) = {      \
+    .bus = PBL_I2C_BUS_INIT(sym, _name, nullptr, &pbl_i2c_soc_ops),              \
+    ...                                                                          \
+  };                                                                             \
   PBL_IRQ_CONNECT_NUM(_irq, CONFIG_I2C_SOC_IRQ_PRIO, pbl_i2c_soc_irq_handler, &sym##_inst, 0)
 ```
 
@@ -695,16 +703,16 @@ config I2C_SOC
 The devices a node refers to are initialized before its own: the provider of
 each clock, reset, DMA channel, GPIO, interrupt, PWM, mailbox and supply, and
 the devices reached with `self`, as a panel through a port. The generator
-lists them in `devicetree/deps.c`, points the instance at its list, and
+lists them in `pbl/devicetree/deps.c`, points the instance at its list, and
 `pbl_device_init()` brings them up first, so the order of the device table
 does not matter:
 
 ```c
-/* devicetree/instances/vendor_sensor.inc */
+/* pbl/devicetree/instances/vendor_sensor.inc */
 PBL_SENSOR_VENDOR_DEFINE(dt_sensor, ...);
 PBL_DEVICE_DEPENDS_LIST(dt_sensor, &dt_sensor.dev);
 
-/* devicetree/deps.c */
+/* pbl/devicetree/deps.c */
 PBL_DEVICE_DEPS_DEFINE(dt_sensor, &dt_ldo1.dev, &dt_gpio0.dev, &dt_rcc.dev, &dt_timer1_pwm.dev);
 ```
 
@@ -729,10 +737,10 @@ needs:
 ## Using devices
 
 Code reaches a labelled device as `dt_<label>`, declared in
-`devicetree/devices.h` with the type of its class:
+`pbl/devicetree/devices.h` with the type of its class:
 
 ```c
-#include <devicetree/devices.h>
+#include <pbl/devicetree/devices.h>
 
 pbl_display_clear(&dt_lcdc0);
 ```
@@ -768,8 +776,14 @@ partitions {
 An application lays out the rest in its overlay, deleting `code` when it
 runs from elsewhere.
 
+The MPU keeps the image read-only, from `CONFIG_FLASH_OFFSET` for
+`CONFIG_FW_FLASH_SIZE` bytes, rounded out to what a region covers: 32 bytes on
+ARMv8-M, eighths of an aligned power-of-two block on ARMv7-M. A partition the
+CPU writes, as one for data in internal flash, must stay clear of that, as a
+`code` partition of seven eighths of the flash leaves the last eighth.
+
 The partitions of the flash serving the `flash` role become
-`devicetree/partitions.h`, with `PART_<LABEL>_OFFSET`, `PART_<LABEL>_SIZE` and
+`pbl/devicetree/partitions.h`, with `PART_<LABEL>_OFFSET`, `PART_<LABEL>_SIZE` and
 `PART_<LABEL>` for each, as the C layouts of `include/pbl/board/` give them
 for boards without a tree. `CONFIG_BOARD_PARTITIONS_DT` selects them, and
 `pbl` reads the generated file to find a partition. Partitions on other
@@ -793,6 +807,11 @@ code can also set by hand default to the tree when it has the node:
   above;
 - `$(dt_memory_free_addr,LABEL)` and `$(dt_memory_free_size,LABEL)`: the
   largest span of a memory node no enabled `/reserved-memory` region covers.
+
+A driver selects what an optional part of its nodes needs with
+`$(dt_compat_has_irq,COMPAT,NAME)`: `y` if an enabled node of the compatible,
+written as an identifier (`st_stm32_uart`), names the interrupt in
+`interrupt-names`.
 
 `CONFIG_SRAM_BASE` and `CONFIG_SRAM_SIZE`, the RAM the firmware lays out,
 default to the free part of the `sram0` memory node. RAM set aside for
@@ -833,7 +852,7 @@ cpus {
 };
 ```
 
-They become `devicetree/idle_states.h`, with
+They become `pbl/devicetree/idle_states.h`, with
 `PBL_DT_IDLE_STATE_<LABEL>_ENTRY_LATENCY_US`, `_EXIT_LATENCY_US` and
 `_MIN_RESIDENCY_US` for each labelled state. The SoC, which knows how to
 enter each state, fills its {doc}`idle states <../../kernel/idle>` from
@@ -866,7 +885,7 @@ The driver takes its base and size with `reg` and `size` read `of:
 memory-region`, and with `memory: memory-region` the RAM the region is in,
 when that is a device, as a PSRAM in the window of its controller or an SDRAM
 under its controller, so that it can keep it powered. A region in a RAM whose driver is not enabled fails the
-build. Every region also becomes `devicetree/reserved_memory.h`,
+build. Every region also becomes `pbl/devicetree/reserved_memory.h`,
 whose `PBL_DT_RESERVED_MEMORY_FOREACH(fn)` calls `fn(base, size)` for each:
 the scratch heap leaves those in the external RAM out.
 
@@ -881,7 +900,7 @@ config: SOC_SF32LB52
 labels: [hpsys_rcc, pmuc]
 ```
 
-When the symbol is set, `devicetree/regs.h` has `PBL_DT_REG_<LABEL>` and
+When the symbol is set, `pbl/devicetree/regs.h` has `PBL_DT_REG_<LABEL>` and
 `PBL_DT_SIZE_<LABEL>` for the first `reg` entry of each, translated through the
 `ranges` above as for instances. A label may also name another entry, as
 `{label: flash0, reg: mem}`, which gives `PBL_DT_REG_FLASH0_MEM` and

@@ -11,7 +11,10 @@ if SPI
 
 rsource "Kconfig.nrf5"
 rsource "Kconfig.nrf54l"
+rsource "Kconfig.pac55xx"
+rsource "Kconfig.pl022"
 rsource "Kconfig.sf32lb57"
+rsource "Kconfig.stm32f4"
 
 config SPI_SHELL
     bool "Shell commands"

@@ -50,7 +50,5 @@ int pbl_fs_pfs_optimal_size(const char *path, size_t min_size);
 
 /** @} */
 
-/** Discard an uncommitted PFS replacement without notifying file watchers. */
-int pbl_fs_pfs_abort_replace(struct pbl_fs_file *file);
 /** Preserve a completed replacement across power loss during commit. */
 int pbl_fs_pfs_prepare_replace(struct pbl_fs_file *file);
