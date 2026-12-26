@@ -43,6 +43,17 @@ static void prv_set_software_revision(struct pbl_bt_dis_info *info) {
   strncpy(info->sw_revision, sdk_version, PBL_BT_DIS_SW_REVISION_LEN);
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION
+static_assert(PBL_BT_DIS_HW_REVISION_LEN >= sizeof(CONFIG_AUDIO_COMPANION_HARDWARE_REVISION),
+              "Size mismatch");
+
+//! The board this firmware is for, spelled like the hwrev of its bundle. The model number is a
+//! factory value, so the receiver goes by this to tell the watches apart and to pick an update.
+static void prv_set_hardware_revision(struct pbl_bt_dis_info *info) {
+  strncpy(info->hw_revision, CONFIG_AUDIO_COMPANION_HARDWARE_REVISION, PBL_BT_DIS_HW_REVISION_LEN);
+}
+#endif
+
 void bt_dis_init(void) {
   static struct pbl_bt_dis_info s_info;
 
@@ -51,6 +62,9 @@ void bt_dis_init(void) {
   prv_set_serial_number(&s_info);
   prv_set_firmware_revision(&s_info);
   prv_set_software_revision(&s_info);
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION
+  prv_set_hardware_revision(&s_info);
+#endif
 
   pbl_bt_dis_set_info(&s_info);
 }

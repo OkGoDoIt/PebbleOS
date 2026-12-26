@@ -198,6 +198,7 @@ static const char *s_dis_serial;
 static const char *s_dis_fw;
 static const char *s_dis_sw;
 static const char *s_dis_manufacturer;
+static const char *s_dis_hw;
 
 void ble_svc_dis_init(void) {
   s_num_dis_inits++;
@@ -225,6 +226,11 @@ int ble_svc_dis_software_revision_set(const char *value) {
 
 int ble_svc_dis_manufacturer_name_set(const char *value) {
   s_dis_manufacturer = value;
+  return 0;
+}
+
+int ble_svc_dis_hardware_revision_set(const char *value) {
+  s_dis_hw = value;
   return 0;
 }
 
@@ -570,6 +576,7 @@ PBL_TEST(bt_dis_bas, dis_with_info) {
     .serial_number = "serial",
     .fw_revision = "v1.2.3",
     .sw_revision = "sw",
+    .hw_revision = "board_rev",
   };
 
   pbl_bt_dis_set_info(&info);
@@ -580,6 +587,7 @@ PBL_TEST(bt_dis_bas, dis_with_info) {
   pbl_test_assert_str_eq(s_dis_serial, "serial");
   pbl_test_assert_str_eq(s_dis_fw, "v1.2.3");
   pbl_test_assert_str_eq(s_dis_sw, "sw");
+  pbl_test_assert_str_eq(s_dis_hw, "board_rev");
   pbl_bt_dis_set_info(nullptr);
 }
 

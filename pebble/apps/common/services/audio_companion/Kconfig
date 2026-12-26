@@ -98,6 +98,14 @@ config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
       It is off until switched on from Settings, and switches itself off
       after any fault restart until it is switched on there again.
 
+config AUDIO_COMPANION_HARDWARE_REVISION
+    string
+    default "$(BOARD)_$(BOARD_REVISION)"
+    help
+      The board and its revision, as the hwrev of the firmware's bundle
+      spells them. Served as the Hardware Revision String of the Device
+      Information Service, which upstream leaves empty.
+
 config AUDIO_COMPANION_SPOOL_MIN_BYTES
     int "Audio companion spool floor (bytes)"
     default 8192
