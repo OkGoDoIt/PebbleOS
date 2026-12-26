@@ -173,6 +173,26 @@ void audio_companion_consent_ui_init(void) {
   audio_companion_set_enable_handler(prv_show_enable_prompt);
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_UI_SHELL
+#include <pbl/shell/shell.h>
+
+static int prv_cmd_consent(const struct pbl_shell *sh, size_t argc, char **argv) {
+  prv_show_consent_prompt(argc > 1 ? argv[1] : NULL);
+  return 0;
+}
+
+static int prv_cmd_enable(const struct pbl_shell *sh, size_t argc, char **argv) {
+  prv_show_enable_prompt();
+  return 0;
+}
+
+PBL_SHELL_SUBCMD_SET_CREATE(sub_audio_ui);
+PBL_SHELL_SUBCMD_ADD(sub_pebble, audio_ui, sub_audio_ui, "Audio companion screens", NULL, 0, 0);
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, consent, NULL, "Ask to allow a receiver [name]", prv_cmd_consent,
+                     1, 1);
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, enable, NULL, "Ask to turn streaming on", prv_cmd_enable, 0, 0);
+#endif
+
 #else
 
 void audio_companion_consent_ui_init(void) {

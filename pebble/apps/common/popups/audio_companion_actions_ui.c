@@ -426,6 +426,269 @@ void audio_companion_actions_ui_init(void) {
   audio_companion_assistant_set_notifier(&s_notifier);
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_UI_SHELL
+#include <pbl/shell/shell.h>
+
+#include <pebble/core/event_loop.h>
+#include <pebble/shell/system_theme.h>
+
+static void prv_shell_timer_cb(void *data) {
+  prv_timer_done_handler(data);
+  pbl_free(data);
+}
+
+static int prv_cmd_timer(const struct pbl_shell *sh, size_t argc, char **argv) {
+  main_work_call(prv_shell_timer_cb, argc > 1 ? pbl_strdup(argv[1]) : NULL);
+  return 0;
+}
+
+static void prv_shell_notice_cb(void *data) {
+  prv_notice_handler(data);
+  pbl_free(data);
+}
+
+static int prv_cmd_notice(const struct pbl_shell *sh, size_t argc, char **argv) {
+  main_work_call(prv_shell_notice_cb, pbl_strdup(argv[1]));
+  return 0;
+}
+
+static void prv_shell_choose_cb(void *data) {
+  prv_choose_handler(1, data);
+  pbl_free(data);
+}
+
+#define SHELL_LONGEST_QUESTION                                                       \
+  "Both Dana and Sam asked about Saturday at noon, and the picnic moved to Sunday. " \
+  "Which one should I put on your calendar?"
+
+static int prv_cmd_choose(const struct pbl_shell *sh, size_t argc, char **argv) {
+  WatchActionRequest *request = pbl_zalloc_check(sizeof(*request));
+  request->kind = AudioCompanionWatchActionChoose;
+  request->choose.timeout_s = 120;
+  // The longest question there can be is too long for a shell command.
+  const char *question = strcmp(argv[1], "longest") == 0 ? SHELL_LONGEST_QUESTION : argv[1];
+  strncpy(request->choose.question, question, sizeof(request->choose.question) - 1);
+  for (size_t i = 2; i < argc && i - 2 < AUDIO_COMPANION_WATCH_ACTION_MAX_OPTIONS; i++) {
+    strncpy(request->choose.options[i - 2], argv[i], sizeof(request->choose.options[0]) - 1);
+    request->choose.count++;
+  }
+  main_work_call(prv_shell_choose_cb, request);
+  return 0;
+}
+
+typedef struct {
+  const char *name;
+  AudioCompanionAssistantPhase phase;
+  uint8_t turn;
+  uint8_t error;
+  bool from_receiver;
+  uint16_t minutes_ago;
+  uint16_t recorded_ds;
+  const char *status;
+  const char *heard;
+  const char *answer;
+  const char *options[AUDIO_COMPANION_ASSISTANT_MAX_OPTIONS];
+} ShellView;
+
+//! Four pages on a round display, five screens on a rectangular one.
+#define SHELL_ESSAY_START                                                                      \
+  "Here is the plan for Saturday. The picnic starts at noon by the lake, on the grass behind " \
+  "the boathouse, and Dana has the key to the gate.\n\nSam is bringing the salad and the big " \
+  "blanket. Oliver has the folding chairs, and says the grill needs charcoal, so stop for a "  \
+  "bag on the way.\n\nIt looks dry until four, then showers. "
+#define SHELL_ESSAY_END                                                                          \
+  "Pack the tarp anyway, since the last forecast was wrong too.\n\nParking fills up by eleven. " \
+  "The lot past the bridge is a longer walk but it is free, and there is room for both "         \
+  "cars.\n\nWant me to remind you about any of these?"
+
+static const ShellView s_shell_views[] = {
+  {.name = "ask", .phase = AudioCompanionAssistantPhaseIdle},
+  {.name = "listening",
+   .phase = AudioCompanionAssistantPhaseListening,
+   .turn = 1,
+   .recorded_ds = 60},
+  {.name = "sending", .phase = AudioCompanionAssistantPhaseSending, .turn = 1},
+  {.name = "thinking",
+   .phase = AudioCompanionAssistantPhaseWaiting,
+   .turn = 1,
+   .heard = "how far did I walk yesterday"},
+  {.name = "searching",
+   .phase = AudioCompanionAssistantPhaseWaiting,
+   .turn = 1,
+   .status = "Searching your notes",
+   .heard = "what did Dana say about the picnic on Saturday and who is bringing the salad"},
+  {.name = "short",
+   .phase = AudioCompanionAssistantPhaseDone,
+   .turn = 1,
+   .heard = "how far did I walk yesterday",
+   .answer = "You walked 6.2 km yesterday, about 8,100 steps."},
+  {.name = "followup",
+   .phase = AudioCompanionAssistantPhaseDone,
+   .turn = 2,
+   .heard = "and the day before",
+   .answer = "4.8 km the day before, so yesterday was a little more."},
+  {.name = "options",
+   .phase = AudioCompanionAssistantPhaseDone,
+   .turn = 1,
+   .heard = "quiz me",
+   .answer = "What is 2 times 7?",
+   .options = {"A: 12", "B: 14", "C: 16"}},
+  {.name = "long",
+   .phase = AudioCompanionAssistantPhaseDone,
+   .turn = 1,
+   .heard = "Set a smart alarm for approximately 11.8 AM.",
+   .answer = "That time came through unclear - approximately 11.8 AM - and I don't want to set "
+             "the wrong alarm.\n\nAlso, the tool I have only sets an exact one-time alarm, no "
+             "smart-wake window.\n\nDid you mean one of these?",
+   .options = {"11:48 AM", "11:08 AM", "The next one after lunch, at 1:18 PM", "11:58 AM"}},
+  {.name = "message",
+   .phase = AudioCompanionAssistantPhaseDone,
+   .turn = 200,
+   .from_receiver = true,
+   .minutes_ago = 20,
+   .answer = "Your 3 PM with Sam moved to 4. I updated your calendar."},
+  {.name = "working",
+   .phase = AudioCompanionAssistantPhaseError,
+   .turn = 1,
+   .error = AudioCompanionAssistantErrorStillWorking,
+   .heard = "plan the picnic"},
+  {.name = "setup",
+   .phase = AudioCompanionAssistantPhaseError,
+   .turn = 1,
+   .error = AudioCompanionAssistantErrorNotSetUp},
+  {.name = "unreachable",
+   .phase = AudioCompanionAssistantPhaseError,
+   .turn = 1,
+   .error = AudioCompanionAssistantErrorUnreachable,
+   .heard = "how far did I walk yesterday"},
+  {.name = "noanswer",
+   .phase = AudioCompanionAssistantPhaseError,
+   .turn = 1,
+   .error = AudioCompanionAssistantErrorNoAnswer,
+   .heard = "how far did I walk yesterday"},
+  {.name = "nocatch",
+   .phase = AudioCompanionAssistantPhaseError,
+   .turn = 1,
+   .error = AudioCompanionAssistantErrorDidNotCatch},
+  {.name = "busy",
+   .phase = AudioCompanionAssistantPhaseError,
+   .turn = 1,
+   .error = AudioCompanionAssistantErrorBusy,
+   .heard = "how far did I walk yesterday"},
+  {.name = "essay_start",
+   .phase = AudioCompanionAssistantPhaseAnswering,
+   .turn = 1,
+   .heard = "what is the plan for Saturday",
+   .answer = SHELL_ESSAY_START},
+  {.name = "essay_more",
+   .phase = AudioCompanionAssistantPhaseAnswering,
+   .turn = 1,
+   .heard = "what is the plan for Saturday",
+   .answer = SHELL_ESSAY_START SHELL_ESSAY_END},
+  {.name = "essay",
+   .phase = AudioCompanionAssistantPhaseDone,
+   .turn = 1,
+   .heard = "what is the plan for Saturday",
+   .answer = SHELL_ESSAY_START SHELL_ESSAY_END,
+   .options =
+       {"Buy charcoal", "Pack the tarp", "Leave by half past ten to get a parking spot",
+        "All three", "None of them"}},
+  {.name = "nophone",
+   .phase = AudioCompanionAssistantPhaseError,
+   .turn = 1,
+   .error = AUDIO_COMPANION_ASSISTANT_ERROR_PHONE_UNAVAILABLE},
+};
+
+static AudioCompanionAssistantView *prv_shell_find_view(const char *name) {
+  for (size_t i = 0; i < sizeof(s_shell_views) / sizeof(s_shell_views[0]); i++) {
+    const ShellView *from = &s_shell_views[i];
+    if (strcmp(from->name, name) != 0) {
+      continue;
+    }
+    AudioCompanionAssistantView *view = pbl_zalloc_check(sizeof(*view));
+    view->turn = from->turn;
+    view->phase = from->phase;
+    view->error = from->error;
+    view->from_receiver = from->from_receiver;
+    view->max_seconds = 15;
+    view->recorded_ds = from->recorded_ds;
+    view->began_at = pbl_realtime() - from->minutes_ago * 60;
+    strncpy(view->status, from->status ? from->status : "", sizeof(view->status) - 1);
+    strncpy(view->heard, from->heard ? from->heard : "", sizeof(view->heard) - 1);
+    strncpy(view->answer, from->answer ? from->answer : "", sizeof(view->answer) - 1);
+    for (int o = 0; o < AUDIO_COMPANION_ASSISTANT_MAX_OPTIONS && from->options[o]; o++) {
+      strncpy(view->options[o], from->options[o], sizeof(view->options[o]) - 1);
+      view->option_count++;
+    }
+    return view;
+  }
+  return NULL;
+}
+
+static int prv_cmd_view(const struct pbl_shell *sh, size_t argc, char **argv) {
+  if (argc < 2) {
+    audio_companion_assistant_shell_view(NULL);
+    return 0;
+  }
+  AudioCompanionAssistantView *view = prv_shell_find_view(argv[1]);
+  if (!view) {
+    for (size_t i = 0; i < sizeof(s_shell_views) / sizeof(s_shell_views[0]); i++) {
+      pbl_shell_print(sh, "%s", s_shell_views[i].name);
+    }
+    return -1;
+  }
+  long turn;
+  if (argc > 2 && pbl_shell_strtol(argv[2], &turn) == 0) {
+    view->turn = (uint8_t)turn;
+  }
+  audio_companion_assistant_shell_view(view);
+  pbl_free(view);
+  return 0;
+}
+
+static void prv_shell_notify_cb(void *data) {
+  Uuid id;
+  void *built = prv_notification_build(data);
+  if (built) {
+    prv_notification_post(built, &id);
+  }
+  pbl_free(data);
+}
+
+static int prv_cmd_notify(const struct pbl_shell *sh, size_t argc, char **argv) {
+  AudioCompanionAssistantView *view = prv_shell_find_view(argv[1]);
+  if (!view) {
+    return -1;
+  }
+  main_work_call(prv_shell_notify_cb, view);
+  return 0;
+}
+
+static void prv_shell_text_size_cb(void *data) {
+  system_theme_set_content_size((PreferredContentSize)(uintptr_t)data);
+}
+
+static int prv_cmd_text_size(const struct pbl_shell *sh, size_t argc, char **argv) {
+  long size;
+  if (pbl_shell_strtol(argv[1], &size) != 0) {
+    return -1;
+  }
+  main_work_call(prv_shell_text_size_cb, (void *)(uintptr_t)size);
+  return 0;
+}
+
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, timer, NULL, "A timer ended [label]", prv_cmd_timer, 1, 1);
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, notice, NULL, "Show a notice <text>", prv_cmd_notice, 2, 0);
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, choose, NULL, "Ask a question <question> <option>...",
+                     prv_cmd_choose, 3, AUDIO_COMPANION_WATCH_ACTION_MAX_OPTIONS - 1);
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, view, NULL, "What the assistant's screen shows [name [turn]]",
+                     prv_cmd_view, 1, 2);
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, text_size, NULL, "Set the text size <PreferredContentSize>",
+                     prv_cmd_text_size, 2, 0);
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, notify, NULL, "Post an answer's notification <name>",
+                     prv_cmd_notify, 2, 0);
+#endif
+
 #else
 
 void audio_companion_actions_ui_init(void) {

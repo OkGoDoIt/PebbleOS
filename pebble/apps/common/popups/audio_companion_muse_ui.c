@@ -220,6 +220,31 @@ void audio_companion_muse_ui_init(void) {
   audio_companion_muse_set_ui_handlers(prv_consent_handler, prv_status_handler);
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_UI_SHELL
+#include <pbl/shell/shell.h>
+
+static int prv_cmd_pair(const struct pbl_shell *sh, size_t argc, char **argv) {
+  prv_consent_handler();
+  return 0;
+}
+
+static int prv_cmd_pair_status(const struct pbl_shell *sh, size_t argc, char **argv) {
+  long status;
+  long detail = 0;
+  if (pbl_shell_strtol(argv[1], &status) != 0 ||
+      (argc > 2 && pbl_shell_strtol(argv[2], &detail) != 0)) {
+    return -1;
+  }
+  prv_status_handler((AudioCompanionMuseStatus)status, (uint8_t)detail);
+  return 0;
+}
+
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, pair, NULL, "Ask to pair with Muse", prv_cmd_pair, 0, 0);
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, pair_status, NULL,
+                     "Show a pairing status <AudioCompanionMuseStatus> [close reason]",
+                     prv_cmd_pair_status, 2, 1);
+#endif
+
 #else
 
 void audio_companion_muse_ui_init(void) {
