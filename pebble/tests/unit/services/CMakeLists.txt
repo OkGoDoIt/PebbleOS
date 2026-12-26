@@ -1026,6 +1026,12 @@ pebble_unit_test(test_audio_companion_platform
 
 pebble_unit_test(test_audio_companion_alarms
   SOURCES pebble/apps/common/services/audio_companion/watch_actions_alarms.c
+  DEFINES CONFIG_SPEAKER
+)
+
+pebble_unit_test(test_audio_companion_alarms_no_speaker
+  SOURCE test_audio_companion_alarms.c
+  SOURCES pebble/apps/common/services/audio_companion/watch_actions_alarms.c
 )
 
 pebble_unit_test(test_audio_companion_timers

@@ -410,7 +410,8 @@ Joined payload: `u8 kind`, then (strings are `u8 length` + UTF-8):
   seven-bit weekday mask, Sunday bit 0; days are otherwise 255. Sound/vibrate are 0/1;
   tone is 0–3. Create may be disabled. Operation 4 gets one alarm. List/get/create/update
   return verified rows `iHHMMsekDDsvt\n` (13 characters plus newline): kind-10's row
-  plus sound, vibration, and tone. Ten rows fit. Invalid or duplicate rows invalidate
+  plus sound, vibration, and tone. A watch without a speaker stores sound as
+  off, and turns vibration on when sound was asked for. Ten rows fit. Invalid or duplicate rows invalidate
   the entire snapshot. The new kind prevents older firmware from ignoring options.
 - `14 Inspect`: `u8 section`, 0 status, 1 Quiet Time, 2 music. Status returns
   `revision,utc_seconds,utc_offset_seconds,capture_state\ntimezone_abbreviation`.

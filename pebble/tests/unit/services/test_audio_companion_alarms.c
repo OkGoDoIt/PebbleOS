@@ -104,6 +104,7 @@ PBL_TEST(audio_companion_alarms, create_edit_list_delete_smart) {
   pbl_test_assert(!run(3, 0, 255, 255, 255, 255, &id, text));
 }
 
+#ifdef CONFIG_SPEAKER
 PBL_TEST(audio_companion_alarms, edit_preserves_disabled_recurring_and_sound) {
   uint8_t id;
   char text[161];
@@ -127,6 +128,8 @@ PBL_TEST(audio_companion_alarms, edit_preserves_disabled_recurring_and_sound) {
   pbl_test_assert_eq(s_alarms[3].tone, AlarmTone_Chime);
 }
 
+#endif
+
 PBL_TEST(audio_companion_alarms, ten_alarms_fit_and_full_create_fails) {
   uint8_t id;
   char text[161];
@@ -139,6 +142,7 @@ PBL_TEST(audio_companion_alarms, ten_alarms_fit_and_full_create_fails) {
   pbl_test_assert_eq(strlen(text), 110);
 }
 
+#ifdef CONFIG_SPEAKER
 PBL_TEST(audio_companion_alarms, custom_recurrence_options_and_verified_partial_edit) {
   uint8_t id;
   char text[161];
@@ -186,3 +190,33 @@ PBL_TEST(audio_companion_alarms, custom_recurrence_options_and_verified_partial_
   pbl_test_assert(watch_actions_alarms(&request, &id, text, sizeof(text)));
   pbl_test_assert_eq(strlen(text), 140);
 }
+#else
+PBL_TEST(audio_companion_alarms, sound_becomes_vibration_without_a_speaker) {
+  uint8_t id;
+  char text[161];
+  WatchActionRequest request = {
+    .kind = AudioCompanionWatchActionAlarmsFull,
+    .alarms = {
+      .operation = 1,
+      .hour = 6,
+      .minute = 45,
+      .smart = 0,
+      .enabled = 1,
+      .recurrence = 3,
+      .days = 255,
+      .sound = 1,
+      .vibrate = 0,
+      .tone = 2
+    }
+  };
+  pbl_test_assert(watch_actions_alarms(&request, &id, text, sizeof(text)));
+  pbl_test_assert(s_alarms[id].vibrate_enabled && !s_alarms[id].sound_enabled);
+  pbl_test_assert_eq(text[10], '0');
+  pbl_test_assert_eq(text[11], '1');
+
+  // One that was asked to do neither stays silent.
+  request.alarms.sound = 0;
+  pbl_test_assert(watch_actions_alarms(&request, &id, text, sizeof(text)));
+  pbl_test_assert(!s_alarms[id].vibrate_enabled && !s_alarms[id].sound_enabled);
+}
+#endif
