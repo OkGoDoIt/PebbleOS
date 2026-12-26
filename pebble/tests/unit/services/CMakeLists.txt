@@ -972,6 +972,31 @@ pebble_unit_test(test_audio_companion_ptt
     ${audio_companion_memory_trial_defines}
 )
 
+# The same service as a program the companion app's tests talk to (see the top of the source): what
+# the watch builds, an 8 MiB spool included, with the real presence code.
+pebble_unit_test(test_audio_companion_virtual_watch
+  SOURCES
+    pebble/apps/common/services/audio_companion/audio_companion.c
+    pebble/apps/common/services/mic_manager/mic_manager.c
+    pebble/apps/common/services/audio_companion/assistant_view.c
+    pebble/apps/common/services/audio_companion/memory_trial.c
+    pebble/apps/common/services/audio_companion/presence.c
+    pebble/apps/common/services/audio_companion/presence_platform.c
+    pebble/apps/common/services/audio_companion/protocol.c
+    pebble/apps/common/services/audio_companion/reboot_trace.c
+    pebble/apps/common/services/audio_companion/spool.c
+    pebble/apps/common/services/audio_companion/watch_actions.c
+  DEFINES
+    CONFIG_WATCHDOG=1
+    CONFIG_SERVICE_AUDIO_COMPANION_PTT=1
+    CONFIG_SERVICE_AUDIO_COMPANION=1
+    CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
+    CONFIG_SCRATCH_HEAP_SIZE=16777216
+    AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET=8388608
+    AUDIO_COMPANION_EXTRAM_SPOOL_BYTES=8388608
+    ${audio_companion_memory_trial_defines}
+)
+
 pebble_unit_test(test_audio_companion_assistant_view
   SOURCES
     pebble/apps/common/services/audio_companion/assistant_view.c
