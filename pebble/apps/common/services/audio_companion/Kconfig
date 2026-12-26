@@ -62,7 +62,7 @@ config SERVICE_AUDIO_COMPANION_PTT
 config SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
     bool "Spool in the external RAM"
     default y
-    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
+    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && (BOARD_OBELIX || BOARD_GETAFIX)
     select RAM
     help
       Keeps the audio waiting for the receiver in 8 MiB of the SiP PSRAM
@@ -80,7 +80,7 @@ config SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
 config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
     bool "External RAM trial"
     default y
-    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
+    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && (BOARD_OBELIX || BOARD_GETAFIX)
     select RAM
     help
       Once switched on from Settings, powers the SiP PSRAM while the
