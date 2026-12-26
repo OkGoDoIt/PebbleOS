@@ -53,6 +53,9 @@
 #define MUSE_MARGIN     (10)
 #define MUSE_GAP        (4)
 #define MUSE_BAR_HEIGHT (6)
+//! On a round display, up where the glass is wide enough to show both of its ends.
+#define MUSE_BAR_WIDTH PBL_IF_ROUND_ELSE(PBL_DISPLAY_WIDTH / 2, PBL_DISPLAY_WIDTH - 4 * MUSE_MARGIN)
+#define MUSE_BAR_BOTTOM PBL_IF_ROUND_ELSE(26, MUSE_MARGIN)
 //! The dictation screen's working dot (voice_window.c), so waiting looks the way it does there.
 #define MUSE_DOT_MAX_RADIUS (9)
 #define MUSE_DOT_MIN_RADIUS (7)
@@ -659,7 +662,9 @@ static void prv_layout(MuseAppData *data, bool scroll_to_top) {
 
   // Below the status bar: short screens sit in the middle; long ones scroll. On a round display a
   // text's height depends on where it is, so moving it to the middle can change where that is.
-  const int16_t visible = MUSE_PAGE_HEIGHT - (screen.accent ? MUSE_BAR_HEIGHT + MUSE_MARGIN : 0);
+  const int16_t above_bar =
+      PBL_DISPLAY_HEIGHT - STATUS_BAR_LAYER_HEIGHT - MUSE_BAR_HEIGHT - MUSE_BAR_BOTTOM;
+  const int16_t visible = screen.accent ? above_bar : MUSE_PAGE_HEIGHT;
   for (int pass = 0; screen.centered && pass < PBL_IF_ROUND_ELSE(3, 1); pass++) {
     const int16_t spare = visible - (MUSE_MARGIN + (y - top) + MUSE_MARGIN);
     const int16_t middle = current_top + PBL_MAX(0, spare / 2);
@@ -1038,8 +1043,9 @@ static void prv_init(void) {
   layer_set_update_proc(data->options, prv_options_update_proc);
   scroll_layer_add_child(data->scroll, data->options);
 
-  data->bar = layer_create(GRect(MUSE_MARGIN * 2, bounds.size.h - MUSE_MARGIN - MUSE_BAR_HEIGHT,
-                                 bounds.size.w - MUSE_MARGIN * 4, MUSE_BAR_HEIGHT));
+  data->bar = layer_create(GRect((bounds.size.w - MUSE_BAR_WIDTH) / 2,
+                                 bounds.size.h - MUSE_BAR_BOTTOM - MUSE_BAR_HEIGHT, MUSE_BAR_WIDTH,
+                                 MUSE_BAR_HEIGHT));
   layer_set_update_proc(data->bar, prv_bar_update_proc);
   layer_add_child(root, data->bar);
 
