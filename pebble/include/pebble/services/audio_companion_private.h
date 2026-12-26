@@ -361,6 +361,9 @@ typedef enum {
 //! Result text of a heart rate read that failed because background heart rate is off.
 #define AUDIO_COMPANION_WATCH_HEALTH_HEART_RATE_OFF "off"
 
+//! Result text of a heart rate read on a watch without a heart rate sensor.
+#define AUDIO_COMPANION_WATCH_HEALTH_NO_HEART_RATE_SENSOR "no_sensor"
+
 typedef enum {
   AudioCompanionWatchActionStatusDone = 1,
   AudioCompanionWatchActionStatusDeclined = 2,

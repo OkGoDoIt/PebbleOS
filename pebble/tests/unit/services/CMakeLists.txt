@@ -1024,6 +1024,16 @@ pebble_unit_test(test_audio_companion_platform
   DEFINES CONFIG_SERVICE_AUDIO_COMPANION
 )
 
+# A watch that tracks activity but has no heart rate sensor, like the Pebble Round 2.
+pebble_unit_test(test_audio_companion_platform_no_hrm
+  SOURCE test_audio_companion_platform.c
+  MODULES rand
+  SOURCES pebble/apps/common/services/audio_companion/watch_actions_platform.c
+  DEFINES
+    CONFIG_SERVICE_ACTIVITY
+    CONFIG_SERVICE_AUDIO_COMPANION
+)
+
 pebble_unit_test(test_audio_companion_alarms
   SOURCES pebble/apps/common/services/audio_companion/watch_actions_alarms.c
   DEFINES CONFIG_SPEAKER

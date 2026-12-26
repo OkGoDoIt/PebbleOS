@@ -359,7 +359,8 @@ Joined payload: `u8 kind`, then (strings are `u8 length` + UTF-8):
   comma-separated, today first, `-1` for a day without data; for heart rate, `bpm,age_seconds` of
   the latest reading; for heart rate by day, each day's `average/lowest/highest` bpm from the
   watch's minute history. Failed: no activity data; for heart rate, the text `off` when
-  background heart rate is turned off on the watch. Heart rate by day is read a slice at a time
+  background heart rate is turned off on the watch, and `no_sensor` on a watch without a heart
+  rate sensor. Heart rate by day is read a slice at a time
   and can take a few seconds.
 - `9 Notice`: `str text` (≤ 120). A short message from the receiver itself (not the assistant),
   shown on the watch until dismissed or for 15 s.

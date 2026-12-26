@@ -7,6 +7,8 @@
 #include <pebble/applib/ui/vibes.h>
 #include <pebble/process_management/app_install_manager.h>
 #include <pebble/process_management/app_manager.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_algorithm.h>
 #include <pebble/services/alarms/alarm.h>
 #include <pebble/services/audio_companion/watch_actions.h>
 #include <pebble/services/music.h>
@@ -118,11 +120,50 @@ PBL_TEST(audio_companion_platform, find_stop_is_scoped_and_zero_never_underflows
   pbl_test_assert_eq(s_pulses, 19);
 }
 
+#ifdef CONFIG_SERVICE_ACTIVITY
+static uint8_t s_result_status;
+static char s_result_text[161];
+
+bool activity_tracking_on(void) {
+  return true;
+}
+bool activity_prefs_heart_rate_is_enabled(void) {
+  return true;
+}
+bool activity_get_metric(ActivityMetric metric, uint32_t history_len, int32_t *history) {
+  for (uint32_t i = 0; i < history_len; i++) {
+    history[i] = 70;
+  }
+  return true;
+}
+bool activity_algorithm_get_minute_history(HealthMinuteData *minute_data, uint32_t *num_records,
+                                           time_t *utc_start) {
+  return false;
+}
+time_t time_start_of_today(void) {
+  return 0;
+}
+time_t time_util_get_midnight_of(time_t ts) {
+  return 0;
+}
+
+PBL_TEST(audio_companion_platform, a_watch_without_the_sensor_never_reports_a_heart_rate) {
+  char text[161];
+  pbl_test_assert(watch_actions_health(AudioCompanionWatchHealthSteps, 1, text, sizeof(text)));
+  pbl_test_assert_str_eq(text, "70");
+  pbl_test_assert(!watch_actions_health(AudioCompanionWatchHealthHeartRate, 1, text, sizeof(text)));
+  pbl_test_assert_str_eq(text, AUDIO_COMPANION_WATCH_HEALTH_NO_HEART_RATE_SENSOR);
+  watch_actions_heart_rate_daily(4, 7);
+  pbl_test_assert_eq(s_result_status, AudioCompanionWatchActionStatusFailed);
+  pbl_test_assert_str_eq(s_result_text, AUDIO_COMPANION_WATCH_HEALTH_NO_HEART_RATE_SENSOR);
+}
+#else
 PBL_TEST(audio_companion_platform, missing_activity_service_is_explicitly_unsupported) {
   char text[161];
   pbl_test_assert(!watch_actions_health(AudioCompanionWatchHealthSteps, 1, text, sizeof(text)));
   pbl_test_assert(strstr(text, "unsupported:") == text);
 }
+#endif
 
 AlarmId alarm_create(const AlarmInfo *info) {
   return ALARM_INVALID_ID;
@@ -132,6 +173,10 @@ AudioCompanionServiceState audio_companion_get_state(void) {
 }
 bool audio_companion_send_watch_action_result(uint8_t id, uint8_t status, uint8_t value,
                                               const char *text) {
+#ifdef CONFIG_SERVICE_ACTIVITY
+  s_result_status = status;
+  strcpy(s_result_text, text);
+#endif
   return true;
 }
 uint32_t do_not_disturb_manual_revision(void) {
