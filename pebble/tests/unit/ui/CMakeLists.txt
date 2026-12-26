@@ -667,7 +667,7 @@ pebble_unit_test(test_muse_app
     pebble/subsys/graphics/ui/window.c
     pebble/apps/common/applib/ui/ui_metrics.c
     pebble/apps/common/services/audio_companion/assistant_view.c
-  PLATFORMS emery
+  PLATFORMS emery gabbro
   DEFINES USE_DISPLAY_PERIMETER_ON_FONT_LAYOUT=1 CONFIG_SERVICE_AUDIO_COMPANION_PTT=1
   TEST_IMAGES
 )

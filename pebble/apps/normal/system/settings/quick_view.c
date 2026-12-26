@@ -181,7 +181,9 @@ static void prv_button_mode_menu_push(SettingsQuickViewData *data) {
   const OptionMenuCallbacks callbacks = {
     .select = prv_button_mode_menu_select,
   };
-  const char *title = pbl_i18n_noop("Open With Down");
+  // The glass is too narrow up there for the row's own name on a round display.
+  const char *title =
+      PBL_IF_ROUND_ELSE(pbl_i18n_noop("Down Button"), pbl_i18n_noop("Open With Down"));
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
                             PBL_ARRAY_SIZE(s_button_mode_labels), true /* icons_enabled */,
                             s_button_mode_labels, data);
