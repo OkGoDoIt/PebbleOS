@@ -10,11 +10,15 @@
 #include <pbl/logging/logging.h>
 #include <pbl/util/string.h>
 
+#include <pebble/applib/graphics/fonts.h>
 #include <pebble/core/event_loop.h>
 #include <pebble/core/pebble_tasks.h>
 #include <pebble/graphics/ui/action_bar_layer.h>
+#include <pebble/graphics/ui/theme.h>
 #include <pebble/popups/audio_companion_consent_ui.h>
 #include <pebble/services/audio_companion.h>
+#include <pebble/ui/dialogs/actionable_dialog.h>
+#include <pebble/ui/dialogs/actionable_dialog_private.h>
 #include <pebble/ui/dialogs/confirmation_dialog.h>
 #include <pebble/ui/dialogs/dialog.h>
 #include <pebble/ui/modals/modal_manager.h>
@@ -99,6 +103,12 @@ static void prv_show_consent_prompt_kernel_main_cb(void *data) {
   dialog_set_text(dialog, msg);
   dialog_set_background_color(dialog, GColorCobaltBlue);
   dialog_set_text_color(dialog, GColorWhite);
+  if (system_theme_get_content_size() > PreferredContentSizeLarge) {
+    // With a name in it the question is too long for the largest text size, and this dialog can't
+    // scroll: Up and Down are its answers.
+    actionable_dialog_set_text_font(PBL_CONTAINER_OF(dialog, ActionableDialog, dialog),
+                                    fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD));
+  }
   dialog_set_icon(dialog, RESOURCE_ID_VOICE_MICROPHONE_LARGE);
   dialog_set_timeout(dialog, AUDIO_COMPANION_CONSENT_TIMEOUT_SECONDS * 1000);
   const DialogCallbacks callbacks = {

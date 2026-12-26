@@ -19,6 +19,7 @@
 #include <pebble/graphics/ui/menu_layer.h>
 #include <pebble/graphics/ui/window.h>
 #include <pebble/graphics/ui/window_stack.h>
+#include <pebble/popups/audio_companion_dialog.h>
 #include <pebble/services/audio_companion/assistant_view.h>
 #include <pebble/services/audio_companion/watch_actions.h>
 #include <pebble/services/evented_timer.h>
@@ -29,7 +30,7 @@
 #include <pebble/services/timeline/item.h>
 #include <pebble/services/timeline/timeline.h>
 #include <pebble/ui/dialogs/dialog.h>
-#include <pebble/ui/dialogs/simple_dialog.h>
+#include <pebble/ui/dialogs/private.h>
 #include <pebble/ui/modals/modal_manager.h>
 #include <pebble/ui/system_ui.h>
 #include <resource/resource_ids.auto.h>
@@ -45,7 +46,6 @@
 // ---- a timer ended ----
 
 typedef struct {
-  SimpleDialog *dialog;
   EventedTimerID buzz_timer;
   int buzzes;
   char text[AUDIO_COMPANION_WATCH_ACTION_LABEL_MAX_BYTES + 16];
@@ -78,15 +78,13 @@ static void prv_timer_done_handler(const char *label) {
   } else {
     strncpy(card->text, "Timer done", sizeof(card->text) - 1);
   }
-  card->dialog = simple_dialog_create("Muse Timer");
-  Dialog *dialog = simple_dialog_get_dialog(card->dialog);
-  dialog_set_text(dialog, card->text);
+  Dialog *dialog = audio_companion_dialog_create(
+      "Muse Timer", card->text, RESOURCE_ID_ALARM_CLOCK_LARGE, RESOURCE_ID_ALARM_CLOCK_TINY, NULL);
   dialog_set_background_color(dialog, ACTIONS_ACCENT);
   dialog_set_text_color(dialog, GColorWhite);
-  dialog_set_icon(dialog, RESOURCE_ID_ALARM_CLOCK_LARGE);
   const DialogCallbacks callbacks = {.unload = prv_timer_card_unload};
   dialog_set_callbacks(dialog, &callbacks, card);
-  simple_dialog_push(card->dialog, modal_manager_get_window_stack(ModalPriorityAlert));
+  dialog_push(dialog, modal_manager_get_window_stack(ModalPriorityAlert));
 
   light_enable_interaction();
   vibes_long_pulse();
@@ -95,32 +93,19 @@ static void prv_timer_done_handler(const char *label) {
 
 // ---- a notice ----
 
-//! How long a notice stays up if nobody dismisses it.
+//! How long a notice stays up if nobody dismisses it. One long enough to scroll waits to be read.
 #define NOTICE_TIMEOUT_MS (15 * 1000)
-
-typedef struct {
-  SimpleDialog *dialog;
-  char text[AUDIO_COMPANION_WATCH_ACTION_NOTICE_MAX_BYTES + 1];
-} NoticeCard;
-
-static void prv_notice_unload(void *context) {
-  pbl_free(context);
-}
 
 static void prv_notice_handler(const char *text) {
   PBL_ASSERT_TASK(PebbleTask_Main);
-  NoticeCard *card = pbl_zalloc_check(sizeof(*card));
-  strncpy(card->text, text, sizeof(card->text) - 1);
-  card->dialog = simple_dialog_create("Muse Notice");
-  Dialog *dialog = simple_dialog_get_dialog(card->dialog);
-  dialog_set_text(dialog, card->text);
+  bool expanded;
+  Dialog *dialog =
+      audio_companion_dialog_create("Muse Notice", text, RESOURCE_ID_GENERIC_WARNING_LARGE,
+                                    RESOURCE_ID_GENERIC_WARNING_TINY, &expanded);
   dialog_set_background_color(dialog, ACTIONS_ACCENT);
   dialog_set_text_color(dialog, GColorWhite);
-  dialog_set_icon(dialog, RESOURCE_ID_GENERIC_WARNING_LARGE);
-  dialog_set_timeout(dialog, NOTICE_TIMEOUT_MS);
-  const DialogCallbacks callbacks = {.unload = prv_notice_unload};
-  dialog_set_callbacks(dialog, &callbacks, card);
-  simple_dialog_push(card->dialog, modal_manager_get_window_stack(ModalPriorityGeneric));
+  dialog_set_timeout(dialog, expanded ? DIALOG_TIMEOUT_INFINITE : NOTICE_TIMEOUT_MS);
+  dialog_push(dialog, modal_manager_get_window_stack(ModalPriorityGeneric));
   light_enable_interaction();
   vibes_short_pulse();
 }

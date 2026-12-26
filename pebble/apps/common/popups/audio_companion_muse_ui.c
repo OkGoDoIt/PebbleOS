@@ -13,12 +13,12 @@
 #include <pebble/core/event_loop.h>
 #include <pebble/core/pebble_tasks.h>
 #include <pebble/graphics/ui/action_bar_layer.h>
+#include <pebble/popups/audio_companion_dialog.h>
 #include <pebble/services/audio_companion/muse_setup_relay.h>
 #include <pebble/services/audio_companion_private.h>
 #include <pebble/ui/dialogs/confirmation_dialog.h>
 #include <pebble/ui/dialogs/dialog.h>
 #include <pebble/ui/dialogs/private.h>
-#include <pebble/ui/dialogs/simple_dialog.h>
 #include <pebble/ui/modals/modal_manager.h>
 #include <resource/resource_ids.auto.h>
 
@@ -35,7 +35,7 @@ typedef struct {
 } MuseConsentPrompt;
 
 typedef struct {
-  SimpleDialog *dialog;
+  Dialog *dialog;
   //! Set before the card is popped by this code, so its unload does not read as the user leaving.
   bool popped_by_us;
   bool ending;
@@ -125,27 +125,26 @@ static void prv_pop_card(void) {
     return;
   }
   s_card->popped_by_us = true;
-  dialog_pop(simple_dialog_get_dialog(s_card->dialog));
+  dialog_pop(s_card->dialog);
 }
 
 static void prv_push_card(const char *text, bool ending) {
   prv_pop_card();
   MuseStatusCard *card = pbl_zalloc_check(sizeof(*card));
   card->ending = ending;
-  card->dialog = simple_dialog_create("Muse");
-  Dialog *dialog = simple_dialog_get_dialog(card->dialog);
-  dialog_set_text(dialog, text);
+  Dialog *dialog = audio_companion_dialog_create(
+      "Muse", text, ending ? RESOURCE_ID_GENERIC_CONFIRMATION_LARGE : RESOURCE_ID_RESULT_SENT_LARGE,
+      ending ? RESOURCE_ID_GENERIC_CONFIRMATION_TINY : RESOURCE_ID_RESULT_SENT_TINY, NULL);
+  card->dialog = dialog;
   dialog_set_background_color(dialog, GColorCobaltBlue);
   dialog_set_text_color(dialog, GColorWhite);
-  dialog_set_icon(dialog,
-                  ending ? RESOURCE_ID_GENERIC_CONFIRMATION_LARGE : RESOURCE_ID_RESULT_SENT_LARGE);
   if (ending) {
     dialog_set_timeout(dialog, MUSE_ENDING_TIMEOUT_MS);
   }
   const DialogCallbacks callbacks = {.unload = prv_card_unload};
   dialog_set_callbacks(dialog, &callbacks, card);
   s_card = card;
-  simple_dialog_push(card->dialog, modal_manager_get_window_stack(ModalPriorityGeneric));
+  dialog_push(dialog, modal_manager_get_window_stack(ModalPriorityGeneric));
 }
 
 static const char *prv_ending_text(uint8_t reason) {

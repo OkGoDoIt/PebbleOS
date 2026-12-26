@@ -7,9 +7,10 @@
 #include <pebble/applib/app.h>
 #include <pebble/applib/app_exit_reason.h>
 #include <pebble/applib/ui/vibes.h>
+#include <pebble/popups/audio_companion_dialog.h>
 #include <pebble/services/audio_companion.h>
 #include <pebble/ui/dialogs/dialog.h>
-#include <pebble/ui/dialogs/simple_dialog.h>
+#include <pebble/ui/dialogs/private.h>
 #include <resource/resource_ids.auto.h>
 
 //! Long enough to read "Marked" and the line under it on the way back to the watchface.
@@ -77,15 +78,14 @@ static void prv_main(void) {
     vibes_double_pulse();
   }
 
-  SimpleDialog *simple_dialog = simple_dialog_create("MarkMoment");
-  Dialog *dialog = simple_dialog_get_dialog(simple_dialog);
-  dialog_set_text(dialog, prv_text(result));
-  dialog_set_icon(dialog,
-                  marked ? RESOURCE_ID_GENERIC_PIN_LARGE : RESOURCE_ID_GENERIC_WARNING_LARGE);
+  Dialog *dialog = audio_companion_dialog_create(
+      "MarkMoment", prv_text(result),
+      marked ? RESOURCE_ID_GENERIC_PIN_LARGE : RESOURCE_ID_GENERIC_WARNING_LARGE,
+      marked ? RESOURCE_ID_GENERIC_PIN_TINY : RESOURCE_ID_GENERIC_WARNING_TINY, NULL);
   dialog_set_background_color(
       dialog, PBL_IF_COLOR_ELSE(marked ? GColorMediumAquamarine : GColorMelon, GColorWhite));
   dialog_set_timeout(dialog, marked ? MARK_MOMENT_DIALOG_MS : DIALOG_TIMEOUT_INFINITE);
-  app_simple_dialog_push(simple_dialog);
+  app_dialog_push(dialog);
   app_event_loop();
 }
 
