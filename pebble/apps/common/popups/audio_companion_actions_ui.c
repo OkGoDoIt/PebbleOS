@@ -134,23 +134,98 @@ typedef struct {
   bool answered;
   EventedTimerID timeout_timer;
   WatchActionRequest request;
+  GFont question_font;
+  int16_t question_height;
+  //! Where the question is on the screen while the first option is in the middle of it.
+  int16_t question_top;
 } ChoiceWindow;
 
 static ChoiceWindow *s_choice;
 
-static GFont prv_question_font(void) {
-  return fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-}
+#define CHOICE_ALIGNMENT PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft)
+//! On a round display, as wide as the rows that move up with the question.
+#define CHOICE_QUESTION_MARGIN \
+  PBL_IF_ROUND_ELSE(MENU_CELL_ROUND_UNFOCUSED_HORIZONTAL_INSET, ACTIONS_MARGIN)
 
 static GFont prv_option_font(void) {
   return fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
 }
 
-static int16_t prv_text_height(const char *text, GFont font, int16_t width) {
-  const GSize size = graphics_text_layout_get_max_used_size(
-      graphics_context_get_current_context(), text, font, GRect(0, 0, width, 1000),
-      GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
-  return size.h;
+//! The room for an option's text. On a round display, what a menu row there gives its own.
+static int16_t prv_option_width(bool focused) {
+  return PBL_DISPLAY_WIDTH - 2 * PBL_IF_ROUND_ELSE(focused
+                                                       ? MENU_CELL_ROUND_FOCUSED_HORIZONTAL_INSET
+                                                       : MENU_CELL_ROUND_UNFOCUSED_HORIZONTAL_INSET,
+                                                   ACTIONS_MARGIN);
+}
+
+static int16_t prv_option_text_height(const char *option, bool focused) {
+#if PBL_ROUND
+  if (!focused) {
+    return fonts_get_font_height(prv_option_font());
+  }
+#endif
+  return graphics_text_layout_get_max_used_size(graphics_context_get_current_context(), option,
+                                                prv_option_font(),
+                                                GRect(0, 0, prv_option_width(focused), 1000),
+                                                GTextOverflowModeWordWrap, CHOICE_ALIGNMENT, NULL)
+      .h;
+}
+
+static int16_t prv_option_height(const char *option, bool focused) {
+#if PBL_ROUND
+  if (!focused) {
+    return MENU_CELL_ROUND_UNFOCUSED_TALL_CELL_HEIGHT;
+  }
+#endif
+  int16_t min = menu_cell_basic_cell_height();
+#if PBL_ROUND
+  // The text in it doesn't follow the text size, and the question needs the room.
+  min = PBL_MIN(min, MENU_CELL_ROUND_FOCUSED_SHORT_CELL_HEIGHT);
+#endif
+  return PBL_MAX(min, prv_option_text_height(option, focused) + ACTIONS_MARGIN + 4);
+}
+
+static void prv_question_layout(const ChoiceWindow *choice, TextLayoutExtended *layout) {
+  *layout = (TextLayoutExtended){};
+#if PBL_ROUND
+  graphics_text_attributes_enable_screen_text_flow((GTextLayoutCacheRef)layout, ACTIONS_MARGIN);
+  graphics_text_attributes_enable_paging((GTextLayoutCacheRef)layout,
+                                         GPoint(CHOICE_QUESTION_MARGIN, choice->question_top),
+                                         GRect(0, 0, PBL_DISPLAY_WIDTH, PBL_DISPLAY_HEIGHT));
+#endif
+}
+
+static void prv_measure_question(ChoiceWindow *choice, const char *font_key) {
+  choice->question_font = fonts_get_system_font(font_key);
+#if PBL_ROUND
+  const int16_t below =
+      (PBL_DISPLAY_HEIGHT - prv_option_height(choice->request.choose.options[0], true)) / 2;
+#endif
+  // On a round display the lines are as wide as the glass is where they are, and where they are
+  // depends on how many there are.
+  for (int pass = 0; pass < PBL_IF_ROUND_ELSE(3, 1); pass++) {
+#if PBL_ROUND
+    choice->question_top =
+        PBL_MAX(ACTIONS_MARGIN, below - choice->question_height + ACTIONS_MARGIN / 2);
+#endif
+    TextLayoutExtended layout;
+    prv_question_layout(choice, &layout);
+    const GRect box = GRect(0, 0, PBL_DISPLAY_WIDTH - 2 * CHOICE_QUESTION_MARGIN, 1000);
+    choice->question_height =
+        graphics_text_layout_get_max_used_size(
+            graphics_context_get_current_context(), choice->request.choose.question,
+            choice->question_font, box, GTextOverflowModeWordWrap, CHOICE_ALIGNMENT,
+            (GTextLayoutCacheRef)&layout)
+            .h +
+        2 * ACTIONS_MARGIN;
+  }
+#if PBL_ROUND
+  if (choice->question_height > below && strcmp(font_key, FONT_KEY_GOTHIC_14_BOLD) != 0) {
+    // Nothing scrolls above the first option: a long question has to fit there.
+    prv_measure_question(choice, FONT_KEY_GOTHIC_14_BOLD);
+  }
+#endif
 }
 
 static void prv_choice_finish(ChoiceWindow *choice, uint8_t status, uint8_t index) {
@@ -169,42 +244,41 @@ static uint16_t prv_num_rows(MenuLayer *menu, uint16_t section, void *context) {
 
 static int16_t prv_header_height(MenuLayer *menu, uint16_t section, void *context) {
   ChoiceWindow *choice = context;
-  const int16_t width =
-      layer_get_bounds_by_value(menu_layer_get_layer(menu)).size.w - 2 * ACTIONS_MARGIN;
-  return prv_text_height(choice->request.choose.question, prv_question_font(), width) +
-         2 * ACTIONS_MARGIN;
+  return choice->question_height;
 }
 
 static void prv_draw_header(GContext *ctx, const Layer *cell, uint16_t section, void *context) {
   ChoiceWindow *choice = context;
   GRect box = layer_get_bounds_by_value(cell);
-  box = grect_inset(box, GEdgeInsets(ACTIONS_MARGIN / 2, ACTIONS_MARGIN, 0, ACTIONS_MARGIN));
+  box = grect_inset(
+      box, GEdgeInsets(ACTIONS_MARGIN / 2, CHOICE_QUESTION_MARGIN, 0, CHOICE_QUESTION_MARGIN));
+  TextLayoutExtended layout;
+  prv_question_layout(choice, &layout);
   graphics_context_set_text_color(ctx, GColorBlack);
-  graphics_draw_text(ctx, choice->request.choose.question, prv_question_font(), box,
-                     GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
+  graphics_draw_text(ctx, choice->request.choose.question, choice->question_font, box,
+                     GTextOverflowModeWordWrap, CHOICE_ALIGNMENT, (GTextLayoutCacheRef)&layout);
 }
 
 static int16_t prv_cell_height(MenuLayer *menu, MenuIndex *index, void *context) {
   ChoiceWindow *choice = context;
-  const int16_t width =
-      layer_get_bounds_by_value(menu_layer_get_layer(menu)).size.w - 2 * ACTIONS_MARGIN;
-  const int16_t text =
-      prv_text_height(choice->request.choose.options[index->row], prv_option_font(), width);
-  const int16_t min = menu_cell_basic_cell_height();
-  return PBL_MAX(min, text + ACTIONS_MARGIN + 4);
+  return prv_option_height(choice->request.choose.options[index->row],
+                           menu_layer_is_index_selected(menu, index));
 }
 
 static void prv_draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *context) {
   ChoiceWindow *choice = context;
   const char *option = choice->request.choose.options[index->row];
-  GRect box = layer_get_bounds_by_value(cell);
-  const int16_t width = box.size.w - 2 * ACTIONS_MARGIN;
-  const int16_t text = prv_text_height(option, prv_option_font(), width);
-  box = GRect(ACTIONS_MARGIN, (box.size.h - text) / 2 - 4, width, text + 4);
-  graphics_context_set_text_color(ctx,
-                                  menu_cell_layer_is_highlighted(cell) ? GColorWhite : GColorBlack);
-  graphics_draw_text(ctx, option, prv_option_font(), box, GTextOverflowModeWordWrap,
-                     GTextAlignmentLeft, NULL);
+  const bool focused = menu_cell_layer_is_highlighted(cell);
+  const GRect bounds = layer_get_bounds_by_value(cell);
+  const int16_t width = prv_option_width(focused);
+  const int16_t text = prv_option_text_height(option, focused);
+  const GRect box =
+      GRect((bounds.size.w - width) / 2, (bounds.size.h - text) / 2 - 4, width, text + 4);
+  graphics_context_set_text_color(ctx, focused ? GColorWhite : GColorBlack);
+  graphics_draw_text(ctx, option, prv_option_font(), box,
+                     PBL_IF_ROUND_ELSE(focused, true) ? GTextOverflowModeWordWrap
+                                                      : GTextOverflowModeTrailingEllipsis,
+                     CHOICE_ALIGNMENT, NULL);
 }
 
 static void prv_select(MenuLayer *menu, MenuIndex *index, void *context) {
@@ -248,6 +322,7 @@ static void prv_choose_handler(uint8_t action_id, const WatchActionRequest *requ
   }
   choice->action_id = action_id;
   choice->request = *request;
+  prv_measure_question(choice, FONT_KEY_GOTHIC_18_BOLD);
 
   window_init(&choice->window, WINDOW_NAME("Muse Choice"));
   window_set_user_data(&choice->window, choice);
