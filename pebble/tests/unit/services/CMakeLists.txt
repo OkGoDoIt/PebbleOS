@@ -867,6 +867,12 @@ pebble_unit_test(test_audio_companion_protocol
     pebble/apps/common/services/audio_companion/protocol.c
 )
 
+pebble_unit_test(test_audio_companion_presence
+  SOURCES
+    pebble/apps/common/services/audio_companion/presence.c
+    pebble/apps/common/services/audio_companion/presence_platform.c
+)
+
 # The heartbeat the official Core Devices app's Battery screen is built from. See
 # UPSTREAM_MERGE_CHECKLIST.md Trap 1: the schema guard checks the record's shape, this checks the
 # bytes the firmware actually hands to DLS.

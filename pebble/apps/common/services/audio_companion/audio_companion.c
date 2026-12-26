@@ -9,6 +9,7 @@
 
 #include <pebble/services/audio_companion/auth.h>
 #include <pebble/services/audio_companion/memory_trial.h>
+#include <pebble/services/audio_companion/presence.h>
 #include <pebble/services/audio_companion/reboot_trace.h>
 #include <pebble/services/audio_companion/spool.h>
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
@@ -373,6 +374,8 @@ typedef struct {
   //! RECEIVER_OPTIONS, for this session only: zero until the receiver sends one.
   uint32_t features;
   uint16_t max_hold_seconds;
+  //! PRESENCE_REQUEST asked for the changes as well.
+  bool presence_changes;
 } ReceiverSession;
 
 typedef struct {
@@ -3172,6 +3175,7 @@ static void prv_arm_silence_probe_locked(uint32_t delay_ms) {
 static void prv_clear_receiver_options_locked(void) {
   s_session.features = 0;
   s_session.max_hold_seconds = 0;
+  s_session.presence_changes = false;
   s_stats_last_sent_s = 0;
   s_stream_time_last_sent_s = 0;
 }
@@ -3290,6 +3294,19 @@ static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, b
     // Never 0 once sent: 0 means "none yet this session".
     s_stats_last_sent_s = now_s ? now_s : 1;
   }
+}
+
+bool audio_companion_send_watch_presence(const AudioCompanionWatchPresenceMsg *msg) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  bool settled = true; // nobody is waiting for it
+  if (s_session.authorized && s_session.control_subscribed &&
+      (s_session.presence_changes || msg->reason == AudioCompanionPresenceReasonRequested)) {
+    uint8_t buf[sizeof(*msg)];
+    const size_t len = audio_companion_protocol_build_watch_presence(buf, sizeof(buf), msg);
+    settled = pbl_bt_audio_companion_notify_control(buf, len);
+  }
+  pbl_mutex_unlock(&s_lock);
+  return settled;
 }
 
 //! Moves an EMPTY spool between the kernel heap and the external RAM. In the external RAM it
@@ -4026,6 +4043,23 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
       prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonSessionStart, true);
       prv_send_stream_time_locked(true);
       break;
+    case AudioCompanionCtrlMsgIdPresenceRequest: {
+      if (!s_session.authorized) {
+        prv_send_error_locked(AudioCompanionErrorCodeUnauthorized, 0);
+        break;
+      }
+      const uint8_t mode = msg->presence_request.mode;
+      if (mode > AudioCompanionPresenceModeStopChanges) {
+        prv_send_ack_locked(msg->presence_request.request_token, AudioCompanionAckStatusRejected);
+        break;
+      }
+      if (mode != AudioCompanionPresenceModeOnce) {
+        s_session.presence_changes = (mode == AudioCompanionPresenceModeWithChanges);
+      }
+      prv_send_ack_locked(msg->presence_request.request_token, AudioCompanionAckStatusOk);
+      audio_companion_presence_requested();
+      break;
+    }
     case AudioCompanionCtrlMsgIdReceiverHealth:
       if (!s_session.authorized) {
         prv_send_error_locked(AudioCompanionErrorCodeUnauthorized, 0);
@@ -4321,9 +4355,9 @@ void audio_companion_fill_info(uint8_t *buf, size_t *length_in_out) {
   }
   const AudioCompanionRebootTraceEntry *newest =
       audio_companion_reboot_trace_newest(&s_reboot_trace);
-  uint32_t capabilities = AUDIO_COMPANION_CAPABILITY_DURABLE_MOMENTS |
-                          AUDIO_COMPANION_CAPABILITY_PHONE_FOCUS |
-                          AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS;
+  uint32_t capabilities =
+      AUDIO_COMPANION_CAPABILITY_DURABLE_MOMENTS | AUDIO_COMPANION_CAPABILITY_PHONE_FOCUS |
+      AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS | AUDIO_COMPANION_CAPABILITY_PRESENCE;
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MUSE
   capabilities |= AUDIO_COMPANION_CAPABILITY_MUSE_SETUP;
 #endif

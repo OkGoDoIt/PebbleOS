@@ -48,6 +48,8 @@ typedef enum {
   AudioCompanionCtrlMsgIdMomentSaved = 0x0F,
   AudioCompanionCtrlMsgIdPhoneFocusState = 0x10,
   AudioCompanionCtrlMsgIdReceiverOptions = 0x11,
+  // 0x12 is taken (MIC_REQUEST, two-microphone capture).
+  AudioCompanionCtrlMsgIdPresenceRequest = 0x13,
 } AudioCompanionCtrlMsgId;
 
 //! Watch -> phone control message ids (notifications on the Control characteristic).
@@ -64,6 +66,8 @@ typedef enum {
   AudioCompanionCtrlMsgIdWatchActionResult = 0x4A,
   AudioCompanionCtrlMsgIdMomentMark = 0x4B,
   AudioCompanionCtrlMsgIdWatchStats = 0x4C,
+  // 0x4D is taken (two-microphone capture).
+  AudioCompanionCtrlMsgIdWatchPresence = 0x4E,
 } AudioCompanionCtrlOutMsgId;
 
 //! Watch -> phone data message ids (notifications on the Data characteristic).
@@ -180,6 +184,9 @@ typedef enum {
 //! RECEIVER_OPTIONS is understood, and WATCH_STATS and STREAM_TIME are sent to a receiver that
 //! asks for them with it.
 #define AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS (1u << 8)
+// Bit 9 is taken (two-microphone capture).
+//! PRESENCE_REQUEST is understood and answered with WATCH_PRESENCE.
+#define AUDIO_COMPANION_CAPABILITY_PRESENCE (1u << 10)
 
 //! RECEIVER_OPTIONS `features` bits. The options belong to the session and start at zero.
 //! Send WATCH_STATS.
@@ -204,6 +211,35 @@ typedef enum {
   AudioCompanionWatchStatsReasonCaptureStopped = 3,
   AudioCompanionWatchStatsReasonBurst = 4,
 } AudioCompanionWatchStatsReason;
+
+// ---- Presence (Section 4.9) ----
+
+//! PRESENCE_REQUEST `mode`. Every one of them is answered with a WATCH_PRESENCE.
+typedef enum {
+  AudioCompanionPresenceModeOnce = 0,        //!< changes go on as they were
+  AudioCompanionPresenceModeWithChanges = 1, //!< and send the changes, for this session
+  AudioCompanionPresenceModeStopChanges = 2,
+} AudioCompanionPresenceMode;
+
+//! WATCH_PRESENCE `reason`: why this one was sent.
+typedef enum {
+  AudioCompanionPresenceReasonRequested = 0,
+  AudioCompanionPresenceReasonPower = 1,
+  AudioCompanionPresenceReasonMotion = 2,
+  AudioCompanionPresenceReasonStill = 3,
+  AudioCompanionPresenceReasonButton = 4,
+  AudioCompanionPresenceReasonNone = 0xff, //!< nothing to report; never sent
+} AudioCompanionPresenceReason;
+
+#define AUDIO_COMPANION_WATCH_PRESENCE_VERSION (1)
+
+//! WATCH_PRESENCE `flags` bits.
+#define AUDIO_COMPANION_PRESENCE_FLAG_EXTERNAL_POWER (1u << 0)
+#define AUDIO_COMPANION_PRESENCE_FLAG_IN_MOTION      (1u << 1)
+#define AUDIO_COMPANION_PRESENCE_FLAG_MOTION_KNOWN   (1u << 2)
+
+//! A WATCH_PRESENCE age for something that has not happened since the watch began to look.
+#define AUDIO_COMPANION_PRESENCE_NEVER (UINT32_MAX)
 
 // ---- Push-to-talk (Section 4.4) ----
 
@@ -501,6 +537,26 @@ typedef struct PBL_PACKED {
   uint16_t max_hold_seconds;
   uint16_t reserved;
 } AudioCompanionReceiverOptionsMsg;
+
+//! Ask whether the watch is being used, for a receiver that has more than one.
+typedef struct PBL_PACKED {
+  uint8_t msg_id;
+  uint8_t request_token;
+  uint8_t mode; //!< AudioCompanionPresenceMode
+} AudioCompanionPresenceRequestMsg;
+
+//! What the watch has seen of being used, as ages, so no clocks have to agree.
+typedef struct PBL_PACKED {
+  uint8_t msg_id;
+  uint8_t presence_version;
+  uint8_t reason;      //!< AudioCompanionPresenceReason
+  uint8_t flags;       //!< AUDIO_COMPANION_PRESENCE_FLAG_*
+  uint8_t hw_platform; //!< FirmwareMetadataPlatform
+  uint8_t battery_percent;
+  uint32_t seconds_since_motion;
+  uint32_t seconds_since_button;
+  uint32_t seconds_since_power_change;
+} AudioCompanionWatchPresenceMsg;
 
 //! The watch's own counters, for the receiver's log. Since boot unless noted.
 typedef struct PBL_PACKED {
@@ -840,6 +896,7 @@ typedef struct {
     AudioCompanionPhoneMediaStateMsg phone_media_state;
     AudioCompanionPhoneFocusStateMsg phone_focus_state;
     AudioCompanionReceiverOptionsMsg receiver_options;
+    AudioCompanionPresenceRequestMsg presence_request;
   };
 } AudioCompanionControlMsg;
 
@@ -902,3 +959,6 @@ size_t audio_companion_protocol_build_stream_time(uint8_t *buf, size_t buf_size,
 //! Sets msg_id and stats_version; the caller fills in the rest.
 size_t audio_companion_protocol_build_watch_stats(uint8_t *buf, size_t buf_size,
                                                   const AudioCompanionWatchStatsMsg *params);
+//! Sets msg_id and presence_version; the caller fills in the rest.
+size_t audio_companion_protocol_build_watch_presence(uint8_t *buf, size_t buf_size,
+                                                     const AudioCompanionWatchPresenceMsg *params);

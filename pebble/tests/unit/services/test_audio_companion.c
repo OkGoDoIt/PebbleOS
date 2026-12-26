@@ -24,6 +24,7 @@
 #include <pebble/core/pebble_tasks.h>
 #include <pebble/services/audio_companion/auth.h>
 #include <pebble/services/audio_companion/memory_trial.h>
+#include <pebble/services/audio_companion/presence.h>
 #include <pebble/services/audio_companion/reboot_trace.h>
 #include <pebble/services/audio_companion/spool.h>
 #include <pebble/services/mic_manager.h>
@@ -285,6 +286,12 @@ void pbl_bt_audio_companion_set_response_time(enum pbl_bt_response_time_state st
   prv_assert_service_lock_not_held();
   s_response_time_state = state;
   s_response_time_period_secs = max_period_secs;
+}
+
+static uint32_t s_presence_requests;
+
+void audio_companion_presence_requested(void) {
+  s_presence_requests++;
 }
 
 static struct pbl_wire_subscriber *s_battery_subscriber;
@@ -833,6 +840,7 @@ PBL_TEST_SETUP(audio_companion) {
   s_notify_control_succeeds = true;
   s_response_time_state = PBL_BT_RESPONSE_TIME_MAX;
   s_response_time_period_secs = 0;
+  s_presence_requests = 0;
   s_pref_enabled = false;
   s_battery_state = (BatteryChargeState){.charge_percent = 80};
   s_uptime_seconds = 100;
@@ -4781,6 +4789,72 @@ PBL_TEST(audio_companion, memory_that_will_not_power_does_not_touch_the_recordin
   pbl_test_assert_eq(diag.captured_frames, TRIAL_WARMUP_FRAMES + 200);
   pbl_test_assert_eq(diag.dropped_overflow_frames, 0);
 #endif
+}
+
+// ---- Presence ----
+
+static void prv_send_presence_request(uint8_t token, uint8_t mode) {
+  const uint8_t request[] = {AudioCompanionCtrlMsgIdPresenceRequest, token, mode};
+  prv_send_control(request, sizeof(request));
+}
+
+static bool prv_presence_is_sent(AudioCompanionPresenceReason reason) {
+  const uint32_t before = s_control_count;
+  const AudioCompanionWatchPresenceMsg msg = {.reason = reason, .battery_percent = 64};
+  pbl_test_assert(audio_companion_send_watch_presence(&msg));
+  if (s_control_count == before) {
+    return false;
+  }
+  const CapturedNotification *sent = prv_last_control_msg(AudioCompanionCtrlMsgIdWatchPresence);
+  pbl_test_assert(sent);
+  pbl_test_assert_eq(sent->length, sizeof(msg));
+  pbl_test_assert_eq(sent->data[1], AUDIO_COMPANION_WATCH_PRESENCE_VERSION);
+  pbl_test_assert_eq(sent->data[2], reason);
+  return true;
+}
+
+PBL_TEST(audio_companion, presence_changes_go_only_to_a_session_that_asked_for_them) {
+  audio_companion_set_enabled(true);
+  prv_subscribe(true, true);
+  prv_send_presence_request(0x50, AudioCompanionPresenceModeWithChanges);
+  pbl_test_assert(prv_last_control_msg(AudioCompanionCtrlMsgIdError)); // not authorized yet
+  pbl_test_assert_eq(s_presence_requests, 0);
+
+  prv_authenticate();
+  pbl_test_assert(!prv_presence_is_sent(AudioCompanionPresenceReasonMotion));
+
+  prv_send_presence_request(0x51, AudioCompanionPresenceModeOnce);
+  pbl_test_assert_eq(s_presence_requests, 1);
+  pbl_test_assert(prv_presence_is_sent(AudioCompanionPresenceReasonRequested));
+  pbl_test_assert(!prv_presence_is_sent(AudioCompanionPresenceReasonMotion));
+
+  prv_send_presence_request(0x52, AudioCompanionPresenceModeWithChanges);
+  pbl_test_assert(prv_presence_is_sent(AudioCompanionPresenceReasonMotion));
+  prv_send_presence_request(0x53, AudioCompanionPresenceModeOnce);
+  pbl_test_assert(prv_presence_is_sent(AudioCompanionPresenceReasonMotion));
+  prv_send_presence_request(0x54, AudioCompanionPresenceModeStopChanges);
+  pbl_test_assert_eq(s_presence_requests, 4);
+  pbl_test_assert(!prv_presence_is_sent(AudioCompanionPresenceReasonMotion));
+
+  // A mode this watch does not know is refused, and changes nothing.
+  prv_send_presence_request(0x55, 3);
+  const CapturedNotification *ack = prv_last_control_msg(AudioCompanionCtrlMsgIdAck);
+  pbl_test_assert_eq(ack->data[1], 0x55);
+  pbl_test_assert_eq(ack->data[2], AudioCompanionAckStatusRejected);
+  pbl_test_assert_eq(s_presence_requests, 4);
+}
+
+PBL_TEST(audio_companion, presence_changes_end_with_the_session) {
+  audio_companion_set_enabled(true);
+  prv_subscribe(true, true);
+  prv_authenticate();
+  prv_send_presence_request(0x51, AudioCompanionPresenceModeWithChanges);
+  audio_companion_handle_disconnect();
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert(!prv_presence_is_sent(AudioCompanionPresenceReasonMotion));
+  prv_subscribe(true, true);
+  prv_authenticate();
+  pbl_test_assert(!prv_presence_is_sent(AudioCompanionPresenceReasonMotion));
 }
 
 // ---- Receiver options and watch statistics ----
