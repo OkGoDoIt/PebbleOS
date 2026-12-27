@@ -152,7 +152,8 @@ void watch_actions_find_watch(uint8_t seconds);
 
 //! The watch's activity data for `metric` over `days` (today first), comma-separated, into
 //! `text`. False when the activity service has nothing; `text` may then say why
-//! (AUDIO_COMPANION_WATCH_HEALTH_HEART_RATE_OFF). System task.
+//! (AUDIO_COMPANION_WATCH_HEALTH_HEART_RATE_OFF,
+//! AUDIO_COMPANION_WATCH_HEALTH_NO_HEART_RATE_SENSOR). System task.
 bool watch_actions_health(uint8_t metric, uint8_t days, char *text, size_t text_size);
 
 //! Each of the last `days` days' heart rate (today first) from the minute history, read a slice

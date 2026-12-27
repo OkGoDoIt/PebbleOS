@@ -4,6 +4,8 @@
 set(sources
   audio_companion.c
   auth.c
+  presence.c
+  presence_platform.c
   protocol.c
   reboot_trace.c
   reboot_trace_storage.c

@@ -17,6 +17,7 @@
 #include <pebble/apps/system/timeline/common.h>
 #include <pebble/core/event_loop.h>
 #include <pebble/graphics/animation/property_animation.h>
+#include <pebble/graphics/text/perimeter.h>
 #include <pebble/graphics/ui/action_bar_layer_private.h>
 #include <pebble/graphics/ui/window_stack.h>
 #include <pebble/popups/system_obstruction.h>
@@ -125,11 +126,21 @@ static void prv_draw_music_progress(GContext *ctx, const GRect *frame, bool icon
   const int16_t x =
       frame->origin.x + TIMELINE_PEEK_MARGIN + (icon_on_right ? 0 : TIMELINE_PEEK_ICON_BOX_WIDTH);
   GRect bar = GRect(x, frame->origin.y + frame->size.h - 5, width, 2);
+#if PBL_ROUND
+  // No further than the glass goes at this height: the bar's ends have to be seen to read it.
+  const GRangeHorizontal glass = g_perimeter_for_display->callback(
+      g_perimeter_for_display, &GSize(PBL_DISPLAY_WIDTH, PBL_DISPLAY_HEIGHT),
+      (GRangeVertical){.origin_y = bar.origin.y, .size_h = bar.size.h}, TIMELINE_PEEK_MARGIN);
+  GRange seen = {.origin = x, .size = width};
+  grange_clip(&seen, (const GRange *)&glass);
+  bar.origin.x = seen.origin;
+  bar.size.w = seen.size;
+#endif
 #if PBL_COLOR
   graphics_context_set_fill_color(ctx, GColorLightGray);
   graphics_fill_rect(ctx, &bar);
 #endif
-  bar.size.w = (int16_t)(((uint64_t)width * pos_ms) / length_ms);
+  bar.size.w = (int16_t)(((uint64_t)bar.size.w * pos_ms) / length_ms);
   graphics_context_set_fill_color(ctx, GColorBlack);
   graphics_fill_rect(ctx, &bar);
 }

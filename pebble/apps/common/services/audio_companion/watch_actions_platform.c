@@ -315,12 +315,22 @@ bool watch_actions_apps(const WatchActionRequest *request, char *text, size_t si
 
 // ---- Health, from the watch's own activity tracking ----
 
+#ifdef CONFIG_SERVICE_HRM
+#define HAS_HEART_RATE_SENSOR (true)
+#else
+#define HAS_HEART_RATE_SENSOR (false)
+#endif
+
 bool watch_actions_health(uint8_t metric, uint8_t days, char *text, size_t text_size) {
 #ifdef CONFIG_SERVICE_ACTIVITY
   if (!text || text_size == 0) {
     return false;
   }
   text[0] = '\0';
+  if (metric == AudioCompanionWatchHealthHeartRate && !HAS_HEART_RATE_SENSOR) {
+    snprintf(text, text_size, "%s", AUDIO_COMPANION_WATCH_HEALTH_NO_HEART_RATE_SENSOR);
+    return false;
+  }
   if (!activity_tracking_on()) {
     snprintf(text, text_size, "health_off: Activity tracking is disabled.");
     return false;
@@ -491,6 +501,11 @@ static void prv_hr_step_system_task_cb(void *data) {
 
 void watch_actions_heart_rate_daily(uint8_t action_id, uint8_t days) {
 #ifdef CONFIG_SERVICE_ACTIVITY
+  if (!HAS_HEART_RATE_SENSOR) {
+    audio_companion_send_watch_action_result(action_id, AudioCompanionWatchActionStatusFailed, 0,
+                                             AUDIO_COMPANION_WATCH_HEALTH_NO_HEART_RATE_SENSOR);
+    return;
+  }
   if (!activity_prefs_heart_rate_is_enabled()) {
     audio_companion_send_watch_action_result(action_id, AudioCompanionWatchActionStatusFailed, 0,
                                              AUDIO_COMPANION_WATCH_HEALTH_HEART_RATE_OFF);

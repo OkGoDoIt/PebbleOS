@@ -25,6 +25,8 @@
 #define PBL_BT_DIS_FW_REVISION_LEN (32)
 /** @brief Length of the software revision, formatted as @c xx.xxx. */
 #define PBL_BT_DIS_SW_REVISION_LEN (8)
+/** @brief Length of the hardware revision. */
+#define PBL_BT_DIS_HW_REVISION_LEN (20)
 
 /** @brief Device Information Service values, NUL-terminated strings. */
 struct PBL_PACKED pbl_bt_dis_info {
@@ -38,6 +40,8 @@ struct PBL_PACKED pbl_bt_dis_info {
   char fw_revision[PBL_BT_DIS_FW_REVISION_LEN];
   /** Software Revision String. */
   char sw_revision[PBL_BT_DIS_SW_REVISION_LEN];
+  /** Hardware Revision String, served empty when not set. */
+  char hw_revision[PBL_BT_DIS_HW_REVISION_LEN];
 };
 
 /**

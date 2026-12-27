@@ -579,8 +579,11 @@ static void prv_schedule_stalled_reset_retry(PPoGATTClient *client) {
   } else {
     PBL_LOG_DBG("Stalled reset retry %u unanswered", client->stalled_reset_retries);
   }
+  const uint32_t retry_ms = (client->stalled_reset_retries < PPOGATT_STALLED_RESET_RETRIES_QUICK)
+                                ? PPOGATT_STALLED_RESET_RETRY_MS
+                                : PPOGATT_STALLED_RESET_RETRY_SLOW_MS;
   pbl_delayed_work_reschedule(&pbl_sys_workq_high, &client->meta_read_retry_work,
-                              PBL_MSEC(PPOGATT_STALLED_RESET_RETRY_MS));
+                              PBL_MSEC(retry_ms));
 }
 
 //! One Reset Request: a write that can wake a suspended official app. A Reset Complete reopens

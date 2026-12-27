@@ -2,6 +2,7 @@
 
 #include "audio_companion_fixtures.h"
 #include "pebble/services/audio_companion_private.h"
+#include "pebble/system/firmware_metadata.h"
 
 #include <string.h>
 
@@ -725,4 +726,66 @@ PBL_TEST(audio_companion_protocol, build_stream_time) {
   pbl_test_assert_eq(len, 26);
   prv_assert_builder_matches("stream_time_anchor", buf, len);
   pbl_test_assert_eq(audio_companion_protocol_build_stream_time(buf, 25, &anchor), 0);
+}
+
+// ---- Presence ----
+
+PBL_TEST(audio_companion_protocol, parse_presence_request) {
+  static const struct {
+    const char *fixture;
+    AudioCompanionPresenceMode mode;
+  } cases[] = {
+    {"presence_request_once", AudioCompanionPresenceModeOnce},
+    {"presence_request_changes", AudioCompanionPresenceModeWithChanges},
+    {"presence_request_stop", AudioCompanionPresenceModeStopChanges},
+  };
+  AudioCompanionControlMsg msg;
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    pbl_test_assert_eq(prv_parse_fixture(cases[i].fixture, &msg), AudioCompanionParseResultOk);
+    pbl_test_assert_eq(msg.msg_id, AudioCompanionCtrlMsgIdPresenceRequest);
+    pbl_test_assert_eq(msg.presence_request.mode, cases[i].mode);
+  }
+  pbl_test_assert_eq(prv_parse_fixture("presence_request_truncated", &msg),
+                     AudioCompanionParseResultMalformed);
+}
+
+PBL_TEST(audio_companion_protocol, build_watch_presence) {
+  uint8_t buf[32];
+  const AudioCompanionWatchPresenceMsg moving = {
+    .reason = AudioCompanionPresenceReasonMotion,
+    .flags = AUDIO_COMPANION_PRESENCE_FLAG_IN_MOTION | AUDIO_COMPANION_PRESENCE_FLAG_MOTION_KNOWN,
+    .hw_platform = FirmwareMetadataPlatformPebbleGetafixDVT2,
+    .battery_percent = 76,
+    .seconds_since_motion = 0,
+    .seconds_since_button = 95,
+    .seconds_since_power_change = 5400,
+  };
+  size_t len = audio_companion_protocol_build_watch_presence(buf, sizeof(buf), &moving);
+  pbl_test_assert_eq(len, 18);
+  prv_assert_builder_matches("watch_presence_moving", buf, len);
+  pbl_test_assert_eq(audio_companion_protocol_build_watch_presence(buf, 17, &moving), 0);
+
+  const AudioCompanionWatchPresenceMsg charging = {
+    .reason = AudioCompanionPresenceReasonPower,
+    .flags =
+        AUDIO_COMPANION_PRESENCE_FLAG_EXTERNAL_POWER | AUDIO_COMPANION_PRESENCE_FLAG_MOTION_KNOWN,
+    .hw_platform = FirmwareMetadataPlatformPebbleObelixPVT,
+    .battery_percent = 41,
+    .seconds_since_motion = 600,
+    .seconds_since_button = 700,
+    .seconds_since_power_change = 0,
+  };
+  len = audio_companion_protocol_build_watch_presence(buf, sizeof(buf), &charging);
+  prv_assert_builder_matches("watch_presence_charging", buf, len);
+
+  const AudioCompanionWatchPresenceMsg never = {
+    .reason = AudioCompanionPresenceReasonRequested,
+    .hw_platform = FirmwareMetadataPlatformPebbleObelixPVT,
+    .battery_percent = 100,
+    .seconds_since_motion = AUDIO_COMPANION_PRESENCE_NEVER,
+    .seconds_since_button = AUDIO_COMPANION_PRESENCE_NEVER,
+    .seconds_since_power_change = AUDIO_COMPANION_PRESENCE_NEVER,
+  };
+  len = audio_companion_protocol_build_watch_presence(buf, sizeof(buf), &never);
+  prv_assert_builder_matches("watch_presence_never", buf, len);
 }

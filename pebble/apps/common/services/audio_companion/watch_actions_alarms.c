@@ -94,10 +94,14 @@ bool watch_actions_alarms(const WatchActionRequest *request, uint8_t *id, char *
   const AlarmKind kind =
       full && request->alarms.recurrence != 255 ? request->alarms.recurrence : info.kind;
   const unsigned mask = full && request->alarms.days != 255 ? request->alarms.days : prv_days(*id);
-  const bool sound =
-      full && request->alarms.sound != 255 ? request->alarms.sound : info.sound_enabled;
-  const bool vibrate =
+  bool sound = full && request->alarms.sound != 255 ? request->alarms.sound : info.sound_enabled;
+  bool vibrate =
       full && request->alarms.vibrate != 255 ? request->alarms.vibrate : info.vibrate_enabled;
+#ifndef CONFIG_SPEAKER
+  // Without a speaker, a sounding alarm that does not vibrate would only light the screen.
+  vibrate = vibrate || sound;
+  sound = false;
+#endif
   const AlarmTone tone = full && request->alarms.tone != 255 ? request->alarms.tone : info.tone;
   if (hour != info.hour || minute != info.minute) {
     alarm_set_time(*id, hour, minute);

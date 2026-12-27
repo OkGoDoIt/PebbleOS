@@ -38,6 +38,8 @@ _Static_assert(sizeof(AudioCompanionStreamGapMsg) == 26, "stream gap size");
 _Static_assert(sizeof(AudioCompanionStreamStopMsg) == 22, "stream stop size");
 _Static_assert(sizeof(AudioCompanionReceiverOptionsMsg) == 10, "receiver options size");
 _Static_assert(sizeof(AudioCompanionWatchStatsMsg) == 104, "watch stats size");
+_Static_assert(sizeof(AudioCompanionPresenceRequestMsg) == 3, "presence request size");
+_Static_assert(sizeof(AudioCompanionWatchPresenceMsg) == 18, "watch presence size");
 _Static_assert(sizeof(AudioCompanionStreamTimeMsg) == 26, "stream time size");
 _Static_assert(sizeof(AudioCompanionDualMicTestMsg) == 16, "dual mic test size");
 _Static_assert(sizeof(AudioCompanionDualMicStateMsg) == 40, "dual mic state size");
@@ -112,6 +114,12 @@ AudioCompanionParseResult audio_companion_protocol_parse_control(
         return AudioCompanionParseResultMalformed;
       }
       memcpy(&msg_out->dual_mic_test, data, sizeof(msg_out->dual_mic_test));
+      break;
+    case AudioCompanionCtrlMsgIdPresenceRequest:
+      if (length < sizeof(AudioCompanionPresenceRequestMsg)) {
+        return AudioCompanionParseResultMalformed;
+      }
+      memcpy(&msg_out->presence_request, data, sizeof(msg_out->presence_request));
       break;
     case AudioCompanionCtrlMsgIdResumeRequest:
       if (length < sizeof(AudioCompanionResumeRequestMsg)) {
@@ -528,4 +536,16 @@ size_t audio_companion_protocol_build_dual_mic_audio_header(uint8_t *buf, size_t
   };
   memcpy(buf, &header, sizeof(header));
   return sizeof(header);
+}
+
+size_t audio_companion_protocol_build_watch_presence(uint8_t *buf, size_t buf_size,
+                                                     const AudioCompanionWatchPresenceMsg *params) {
+  if (!buf || !params || buf_size < sizeof(*params)) {
+    return 0;
+  }
+  AudioCompanionWatchPresenceMsg msg = *params;
+  msg.msg_id = AudioCompanionCtrlMsgIdWatchPresence;
+  msg.presence_version = AUDIO_COMPANION_WATCH_PRESENCE_VERSION;
+  memcpy(buf, &msg, sizeof(msg));
+  return sizeof(msg);
 }

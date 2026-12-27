@@ -10,6 +10,7 @@
 #include <pebble/services/audio_companion/auth.h>
 #include <pebble/services/audio_companion/dual_mic_test.h>
 #include <pebble/services/audio_companion/memory_trial.h>
+#include <pebble/services/audio_companion/presence.h>
 #include <pebble/services/audio_companion/reboot_trace.h>
 #include <pebble/services/audio_companion/spool.h>
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
@@ -251,8 +252,9 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 #define WATCH_STATS_MIN_INTERVAL_S (5 * 60)
 //! How often STREAM_TIME rides with audio, after the one that follows every STREAM_START.
 #define STREAM_TIME_INTERVAL_S (30)
-//! The longest a watch-side pause keeps draining what is held. What is still left then waits in
-//! the spool for capture to resume, rather than waking the watch for a receiver that refuses it.
+//! How long a pause goes on trying to send what is held with nothing getting through. What is left
+//! then waits in the spool for capture to resume, rather than waking the watch for a receiver that
+//! refuses it. While audio is getting through, a pause takes as long as the backlog needs.
 #define PAUSE_FLUSH_MAX_S (120)
 //! A hold ends early once the spool is this full (percent of its room), or the pending-gap table
 //! this full: well before either has to drop anything.
@@ -378,6 +380,8 @@ typedef struct {
   //! RECEIVER_OPTIONS, for this session only: zero until the receiver sends one.
   uint32_t features;
   uint16_t max_hold_seconds;
+  //! PRESENCE_REQUEST asked for the changes as well.
+  bool presence_changes;
 } ReceiverSession;
 
 typedef struct {
@@ -2446,10 +2450,32 @@ static bool prv_ptt_arm_locked(ButtonId button, uint8_t trigger) {
   return true;
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_UI_SHELL
+static bool s_shell_view;
+
+void audio_companion_assistant_shell_view(const AudioCompanionAssistantView *view) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const uint32_t generation = s_assistant.generation + 1;
+  s_shell_view = view != NULL;
+  if (view) {
+    s_assistant = *view;
+  } else {
+    assistant_view_clear(&s_assistant);
+  }
+  s_assistant.generation = generation;
+  pbl_mutex_unlock(&s_lock);
+}
+#endif
+
 bool audio_companion_ptt_available(void) {
   if (!s_initialized) {
     return false;
   }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_UI_SHELL
+  if (s_shell_view) {
+    return true;
+  }
+#endif
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const uint8_t error = prv_ptt_unavailable_error_locked();
   pbl_mutex_unlock(&s_lock);
@@ -3194,6 +3220,9 @@ static void prv_drain_locked(void) {
   }
   prv_update_drain_burst_locked(refused, batches_sent >= burst_cap);
   if (batches_sent > 0) {
+    if (s_pause_flush_until_s != 0) {
+      s_pause_flush_until_s = time_get_uptime_seconds() + PAUSE_FLUSH_MAX_S;
+    }
     // Audio just went out, so the receiver is awake: the one time counters cost it nothing.
     prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonPeriodic, false);
   }
@@ -3446,6 +3475,7 @@ static void prv_arm_silence_probe_locked(uint32_t delay_ms) {
 static void prv_clear_receiver_options_locked(void) {
   s_session.features = 0;
   s_session.max_hold_seconds = 0;
+  s_session.presence_changes = false;
   s_stats_last_sent_s = 0;
   s_stream_time_last_sent_s = 0;
 }
@@ -3571,6 +3601,19 @@ static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, b
   }
 }
 
+bool audio_companion_send_watch_presence(const AudioCompanionWatchPresenceMsg *msg) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  bool settled = true; // nobody is waiting for it
+  if (s_session.authorized && s_session.control_subscribed &&
+      (s_session.presence_changes || msg->reason == AudioCompanionPresenceReasonRequested)) {
+    uint8_t buf[sizeof(*msg)];
+    const size_t len = audio_companion_protocol_build_watch_presence(buf, sizeof(buf), msg);
+    settled = pbl_bt_audio_companion_notify_control(buf, len);
+  }
+  pbl_mutex_unlock(&s_lock);
+  return settled;
+}
+
 //! Moves an EMPTY spool between the kernel heap and the external RAM. In the external RAM it
 //! holds an hour instead of seconds, so audio can be held for bursts and a receiver that is out of
 //! reach for a while loses nothing. It goes there only while capture runs and the receiver places
@@ -3637,7 +3680,7 @@ static void prv_pause_drain_locked(void) {
 }
 
 //! A stop that would end the stream with audio still held: send it first, then end the stream
-//! (prv_finish_flush_locked), as a pause does, within the same PAUSE_FLUSH_MAX_S. False when
+//! (prv_finish_flush_locked), as a pause does, with the same PAUSE_FLUSH_MAX_S. False when
 //! there is nothing to send or nobody to send it to, so the caller ends the stream now.
 static bool prv_end_stream_after_flush_locked(uint8_t stop_reason) {
   if (!s_stream_active) {
@@ -4337,6 +4380,23 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
       prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonSessionStart, true);
       prv_send_stream_time_locked(true);
       break;
+    case AudioCompanionCtrlMsgIdPresenceRequest: {
+      if (!s_session.authorized) {
+        prv_send_error_locked(AudioCompanionErrorCodeUnauthorized, 0);
+        break;
+      }
+      const uint8_t mode = msg->presence_request.mode;
+      if (mode > AudioCompanionPresenceModeStopChanges) {
+        prv_send_ack_locked(msg->presence_request.request_token, AudioCompanionAckStatusRejected);
+        break;
+      }
+      if (mode != AudioCompanionPresenceModeOnce) {
+        s_session.presence_changes = (mode == AudioCompanionPresenceModeWithChanges);
+      }
+      prv_send_ack_locked(msg->presence_request.request_token, AudioCompanionAckStatusOk);
+      audio_companion_presence_requested();
+      break;
+    }
     case AudioCompanionCtrlMsgIdReceiverHealth:
       if (!s_session.authorized) {
         prv_send_error_locked(AudioCompanionErrorCodeUnauthorized, 0);
@@ -4646,9 +4706,9 @@ void audio_companion_fill_info(uint8_t *buf, size_t *length_in_out) {
   }
   const AudioCompanionRebootTraceEntry *newest =
       audio_companion_reboot_trace_newest(&s_reboot_trace);
-  uint32_t capabilities = AUDIO_COMPANION_CAPABILITY_DURABLE_MOMENTS |
-                          AUDIO_COMPANION_CAPABILITY_PHONE_FOCUS |
-                          AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS;
+  uint32_t capabilities =
+      AUDIO_COMPANION_CAPABILITY_DURABLE_MOMENTS | AUDIO_COMPANION_CAPABILITY_PHONE_FOCUS |
+      AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS | AUDIO_COMPANION_CAPABILITY_PRESENCE;
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MUSE
   capabilities |= AUDIO_COMPANION_CAPABILITY_MUSE_SETUP;
 #endif

@@ -300,5 +300,11 @@ typedef struct {
 
 void audio_companion_assistant_set_notifier(const AudioCompanionAssistantNotifier *notifier);
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_UI_SHELL
+//! Development only: what the assistant's screen shows, as if a receiver were attached. NULL goes
+//! back to the real state.
+void audio_companion_assistant_shell_view(const AudioCompanionAssistantView *view);
+#endif
+
 //! How long to request the fast link for backlog catch-up.
 #define PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS 10U

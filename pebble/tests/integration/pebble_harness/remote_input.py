@@ -6,7 +6,7 @@
 import enum
 
 from libpebble2.protocol.base import PebblePacket
-from libpebble2.protocol.base.types import Uint8, Uint16
+from libpebble2.protocol.base.types import Int16, Uint8, Uint16
 
 ENDPOINT = 0xF00D
 
@@ -49,6 +49,20 @@ class RemoteInputButtonSet(PebblePacket):
 
     command = Uint8(default=0x02)
     buttons = Uint8()
+
+
+class RemoteInputTouch(PebblePacket):
+    class Meta:
+        endpoint = ENDPOINT
+        endianness = ">"
+        register = False
+
+    command = Uint8(default=0x03)
+    x1 = Int16()
+    y1 = Int16()
+    x2 = Int16()
+    y2 = Int16()
+    duration_ms = Uint16()
 
 
 class RemoteInputAck(PebblePacket):

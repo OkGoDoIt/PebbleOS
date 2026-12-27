@@ -878,6 +878,12 @@ pebble_unit_test(test_audio_companion_protocol
     pebble/apps/common/services/audio_companion/protocol.c
 )
 
+pebble_unit_test(test_audio_companion_presence
+  SOURCES
+    pebble/apps/common/services/audio_companion/presence.c
+    pebble/apps/common/services/audio_companion/presence_platform.c
+)
+
 # The heartbeat the official Core Devices app's Battery screen is built from. See
 # UPSTREAM_MERGE_CHECKLIST.md Trap 1: the schema guard checks the record's shape, this checks the
 # bytes the firmware actually hands to DLS.
@@ -1004,6 +1010,32 @@ pebble_unit_test(test_audio_companion_dual_mic
     ${audio_companion_memory_trial_defines}
 )
 
+# The same service as a program the companion app's tests talk to (see the top of the source): what
+# the watch builds, an 8 MiB spool included, with the real presence code.
+pebble_unit_test(test_audio_companion_virtual_watch
+  SOURCES
+    pebble/apps/common/services/audio_companion/audio_companion.c
+    pebble/apps/common/services/mic_manager/mic_manager.c
+    pebble/apps/common/services/audio_companion/assistant_view.c
+    pebble/apps/common/services/audio_companion/memory_trial.c
+    pebble/apps/common/services/audio_companion/presence.c
+    pebble/apps/common/services/audio_companion/presence_platform.c
+    pebble/apps/common/services/audio_companion/protocol.c
+    pebble/apps/common/services/audio_companion/reboot_trace.c
+    pebble/apps/common/services/audio_companion/spool.c
+    pebble/apps/common/services/audio_companion/watch_actions.c
+  DEFINES
+    CONFIG_WATCHDOG=1
+    CONFIG_SERVICE_AUDIO_COMPANION_PTT=1
+    CONFIG_SERVICE_AUDIO_COMPANION=1
+    CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
+    CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC=1
+    CONFIG_VOICE_SPEEX_HIGH_RATE=1
+    # The spool as on the watch, with its hour of room
+    CONFIG_SCRATCH_HEAP_SIZE=16777216
+    ${audio_companion_memory_trial_defines}
+)
+
 pebble_unit_test(test_audio_companion_assistant_view
   SOURCES
     pebble/apps/common/services/audio_companion/assistant_view.c
@@ -1062,7 +1094,23 @@ pebble_unit_test(test_audio_companion_platform
   DEFINES CONFIG_SERVICE_AUDIO_COMPANION
 )
 
+# A watch that tracks activity but has no heart rate sensor, like the Pebble Round 2.
+pebble_unit_test(test_audio_companion_platform_no_hrm
+  SOURCE test_audio_companion_platform.c
+  MODULES rand
+  SOURCES pebble/apps/common/services/audio_companion/watch_actions_platform.c
+  DEFINES
+    CONFIG_SERVICE_ACTIVITY
+    CONFIG_SERVICE_AUDIO_COMPANION
+)
+
 pebble_unit_test(test_audio_companion_alarms
+  SOURCES pebble/apps/common/services/audio_companion/watch_actions_alarms.c
+  DEFINES CONFIG_SPEAKER
+)
+
+pebble_unit_test(test_audio_companion_alarms_no_speaker
+  SOURCE test_audio_companion_alarms.c
   SOURCES pebble/apps/common/services/audio_companion/watch_actions_alarms.c
 )
 

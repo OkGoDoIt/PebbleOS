@@ -18,6 +18,7 @@ static int prv_add(void) {
     ble_svc_dis_serial_number_set(s_info->serial_number);
     ble_svc_dis_firmware_revision_set(s_info->fw_revision);
     ble_svc_dis_software_revision_set(s_info->sw_revision);
+    ble_svc_dis_hardware_revision_set(s_info->hw_revision);
     ble_svc_dis_manufacturer_name_set(s_info->manufacturer);
   }
 

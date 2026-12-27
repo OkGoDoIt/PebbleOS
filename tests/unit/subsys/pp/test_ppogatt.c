@@ -1370,10 +1370,13 @@ PBL_TEST(ppogatt, stalled_for_audio_retries_reset_request_slowly) {
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION
   // The watch asks again on its own, on a long interval, with one Reset Request each time.
-  for (int retry = 0; retry < 3; ++retry) {
+  // A phone that never answers, as when its app holds another watch, is asked less often.
+  for (int retry = 0; retry < PPOGATT_STALLED_RESET_RETRIES_QUICK + 3; ++retry) {
     struct pbl_delayed_work *next = fake_work_get_next();
     pbl_test_assert(next != nullptr);
-    pbl_test_assert_eq(fake_work_timeout_ms(next), PPOGATT_STALLED_RESET_RETRY_MS);
+    pbl_test_assert_eq(fake_work_timeout_ms(next), retry < PPOGATT_STALLED_RESET_RETRIES_QUICK
+                                                       ? PPOGATT_STALLED_RESET_RETRY_MS
+                                                       : PPOGATT_STALLED_RESET_RETRY_SLOW_MS);
     fake_gatt_client_op_assert_no_write();
     fake_work_fire(next);
     prv_assert_sent_reset_request(s_characteristics[0][PBL_PP_GATT_CHARACTERISTIC_DATA]);

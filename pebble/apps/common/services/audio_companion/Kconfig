@@ -62,7 +62,7 @@ config SERVICE_AUDIO_COMPANION_PTT
 config SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
     bool "Spool in the external RAM"
     default y
-    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
+    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && (BOARD_OBELIX || BOARD_GETAFIX)
     select RAM
     help
       Keeps the audio waiting for the receiver in 11 MiB of the SiP PSRAM
@@ -80,7 +80,7 @@ config SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
 config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
     bool "External RAM trial"
     default y
-    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
+    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && (BOARD_OBELIX || BOARD_GETAFIX)
     select RAM
     help
       Once switched on from Settings, powers the SiP PSRAM while the
@@ -113,7 +113,7 @@ config SERVICE_AUDIO_COMPANION_SECOND_MIC
 config SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
     bool "Two-microphone test recordings"
     default y
-    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
+    depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && (BOARD_OBELIX || BOARD_GETAFIX)
     select RAM
     help
       Lets the receiver record short clips of both microphones at once,
@@ -126,6 +126,23 @@ config SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
       A diagnostic: on while the microphones are being compared, and
       nothing is recorded unless the receiver asks. Take the default out
       once that is settled.
+
+config AUDIO_COMPANION_HARDWARE_REVISION
+    string
+    default "$(BOARD)_$(BOARD_REVISION)"
+    help
+      The board and its revision, as the hwrev of the firmware's bundle
+      spells them. Served as the Hardware Revision String of the Device
+      Information Service, which upstream leaves empty.
+
+config SERVICE_AUDIO_COMPANION_UI_SHELL
+    bool "Shell commands that show each screen"
+    depends on SHELL && SERVICE_AUDIO_COMPANION_PTT && SERVICE_AUDIO_COMPANION_MUSE
+    help
+      Adds "pebble audio_ui", which puts each of the feature's screens up
+      with made-up content and no phone, for looking at them in the native
+      simulator. Development builds only: "view" makes the assistant's
+      screen believe a receiver is attached.
 
 config AUDIO_COMPANION_SPOOL_MIN_BYTES
     int "Audio companion spool floor (bytes)"
