@@ -5617,6 +5617,32 @@ PBL_TEST(audio_companion, what_cannot_be_sent_at_a_stop_is_reported_lost) {
   pbl_test_assert(prv_find_data_msg(AudioCompanionDataMsgIdStreamStop));
 }
 
+PBL_TEST(audio_companion, a_long_backlog_is_all_sent_before_a_stop_ends_the_stream) {
+  prv_start_holding();
+  prv_feed_frames(1500);
+  audio_companion_set_enabled(false);
+  // Slow, but every slice gets something through: the receiver is taking it.
+  uint32_t frames = 0;
+  uint32_t seconds = 0;
+  bool stopped = false;
+  for (int slice = 0; slice < 200 && !stopped; slice++) {
+    s_data_count = 0;
+    s_uptime_seconds += 60;
+    seconds += 60;
+    prv_send_receiver_health(0x42);
+    if (!stub_new_timer_fire(audio_companion_test_get_drain_timer())) {
+      break;
+    }
+    fake_system_task_callbacks_invoke_pending();
+    frames += prv_data_frames_sent();
+    pbl_test_assert(!prv_find_data_msg(AudioCompanionDataMsgIdStreamGap));
+    stopped = prv_find_data_msg(AudioCompanionDataMsgIdStreamStop) != NULL;
+  }
+  pbl_test_assert(seconds > 240); // well past what one refused flush is given
+  pbl_test_assert_eq(frames, 1500);
+  pbl_test_assert(stopped);
+}
+
 PBL_TEST(audio_companion, a_quiet_hold_still_checks_in) {
   // Nothing worth sending all hold long: the burst is a question and the clock reading.
   prv_start_holding();

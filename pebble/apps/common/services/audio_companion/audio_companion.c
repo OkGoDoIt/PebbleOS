@@ -247,8 +247,9 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 #define WATCH_STATS_MIN_INTERVAL_S (5 * 60)
 //! How often STREAM_TIME rides with audio, after the one that follows every STREAM_START.
 #define STREAM_TIME_INTERVAL_S (30)
-//! The longest a watch-side pause keeps draining what is held. What is still left then waits in
-//! the spool for capture to resume, rather than waking the watch for a receiver that refuses it.
+//! How long a pause goes on trying to send what is held with nothing getting through. What is left
+//! then waits in the spool for capture to resume, rather than waking the watch for a receiver that
+//! refuses it. While audio is getting through, a pause takes as long as the backlog needs.
 #define PAUSE_FLUSH_MAX_S (120)
 //! A hold ends early once the spool is this full (percent of its room), or the pending-gap table
 //! this full: well before either has to drop anything.
@@ -2936,6 +2937,9 @@ static void prv_drain_locked(void) {
   }
   prv_update_drain_burst_locked(refused, batches_sent >= burst_cap);
   if (batches_sent > 0) {
+    if (s_pause_flush_until_s != 0) {
+      s_pause_flush_until_s = time_get_uptime_seconds() + PAUSE_FLUSH_MAX_S;
+    }
     // Audio just went out, so the receiver is awake: the one time counters cost it nothing.
     prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonPeriodic, false);
   }
@@ -3375,7 +3379,7 @@ static void prv_pause_drain_locked(void) {
 }
 
 //! A stop that would end the stream with audio still held: send it first, then end the stream
-//! (prv_finish_flush_locked), as a pause does, within the same PAUSE_FLUSH_MAX_S. False when
+//! (prv_finish_flush_locked), as a pause does, with the same PAUSE_FLUSH_MAX_S. False when
 //! there is nothing to send or nobody to send it to, so the caller ends the stream now.
 static bool prv_end_stream_after_flush_locked(uint8_t stop_reason) {
   if (!s_stream_active) {
