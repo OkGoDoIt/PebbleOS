@@ -118,8 +118,8 @@ struct mic_source_drop_stats {
 
 void mic_source_get_drop_stats(struct mic_source_drop_stats *stats);
 
-//! Whether the queue to the client is nearly full: the watch is too busy to keep up, and audio is
-//! lost next. For a client's data handler, to leave out work it can do without.
+//! Whether the queue to the client is more than half full: the watch is busy with something else,
+//! and audio is lost next. For a client's data handler, to leave out work it can do without.
 bool mic_source_is_behind(void);
 
 //! Whether the frame the client's data handler was just given has silence for the second

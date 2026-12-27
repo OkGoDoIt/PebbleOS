@@ -89,16 +89,6 @@ static volatile uint32_t s_second_dropped_frames;
 static volatile uint32_t s_xruns;
 
 static void prv_dispatch(void *data);
-static void prv_catch_up(struct pbl_work *work);
-
-//! SysWorkq runs below apps, so one that keeps the processor busy leaves the queue to fill. The
-//! frames then run boosted, above apps, until they have caught up.
-static PBL_WORK_DEFINE(s_catch_up_work, prv_catch_up);
-
-//! Whether more than @p quarters of a queue is waiting.
-static bool prv_fuller_than(const CircularBuffer *fifo, uint32_t quarters) {
-  return circular_buffer_get_read_space_remaining(fifo) * 4U > fifo->buffer_size * quarters;
-}
 
 static uint32_t prv_waiting(const CircularBuffer *fifo) {
   return circular_buffer_get_read_space_remaining(fifo) / sizeof(int16_t);
@@ -198,19 +188,17 @@ static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir di
   }
   (void)pbl_audio_period_ready(audio, dir, period);
 
-  if (prv_fuller_than(&s_src.fifo, 2U) ||
-      (s_src.channels > 1U && prv_fuller_than(&s_second.fifo, 2U))) {
-    (void)pbl_work_submit_boosted(&pbl_sys_workq, &s_catch_up_work);
-  } else if (!s_src.dispatch_pending &&
-             prv_waiting(&s_src.fifo) >= s_src.buffer_len / s_src.channels) {
+  if (!s_src.dispatch_pending && prv_waiting(&s_src.fifo) >= s_src.buffer_len / s_src.channels) {
     prv_schedule_from_isr();
   }
 }
 
-//! Hands over a batch of frames.
-//! @param dispatching Called by prv_dispatch(), which goes on while frames wait.
-//! @return true if a whole frame still waits.
-static bool prv_run_frames_locked(bool dispatching) {
+//! Runs on SysWorkq, below apps: recording takes what time they leave. When that is too little the
+//! queue fills and audio is lost, never the app's time.
+static void prv_dispatch(void *data) {
+  bool more = false;
+
+  pbl_mutex_lock(&s_src.lock, PBL_FOREVER);
   // Under the lock: the last client's frames may have been longer than this one's
   const uint32_t samples = s_src.buffer_len / s_src.channels;
 
@@ -236,26 +224,11 @@ static bool prv_run_frames_locked(bool dispatching) {
   }
 
   pbl_irq_lock();
-  const bool more = s_src.running && prv_waiting(&s_src.fifo) >= samples;
-  if (dispatching) {
-    // With the count, or a period that comes between the two would wait for the next
-    s_src.dispatch_pending = more;
-  }
+  more = s_src.running && prv_waiting(&s_src.fifo) >= samples;
+  s_src.dispatch_pending = more;
   pbl_irq_unlock();
-  return more;
-}
 
-static void prv_catch_up(struct pbl_work *work) {
-  pbl_mutex_lock(&s_src.lock, PBL_FOREVER);
-  if (prv_run_frames_locked(false)) {
-    (void)pbl_work_submit_boosted(&pbl_sys_workq, &s_catch_up_work);
-  }
-  pbl_mutex_unlock(&s_src.lock);
-}
-
-static void prv_dispatch(void *data) {
-  pbl_mutex_lock(&s_src.lock, PBL_FOREVER);
-  if (prv_run_frames_locked(true) && !pbl_sys_work_try_call(prv_dispatch, nullptr)) {
+  if (more && !pbl_sys_work_try_call(prv_dispatch, nullptr)) {
     s_src.dispatch_pending = false;
   }
 
@@ -387,7 +360,8 @@ void mic_source_stop(void) {
 
 bool mic_source_is_behind(void) {
   pbl_irq_lock();
-  const bool behind = s_src.running && prv_fuller_than(&s_src.fifo, 3U);
+  const bool behind =
+      s_src.running && prv_waiting(&s_src.fifo) * sizeof(int16_t) > s_src.fifo.buffer_size / 2U;
   pbl_irq_unlock();
   return behind;
 }
