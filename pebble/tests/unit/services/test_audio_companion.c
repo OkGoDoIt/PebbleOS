@@ -5873,6 +5873,10 @@ PBL_TEST(audio_companion, a_long_backlog_is_all_sent_before_a_stop_ends_the_stre
     if (!stub_new_timer_fire(audio_companion_test_get_drain_timer())) {
       break;
     }
+    if (slice == 0) {
+      // No frames arrive to ask for slices, so the timer alone has to keep ahead of real time.
+      pbl_test_assert(stub_new_timer_timeout(audio_companion_test_get_drain_timer()) <= 100);
+    }
     fake_system_task_callbacks_invoke_pending();
     frames += prv_data_frames_sent();
     pbl_test_assert(!prv_find_data_msg(AudioCompanionDataMsgIdStreamGap));

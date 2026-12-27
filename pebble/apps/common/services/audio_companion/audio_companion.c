@@ -75,9 +75,9 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! a minute and a half.
 #define DRAIN_PERIOD_MS             (400)
 #define DRAIN_PUSH_THRESHOLD_FRAMES (20)
-//! How often a backlog is serviced while a burst or a catch-up sends it. Frames arriving ask for
-//! slices of their own, but in quiet none do, and at the period above a held stretch of both
-//! microphones (two frames to a notification) would go out hardly faster than it was recorded.
+//! How often a backlog is serviced. Frames arriving ask for slices of their own, but in quiet, and
+//! once capture is paused, none do, and at the period above what both microphones recorded (two
+//! frames to a notification) would go out hardly faster than it was recorded.
 #define DRAIN_BACKLOG_PERIOD_MS (100)
 //! Cap the BLE notifications sent in a single drain callback, and let the repeating drain timer
 //! pace the next slice rather than re-posting immediately.
@@ -3306,8 +3306,7 @@ static bool s_drain_timer_running;
 static void prv_drain_timer_cb(struct pbl_work *work) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_drain_timer_running) {
-    const bool backlog = (s_bursting || s_catch_up_burst) &&
-                         audio_companion_spool_frames_pending_send() >= DRAIN_BURST_BACKLOG_FRAMES;
+    const bool backlog = audio_companion_spool_frames_pending_send() >= DRAIN_BURST_BACKLOG_FRAMES;
     pbl_delayed_work_schedule_next(
         &s_drain_timer, pbl_ms_to_ticks(backlog ? DRAIN_BACKLOG_PERIOD_MS : DRAIN_PERIOD_MS));
   }
