@@ -1599,17 +1599,20 @@ static void prv_sync_mic_hold(void) {
 }
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
-//! What the spool may hold, in percent of its room, before it takes the first microphone only. Past
-//! HOLD_SPOOL_BURST_PERCENT, so a hold always ends before the second is given up.
+//! What the spool may hold with a receiver there, in percent of its room, before it takes the first
+//! microphone only. Past HOLD_SPOOL_BURST_PERCENT, so a hold ends before the second is given up.
 #define SECOND_MIC_SPOOL_MAX_PERCENT (60)
+//! With the receiver away: what the first would need to go on without a pause until capture parks,
+//! and this much longer for what chunks leave unused.
+#define SECOND_MIC_AWAY_SPARE_MS (15 * 1000)
 
-//! What recording both must leave the watch, looked at once a second. All of the kernel heap that is
-//! free: with the microphone stopped, before both start (they take 29 to 35 KB, one takes 13); while
+//! What recording both must leave the watch, looked at once a second. All of the kernel heap that
+//! is free: with the microphone stopped, before both start (they take 35 KB, one takes 13); while
 //! one records alone, before both are tried again; the least there may be before the second
 //! encoder's 8 KB are given back; and when it may have them again.
 #define SECOND_MIC_CHECK_FRAMES       (50)
-#define SECOND_MIC_START_FREE_BYTES   (44U * 1024U)
-#define SECOND_MIC_RETRY_FREE_BYTES   (36U * 1024U)
+#define SECOND_MIC_START_FREE_BYTES   (52U * 1024U)
+#define SECOND_MIC_RETRY_FREE_BYTES   (40U * 1024U)
 #define SECOND_MIC_LOW_FREE_BYTES     (16U * 1024U)
 #define SECOND_MIC_RECOVER_FREE_BYTES (30U * 1024U)
 #define SECOND_MIC_RETRY_SECONDS      (10 * 60)
@@ -1641,17 +1644,34 @@ static bool prv_start_both_mics(size_t frame_samples) {
   return false;
 }
 
+//! A restart would cut into a question held to the watch.
+static bool prv_restart_would_cut_question_locked(void) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
+  return prv_ptt_capturing_locked();
+#else
+  return false;
+#endif
+}
+
 //! Gives the second encoder's memory back while the watch is short of it, and takes it again later.
-//! The first microphone never stops for it. True when capture runs on one microphone and it is
-//! time to try both: prv_apply_capture() then restarts it.
+//! The first microphone never stops for it. True when capture has to restart to change what it
+//! records (prv_apply_capture()): a change a question put off, or both to be tried again after they
+//! could not start, which waits for a quiet stretch so that no words are lost to it.
 static bool prv_tend_second_mic_locked(void) {
-  if (!s_receiver_wants_second_mic || ++s_second_mic_frames < SECOND_MIC_CHECK_FRAMES) {
+  if (++s_second_mic_frames < SECOND_MIC_CHECK_FRAMES) {
     return false;
   }
   s_second_mic_frames = 0;
+  if (prv_capture_wants_other_mics_locked()) {
+    return !prv_restart_would_cut_question_locked();
+  }
+  if (!s_receiver_wants_second_mic) {
+    return false;
+  }
   const uint32_t free_bytes = audio_companion_spool_heap_free_bytes();
   if (s_both_mics_buffer == NULL) {
-    if (!s_second_mic_failed || free_bytes < SECOND_MIC_RETRY_FREE_BYTES ||
+    if (!s_silence_suppressing || prv_restart_would_cut_question_locked() ||
+        free_bytes < SECOND_MIC_RETRY_FREE_BYTES ||
         time_get_uptime_seconds() - s_second_mic_failed_at_s < SECOND_MIC_RETRY_SECONDS) {
       return false;
     }
@@ -1668,20 +1688,39 @@ static bool prv_tend_second_mic_locked(void) {
   return false;
 }
 
-//! Whether the next frame can carry the second microphone. The first is the recording, so the
-//! second goes in only where it cannot cost the first anything: with the spool in the external RAM
-//! and well short of full, and the watch keeping up.
-static bool prv_second_mic_fits_locked(void) {
-  if (!s_second_encoder_ready || !s_receiver_wants_second_mic || mic_source_is_behind()) {
+//! Whether the next frame, @p first_bytes of the first microphone, can carry the second too. The
+//! first is the recording, so the second goes in only where it cannot cost the first anything: with
+//! the spool in the external RAM and room to spare in it, and the watch keeping up.
+static bool prv_second_mic_fits_locked(uint32_t first_bytes) {
+  if (!s_second_encoder_ready || !s_receiver_wants_second_mic || mic_source_is_behind() ||
+      mic_source_second_missing()) {
     return false;
   }
   AudioCompanionSpoolStats spool;
   audio_companion_spool_get_stats(&spool);
-  return spool.external && (uint64_t)spool.current_bytes * 100 <
-                               (uint64_t)spool.capacity_bytes * SECOND_MIC_SPOOL_MAX_PERCENT;
+  if (!spool.external) {
+    return false;
+  }
+  if (prv_session_ready_locked()) {
+    return (uint64_t)spool.current_bytes * 100 <
+           (uint64_t)spool.capacity_bytes * SECOND_MIC_SPOOL_MAX_PERCENT;
+  }
+  // Nothing leaves the spool until the receiver is back, so the first microphone's share of it is
+  // kept free. Quiet takes none, and every minute of it is a minute more for the second.
+  const uint32_t away_ms = s_offline_since_ms ? prv_uptime_ms() - s_offline_since_ms : 0;
+  const uint32_t left_ms =
+      away_ms < OFFLINE_CAPTURE_PARK_EXTRAM_MS ? OFFLINE_CAPTURE_PARK_EXTRAM_MS - away_ms : 0;
+  const uint64_t first_needs = (uint64_t)(left_ms + SECOND_MIC_AWAY_SPARE_MS) /
+                               AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS *
+                               (AUDIO_COMPANION_SPOOL_RECORD_HEADER_BYTES + first_bytes);
+  return spool.current_bytes + first_needs < spool.capacity_bytes;
 }
 #else
 static bool prv_capture_wants_other_mics_locked(void) {
+  return false;
+}
+
+static bool prv_restart_would_cut_question_locked(void) {
   return false;
 }
 #endif
@@ -1696,17 +1735,20 @@ static void prv_apply_capture(void) {
   for (;;) {
     pbl_mutex_lock(&s_lock, PBL_FOREVER);
     const bool want = s_capture_wanted;
-    const bool restart = want && s_mic_started && prv_capture_wants_other_mics_locked();
-    if (restart) {
-      // The first frame after it counts the break. A quiet stretch ends first, as before any pause.
-      prv_record_silence_gap_locked();
-      prv_begin_gap_pause_locked(AudioCompanionGapReasonMicConflict);
-    }
+    // A question in progress puts it off: prv_tend_second_mic_locked() asks again after it
+    const bool restart = want && s_mic_started && prv_capture_wants_other_mics_locked() &&
+                         !prv_restart_would_cut_question_locked();
     pbl_mutex_unlock(&s_lock);
 
     if (restart) {
       mic_manager_release(MicClientBackground);
       prv_note_mic_stopped();
+      // Only now: a frame still on its way would have been taken for the first after the break.
+      // That one counts the break. A quiet stretch ends first, as before any pause.
+      pbl_mutex_lock(&s_lock, PBL_FOREVER);
+      prv_record_silence_gap_locked();
+      prv_begin_gap_pause_locked(AudioCompanionGapReasonMicConflict);
+      pbl_mutex_unlock(&s_lock);
       PBL_LOG_INFO("Audio companion: capture restarting for the second microphone");
     }
 
@@ -2767,7 +2809,7 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
   } else if (recording) {
     spooled = true;
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
-    if (second_samples && prv_second_mic_fits_locked()) {
+    if (second_samples && prv_second_mic_fits_locked((uint32_t)encoded_bytes)) {
       // Behind the first in the same frame, so a gap, a resend or a checkpoint covers both and
       // the two can never slip against each other. Without room for it, the frame is the first's.
       const int second_bytes = voice_speex_second_encode_frame(

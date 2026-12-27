@@ -106,10 +106,9 @@ config SERVICE_AUDIO_COMPANION_SECOND_MIC
       Records the second microphone beside the first, all the time, for a
       receiver that asks for it: each frame carries both, encoded apart
       (PROTOCOL.md 5.1). It takes about twice the encoding, radio time and
-      spool of one, and 17 to 23 KB more of the kernel heap while recording. The
-      second gives way when the watch runs short of any of them. The first microphone comes first: the second is left
-      out while the spool is on the heap or filling, and while the watch is
-      too busy to encode both.
+      spool of one, and 22 KB more of the kernel heap while recording. The
+      first microphone comes first: the second has a queue of its own, and
+      is left out while the watch runs short of memory, time or spool.
 
 config SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
     bool "Two-microphone test recordings"

@@ -38,7 +38,8 @@ typedef struct PBL_PACKED {
   uint16_t check; //!< CRC-16 over the fields above and the payload
 } SpoolRecordHeader;
 
-_Static_assert(sizeof(SpoolRecordHeader) == 16, "spool record header size");
+_Static_assert(sizeof(SpoolRecordHeader) == AUDIO_COMPANION_SPOOL_RECORD_HEADER_BYTES,
+               "spool record header size");
 _Static_assert(EXT_CHUNK_BYTES <= UINT16_MAX, "chunk offsets are 16-bit");
 
 //! Chunk bookkeeping. Always in internal RAM: a heap chunk carries it in front of its data, an

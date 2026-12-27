@@ -59,6 +59,9 @@ typedef struct {
   uint8_t reason;
 } AudioCompanionSpoolPendingGap;
 
+//! What each stored frame takes besides its audio.
+#define AUDIO_COMPANION_SPOOL_RECORD_HEADER_BYTES (16U)
+
 typedef struct {
   uint32_t pushed_frames;
   uint32_t dropped_overflow_frames;
