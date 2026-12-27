@@ -1083,3 +1083,180 @@ PBL_TEST(audio_companion_spool, a_batch_that_empties_the_spool_keeps_draining_ne
   pbl_test_assert_eq(prv_drain_all(), 3);
   prv_assert_delivered(0, 10, 3);
 }
+
+// ---- Both microphones in one frame ----
+
+#define FIRST_LEN  (25)
+#define SECOND_LEN (25)
+
+static void prv_push_both(uint32_t first_seq, uint32_t count) {
+  for (uint32_t i = 0; i < count; i++) {
+    const uint32_t seq = first_seq + i;
+    uint8_t payload[FIRST_LEN + SECOND_LEN];
+    memset(payload, (uint8_t)seq, FIRST_LEN);
+    memset(payload + FIRST_LEN, (uint8_t)~seq, SECOND_LEN);
+    pbl_test_assert(audio_companion_spool_push_both(seq, prv_sample_index(seq), payload, FIRST_LEN,
+                                                    sizeof(payload)));
+  }
+}
+
+//! Drains everything, checking each frame's bytes, into s_delivered; how many carried both.
+static uint32_t prv_drain_both(uint32_t *out_frames) {
+  uint32_t n = 0;
+  uint32_t with_second = 0;
+  uint8_t payload[4096];
+  uint32_t first_seq;
+  uint64_t first_sample;
+  uint8_t frames;
+  size_t length;
+  while (audio_companion_spool_peek_batch(1 << 20, DATA_HEADER_SIZE, &first_seq, &first_sample,
+                                          &frames, payload, sizeof(payload), &length)) {
+    pbl_test_assert(first_sample == prv_sample_index(first_seq));
+    size_t at = 0;
+    for (uint8_t i = 0; i < frames; i++) {
+      const uint32_t seq = first_seq + i;
+      uint16_t len;
+      memcpy(&len, &payload[at], sizeof(len));
+      at += sizeof(len);
+      pbl_test_assert(len == FIRST_LEN || len == FIRST_LEN + SECOND_LEN);
+      for (uint16_t b = 0; b < len; b++) {
+        pbl_test_assert_eq(payload[at + b], (uint8_t)(b < FIRST_LEN ? seq : ~seq));
+      }
+      at += len;
+      with_second += (len > FIRST_LEN);
+      s_delivered[n++] = seq;
+    }
+    pbl_test_assert_eq(at, length);
+    audio_companion_spool_mark_sent_through(first_seq + frames - 1);
+  }
+  *out_frames = n;
+  return with_second;
+}
+
+PBL_TEST(audio_companion_spool, dropping_the_second_microphone_keeps_every_frame_of_the_first) {
+  prv_attach();
+  const uint32_t frames = 6 * EXT_FRAMES_PER_CHUNK + 10; // the seventh chunk is being written
+  prv_push_both(0, frames);
+  pbl_test_assert_eq(audio_companion_spool_second_chunks(), 6);
+
+  // One chunk at a time, and only it: the newer ones keep both.
+  pbl_test_assert(audio_companion_spool_drop_second());
+  pbl_test_assert_eq(audio_companion_spool_second_chunks(), 5);
+  uint32_t delivered;
+  pbl_test_assert_eq(prv_drain_both(&delivered), frames - EXT_FRAMES_PER_CHUNK);
+  pbl_test_assert_eq(delivered, frames);
+  audio_companion_spool_rewind_unsent();
+
+  while (audio_companion_spool_drop_second()) {
+  }
+  pbl_test_assert_eq(audio_companion_spool_second_chunks(), 0);
+  // Closed up: six chunks of both are four of the first, and the one being written.
+  pbl_test_assert_eq(prv_stats().current_bytes, 5 * EXT_CHUNK_BYTES);
+  pbl_test_assert_eq(prv_stats().frames_queued, frames);
+  pbl_test_assert_eq(prv_drain_both(&delivered), 10);
+  pbl_test_assert_eq(delivered, frames);
+  prv_assert_delivered(0, 0, frames);
+  pbl_test_assert(!audio_companion_spool_has_pending_gap());
+  pbl_test_assert_eq(prv_stats().check_failures, 0);
+
+  audio_companion_spool_trim_through(frames - 1);
+  pbl_test_assert_eq(prv_stats().frames_queued, 0);
+}
+
+PBL_TEST(audio_companion_spool, dropping_the_second_microphone_keeps_the_place_reached) {
+  // Wherever sending and confirming had got to: chunk starts, middles, ends, and all sent.
+  const uint32_t frames = 4 * EXT_FRAMES_PER_CHUNK + 20;
+  const uint32_t places[] = {
+    0,
+    1,
+    EXT_FRAMES_PER_CHUNK / 2,
+    EXT_FRAMES_PER_CHUNK - 1,
+    EXT_FRAMES_PER_CHUNK,
+    EXT_FRAMES_PER_CHUNK + 1,
+    2 * EXT_FRAMES_PER_CHUNK + 300,
+    4 * EXT_FRAMES_PER_CHUNK,
+    frames
+  };
+  const size_t count = sizeof(places) / sizeof(places[0]);
+  for (size_t s = 0; s < count; s++) {
+    for (size_t t = 0; t <= s; t++) {
+      for (int drops = 1; drops <= 4; drops++) {
+        audio_companion_spool_init();
+        prv_attach();
+        prv_push_both(0, frames);
+        const uint32_t sent = places[s];
+        const uint32_t confirmed = places[t];
+        if (sent > 0) {
+          audio_companion_spool_mark_sent_through(sent - 1);
+        }
+        if (confirmed > 0) {
+          audio_companion_spool_trim_through(confirmed - 1);
+        }
+        for (int d = 0; d < drops; d++) {
+          audio_companion_spool_drop_second();
+        }
+        pbl_test_assert_eq(prv_stats().frames_queued, frames - confirmed);
+        pbl_test_assert_eq(prv_stats().frames_pending_send, frames - sent);
+
+        // More arrives, then what is unsent goes out once, and a reconnect resends the unconfirmed.
+        prv_push_both(frames, 30);
+        uint32_t delivered;
+        prv_drain_both(&delivered);
+        pbl_test_assert_eq(delivered, frames + 30 - sent);
+        prv_assert_delivered(0, sent, delivered);
+        audio_companion_spool_rewind_unsent();
+        prv_drain_both(&delivered);
+        pbl_test_assert_eq(delivered, frames + 30 - confirmed);
+        prv_assert_delivered(0, confirmed, delivered);
+        audio_companion_spool_trim_through(frames + 29);
+        pbl_test_assert_eq(prv_stats().frames_queued, 0);
+        pbl_test_assert_eq(prv_stats().dropped_overflow_frames, 0);
+        pbl_test_assert(!audio_companion_spool_has_pending_gap());
+      }
+    }
+  }
+}
+
+PBL_TEST(audio_companion_spool, dropping_the_second_microphone_between_a_batch_and_its_sending) {
+  prv_attach();
+  prv_push_both(0, 2 * EXT_FRAMES_PER_CHUNK);
+  uint8_t payload[1024];
+  uint32_t first_seq;
+  uint64_t first_sample;
+  uint8_t frames;
+  size_t length;
+  pbl_test_assert(audio_companion_spool_peek_batch(sizeof(payload), DATA_HEADER_SIZE, &first_seq,
+                                                   &first_sample, &frames, payload, sizeof(payload),
+                                                   &length));
+  pbl_test_assert(audio_companion_spool_drop_second());
+  audio_companion_spool_mark_sent_through(first_seq + frames - 1);
+  uint32_t delivered;
+  prv_drain_both(&delivered);
+  pbl_test_assert_eq(delivered, 2 * EXT_FRAMES_PER_CHUNK - frames);
+  prv_assert_delivered(0, frames, delivered);
+}
+
+PBL_TEST(audio_companion_spool, a_bad_record_while_dropping_the_second_microphone_is_a_gap) {
+  prv_attach();
+  prv_push_both(0, 3 * EXT_FRAMES_PER_CHUNK);
+  prv_flip_payload(prv_ext_record(1, 100));
+  while (audio_companion_spool_drop_second()) {
+  }
+  prv_assert_gap(EXT_FRAMES_PER_CHUNK + 100, EXT_FRAMES_PER_CHUNK - 100);
+  pbl_test_assert(!audio_companion_spool_has_pending_gap());
+  uint32_t delivered;
+  prv_drain_both(&delivered);
+  pbl_test_assert_eq(delivered, 2 * EXT_FRAMES_PER_CHUNK + 100);
+  prv_assert_delivered(0, 0, EXT_FRAMES_PER_CHUNK + 100);
+  prv_assert_delivered(EXT_FRAMES_PER_CHUNK + 100, 2 * EXT_FRAMES_PER_CHUNK, EXT_FRAMES_PER_CHUNK);
+  pbl_test_assert_eq(prv_stats().check_failures, 1);
+}
+
+PBL_TEST(audio_companion_spool, there_is_no_second_microphone_to_drop) {
+  pbl_test_assert(!audio_companion_spool_drop_second());
+  prv_attach();
+  pbl_test_assert(!audio_companion_spool_drop_second());
+  prv_push_range(0, 3 * EXT_FRAMES_PER_CHUNK);
+  pbl_test_assert_eq(audio_companion_spool_second_chunks(), 0);
+  pbl_test_assert(!audio_companion_spool_drop_second());
+}

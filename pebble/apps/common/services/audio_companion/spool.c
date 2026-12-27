@@ -35,20 +35,25 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 typedef struct PBL_PACKED {
   uint32_t sequence;
   uint64_t sample_index;
-  uint16_t length;
-  uint16_t check; //!< CRC-16 over the fields above and the payload
+  uint8_t length;
+  uint8_t first_length; //!< the first microphone's part of length; the second's follows it
+  uint16_t check;       //!< CRC-16 over the fields above and the payload
 } SpoolRecordHeader;
 
 _Static_assert(sizeof(SpoolRecordHeader) == AUDIO_COMPANION_SPOOL_RECORD_HEADER_BYTES,
                "spool record header size");
 _Static_assert(EXT_CHUNK_BYTES <= UINT16_MAX, "chunk offsets are 16-bit");
+_Static_assert(EXT_CHUNK_BYTES / sizeof(SpoolRecordHeader) < (1U << 15),
+               "chunk records are 15-bit");
+_Static_assert(AUDIO_COMPANION_MAX_ENCODED_FRAME_BYTES <= UINT8_MAX, "record lengths are 8-bit");
 
 //! Chunk bookkeeping. Always in internal RAM: a heap chunk carries it in front of its data, an
 //! external chunk keeps it in an array allocated at attach, with the data in the region.
 typedef struct SpoolChunk {
   struct SpoolChunk *next; //!< FIFO order (or the free list, for an unused external slot)
   uint16_t used;           //!< bytes written into the chunk's data
-  uint16_t records;        //!< records written
+  uint16_t records : 15;   //!< records written
+  uint16_t has_second : 1; //!< some of them carry the second microphone too
   uint32_t first_sequence;
   uint32_t last_sequence;
   uint64_t first_sample_index;
@@ -169,7 +174,8 @@ static bool prv_read_header(const SpoolChunk *chunk, const SpoolCursor *cur,
     return false;
   }
   memcpy(header, prv_chunk_data(chunk) + cur->offset, sizeof(*header));
-  if (header->length == 0 || header->length > AUDIO_COMPANION_MAX_ENCODED_FRAME_BYTES) {
+  if (header->length == 0 || header->length > AUDIO_COMPANION_MAX_ENCODED_FRAME_BYTES ||
+      header->first_length == 0 || header->first_length > header->length) {
     return false;
   }
   const uint32_t end = (uint32_t)cur->offset + sizeof(*header) + header->length;
@@ -200,6 +206,20 @@ static bool prv_read_record(const SpoolChunk *chunk, const SpoolCursor *cur,
   }
   const uint8_t *payload = prv_chunk_data(chunk) + cur->offset + sizeof(*header);
   return prv_record_check(header, payload) == header->check;
+}
+
+//! Bookkeeping for a record just written at the end of `chunk`.
+static void prv_note_record(SpoolChunk *chunk, const SpoolRecordHeader *header) {
+  if (chunk->records == 0) {
+    chunk->first_sequence = header->sequence;
+    chunk->first_sample_index = header->sample_index;
+  }
+  chunk->last_sequence = header->sequence;
+  chunk->used += sizeof(*header) + header->length;
+  chunk->records++;
+  if (header->first_length < header->length) {
+    chunk->has_second = 1;
+  }
 }
 
 static void prv_cursor_advance(SpoolCursor *cur, const SpoolRecordHeader *header) {
@@ -498,6 +518,7 @@ static void prv_append_chunk(SpoolChunk *chunk) {
   chunk->next = NULL;
   chunk->used = 0;
   chunk->records = 0;
+  chunk->has_second = 0;
   if (s_tail) {
     s_tail->next = chunk;
   } else {
@@ -696,13 +717,7 @@ static bool prv_copy_to_region(SpoolChunk *chunks, uint32_t slots, uint8_t *regi
       }
       memcpy(region + (size_t)slot * EXT_CHUNK_BYTES + to->used, prv_chunk_data(from) + cur.offset,
              bytes);
-      if (to->records == 0) {
-        to->first_sequence = header.sequence;
-        to->first_sample_index = header.sample_index;
-      }
-      to->last_sequence = header.sequence;
-      to->used += bytes;
-      to->records++;
+      prv_note_record(to, &header);
       copied++;
       prv_cursor_advance(&end, &header);
       prv_cursor_advance(&cur, &header);
@@ -769,7 +784,14 @@ bool audio_companion_spool_uses_external_region(void) {
 
 bool audio_companion_spool_push(uint32_t sequence, uint64_t sample_index, const uint8_t *payload,
                                 uint16_t length) {
+  return audio_companion_spool_push_both(sequence, sample_index, payload, length, length);
+}
+
+bool audio_companion_spool_push_both(uint32_t sequence, uint64_t sample_index,
+                                     const uint8_t *payload, uint16_t first_length,
+                                     uint16_t length) {
   PBL_ASSERTN(payload != NULL);
+  PBL_ASSERTN(first_length > 0 && first_length <= length);
   PBL_ASSERTN(length > 0 && length <= AUDIO_COMPANION_MAX_ENCODED_FRAME_BYTES);
   audio_companion_spool_apply_pressure_policy();
 
@@ -784,22 +806,118 @@ bool audio_companion_spool_push(uint32_t sequence, uint64_t sample_index, const 
   SpoolRecordHeader header = {
     .sequence = sequence,
     .sample_index = sample_index,
-    .length = length,
+    .length = (uint8_t)length,
+    .first_length = (uint8_t)first_length,
   };
   header.check = prv_record_check(&header, payload);
   uint8_t *dst = prv_chunk_data(chunk) + chunk->used;
   memcpy(dst, &header, sizeof(header));
   memcpy(dst + sizeof(header), payload, length);
-  if (chunk->records == 0) {
-    chunk->first_sequence = sequence;
-    chunk->first_sample_index = sample_index;
-  }
-  chunk->last_sequence = sequence;
-  chunk->used += needed;
-  chunk->records++;
+  prv_note_record(chunk, &header);
   s_pushed_frames++;
   s_frames_queued++;
   s_frames_unsent++;
+  return true;
+}
+
+uint32_t audio_companion_spool_second_chunks(void) {
+  uint32_t count = 0;
+  for (const SpoolChunk *chunk = s_head; chunk && chunk != s_tail; chunk = chunk->next) {
+    count += chunk->has_second;
+  }
+  return count;
+}
+
+bool audio_companion_spool_drop_second(void) {
+  SpoolChunk *before = NULL;
+  SpoolChunk *chunk = s_head;
+  while (chunk && chunk != s_tail && !chunk->has_second) {
+    before = chunk;
+    chunk = chunk->next;
+  }
+  if (!chunk || chunk == s_tail || !prv_external()) {
+    return false;
+  }
+  s_peeked.valid = false;
+
+  // Every record is copied to its new place through `record`, shorter or as it was, so what is
+  // written never reaches what is still to be read. `chunk` keeps its old bookkeeping until the
+  // end, which is what a bad record is reported by; `packed` is what it will be.
+  SpoolChunk packed = {.next = chunk->next};
+  SpoolChunk *to = &packed;
+  SpoolCursor end = {0};
+  if (before) {
+    to = before;
+    end = (SpoolCursor){
+      .offset = before->used,
+      .index = before->records,
+      .last_sequence = before->last_sequence,
+      // Sequences and samples count the same time.
+      .last_sample_index =
+          before->first_sample_index + (uint64_t)(before->last_sequence - before->first_sequence) *
+                                           AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES,
+    };
+  }
+  const bool drain_here = (s_drain_chunk == chunk);
+  bool drain_moved = false;
+  SpoolChunk *drain_to = NULL;
+  SpoolCursor drain = {0};
+  // What the receiver has confirmed goes too.
+  SpoolCursor cur = (chunk == s_head) ? s_trim : (SpoolCursor){0};
+  while (cur.index < chunk->records) {
+    SpoolRecordHeader header;
+    if (!prv_read_record(chunk, &cur, &header)) {
+      prv_discard_from(chunk, &cur); // ends the chunk here
+      break;
+    }
+    uint8_t record[sizeof(header) + AUDIO_COMPANION_MAX_ENCODED_FRAME_BYTES];
+    memcpy(record + sizeof(header), prv_chunk_data(chunk) + cur.offset + sizeof(header),
+           header.first_length);
+    SpoolRecordHeader first = header;
+    first.length = header.first_length;
+    first.check = prv_record_check(&first, record + sizeof(first));
+    memcpy(record, &first, sizeof(first));
+    const size_t bytes = sizeof(first) + first.length;
+
+    if (to != &packed && to->used + bytes > EXT_CHUNK_BYTES) {
+      to = &packed;
+      end = (SpoolCursor){0};
+    }
+    if (drain_here && !drain_moved && cur.index >= s_drain.index) {
+      drain_moved = true;
+      drain_to = to;
+      drain = end;
+    }
+    memcpy(prv_chunk_data(to == &packed ? chunk : to) + to->used, record, bytes);
+    prv_note_record(to, &first);
+    prv_cursor_advance(&end, &first);
+    prv_cursor_advance(&cur, &header);
+  }
+  if (drain_here && !drain_moved) { // all of it has been sent
+    drain_to = to;
+    drain = end;
+  }
+  if (chunk == s_head) {
+    s_trim = (SpoolCursor){0};
+  }
+
+  *chunk = packed;
+  if (drain_here) {
+    s_drain_chunk = (drain_to == &packed) ? chunk : drain_to;
+    s_drain = drain;
+  }
+  if (chunk->records == 0) {
+    if (before) {
+      before->next = chunk->next;
+    } else {
+      s_head = chunk->next;
+    }
+    if (s_drain_chunk == chunk) {
+      s_drain_chunk = chunk->next;
+      s_drain = (SpoolCursor){0};
+    }
+    prv_free_chunk(chunk);
+  }
   return true;
 }
 
@@ -848,7 +966,8 @@ bool audio_companion_spool_peek_batch(size_t max_message_bytes, size_t header_si
       prv_discard_from(chunk, &cur);
       continue;
     }
-    memcpy(&payload_buf[payload_len], &header.length, sizeof(uint16_t));
+    const uint16_t length = header.length;
+    memcpy(&payload_buf[payload_len], &length, sizeof(length));
     payload_len += entry_bytes;
     if (frame_count == 0) {
       *out_first_sequence = header.sequence;
@@ -918,6 +1037,7 @@ void audio_companion_spool_trim_through(uint32_t sequence) {
         if (s_drain_chunk == chunk && s_drain.index >= chunk->records) {
           chunk->used = 0;
           chunk->records = 0;
+          chunk->has_second = 0;
           s_trim = (SpoolCursor){0};
           s_drain = (SpoolCursor){0};
         }

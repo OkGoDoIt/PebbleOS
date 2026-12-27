@@ -6000,32 +6000,52 @@ PBL_TEST(audio_companion, a_firmware_update_sends_what_is_held_first) {
   pbl_test_assert_eq(prv_data_frames_sent(), 200);
 }
 
-//! With the spool in the external RAM a phone out of range for half an hour loses nothing: the
-//! microphone parks only after an hour away, about what the spool holds of continuous speech.
-PBL_TEST(audio_companion, external_spool_keeps_capturing_an_hour_away) {
+static AudioCompanionSpoolStats prv_spool_stats(void) {
+  AudioCompanionSpoolStats stats;
+  audio_companion_spool_get_stats(&stats);
+  return stats;
+}
+
+//! With the spool in the external RAM, only its room ends a recording the phone is away from: not
+//! the time, and before anything it holds is lost.
+PBL_TEST(audio_companion, external_spool_keeps_capturing_until_only_its_reserve_is_left) {
   prv_start_recording_after_boot();
   pbl_test_assert(prv_spool_is_external());
   prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
   prv_run_drain_until_idle();
+  s_encoded_length = 100;
 
-  // The receiver goes quiet past the liveness window. The mic keeps running.
+  // The receiver goes quiet past the liveness window, and stays away for most of a day.
   s_uptime_seconds += 16;
   prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
   pbl_test_assert_eq(audio_companion_get_state(), AudioCompanionServiceStateAuthorizedIdle);
-  pbl_test_assert(s_mic_running);
-
-  // Past the heap spool's ten minutes, and half an hour away: still capturing, nothing shed.
-  s_uptime_seconds += 30 * 60;
+  s_uptime_seconds += 20 * 60 * 60;
   prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
   pbl_test_assert(s_mic_running);
-  AudioCompanionSpoolStats stats;
-  audio_companion_spool_get_stats(&stats);
-  pbl_test_assert_eq(stats.dropped_overflow_frames, 0);
 
-  // An hour away: the phone is not coming back soon, and the mic parks.
-  s_uptime_seconds += 30 * 60;
-  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  for (int i = 0; i < 1000 && s_mic_running; i++) {
+    prv_feed_frames(10);
+  }
   pbl_test_assert(!s_mic_running);
+  AudioCompanionSpoolStats stats = prv_spool_stats();
+  pbl_test_assert_eq(stats.dropped_overflow_frames, 0);
+  const uint32_t free_bytes = stats.capacity_bytes - stats.current_bytes;
+  pbl_test_assert(free_bytes > 0);
+  pbl_test_assert(free_bytes <= 2 * AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES);
+
+  // The phone is back: recording starts again in the reserve, over nothing that waits.
+  prv_subscribe(true, true);
+  prv_authenticate();
+  pbl_test_assert(s_mic_running);
+  s_data_count = 0;
+  prv_feed_frames(100);
+  for (int i = 0; i < 10000 && prv_spool_stats().frames_pending_send > 0; i++) {
+    s_data_count = 0;
+    stub_new_timer_fire(audio_companion_test_get_drain_timer());
+    fake_system_task_callbacks_invoke_pending();
+  }
+  pbl_test_assert_eq(prv_spool_stats().dropped_overflow_frames, 0);
+  pbl_test_assert_eq(prv_spool_stats().frames_pending_send, 0);
 }
 
 // ---- Both microphones, all the time ----
@@ -6056,15 +6076,6 @@ static void prv_start_recording_both_mics(void) {
   prv_send_receiver_options(0x41, TEST_BOTH_MICS_FEATURES, 0);
   pbl_test_assert_eq(s_mic_channels, 2);
   pbl_test_assert(prv_spool_is_external());
-}
-
-//! The receiver goes out of reach for so long that what the first microphone may still need for the
-//! rest of the hour leaves the test's small spool room for the second.
-static void prv_be_away_nearly_an_hour(void) {
-  audio_companion_handle_disconnect();
-  fake_system_task_callbacks_invoke_pending();
-  prv_feed_both_mics(1);
-  s_uptime_seconds += 59 * 60 + 30;
 }
 
 //! The size every frame of the captured STREAM_DATA has, or -1 when they differ or there are none.
@@ -6142,7 +6153,7 @@ PBL_TEST(audio_companion, both_mics_travel_in_one_frame) {
 
 PBL_TEST(audio_companion, both_mics_start_in_the_middle_of_talk) {
   // Some frames are always on their way to be confirmed, so the spool is never empty. It takes the
-  // second microphone's all the same, and has an hour of room should the link drop.
+  // second microphone's all the same.
   audio_companion_handle_prefs_loaded();
   audio_companion_set_enabled(true);
   prv_subscribe(true, true);
@@ -6172,7 +6183,8 @@ PBL_TEST(audio_companion, both_mics_carry_on_while_the_phone_is_away) {
   prv_start_recording_both_mics();
   prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
   const int starts = s_mic_starts;
-  prv_be_away_nearly_an_hour();
+  audio_companion_handle_disconnect();
+  fake_system_task_callbacks_invoke_pending();
   const uint32_t second_frames = s_second_encoded_frames;
   prv_feed_both_mics(100);
   pbl_test_assert_eq(s_second_encoded_frames, second_frames + 100);
@@ -6210,26 +6222,48 @@ PBL_TEST(audio_companion, second_mic_gives_way_to_a_busy_watch) {
   pbl_test_assert_eq(s_encoded_frames, 12);
 }
 
-PBL_TEST(audio_companion, second_mic_takes_no_room_the_first_needs_while_the_phone_is_away) {
+PBL_TEST(audio_companion, second_mic_makes_way_for_the_first_only_when_room_runs_out) {
   prv_start_recording_both_mics();
+  prv_run_drain_until_idle();
   s_encoded_length = 42;
   audio_companion_handle_disconnect();
   fake_system_task_callbacks_invoke_pending();
-  // An hour of the first alone is more than this spool holds
-  prv_feed_both_mics(100);
-  pbl_test_assert_eq(s_second_encoded_frames, 0);
+  const uint32_t reserve = 2 * AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES;
 
-  // 30 s to go: both, for as long as the first can still have the rest, and it loses nothing
-  s_uptime_seconds += 59 * 60 + 30;
-  AudioCompanionSpoolStats spool;
-  for (int second = 0; second < 29; second++) {
-    prv_feed_both_mics(50);
-    s_uptime_seconds += 1;
+  // Both, whole, for as long as there is room.
+  uint32_t fed = 0;
+  while (prv_spool_stats().capacity_bytes - prv_spool_stats().current_bytes >= reserve) {
+    prv_feed_both_mics(1);
+    fed++;
   }
-  pbl_test_assert(s_second_encoded_frames > 500);
-  pbl_test_assert_eq(s_encoded_frames, 100 + 29 * 50);
-  audio_companion_spool_get_stats(&spool);
-  pbl_test_assert_eq(spool.dropped_overflow_frames, 0);
+  pbl_test_assert_eq(s_second_encoded_frames, fed);
+  pbl_test_assert_eq(
+      audio_companion_spool_second_chunks(),
+      prv_spool_stats().current_bytes / AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES - 1);
+
+  // Then the oldest of the second goes, a chunk or so at a time, and both go on being recorded.
+  const uint32_t both_chunks = audio_companion_spool_second_chunks();
+  prv_feed_both_mics(100);
+  fed += 100;
+  pbl_test_assert_eq(s_second_encoded_frames, fed);
+  pbl_test_assert(audio_companion_spool_second_chunks() < both_chunks);
+  pbl_test_assert(audio_companion_spool_second_chunks() >= both_chunks - 3);
+  pbl_test_assert(prv_spool_stats().capacity_bytes - prv_spool_stats().current_bytes >= reserve);
+
+  // Recording ends when the first has all the room but the reserve, and it has lost nothing.
+  for (int i = 0; i < 10000 && s_mic_running; i++) {
+    prv_feed_both_mics(1);
+    fed++;
+  }
+  pbl_test_assert(!s_mic_running);
+  AudioCompanionSpoolStats stats = prv_spool_stats();
+  pbl_test_assert_eq(audio_companion_spool_second_chunks(), 0);
+  pbl_test_assert_eq(stats.dropped_overflow_frames, 0);
+  pbl_test_assert_eq(stats.frames_queued, fed);
+  pbl_test_assert(stats.capacity_bytes > stats.current_bytes);
+  // Nothing but the first's frames is left, to within the ends of two chunks.
+  pbl_test_assert(fed * (AUDIO_COMPANION_SPOOL_RECORD_HEADER_BYTES + s_encoded_length) >
+                  stats.current_bytes - 2 * AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES);
 }
 
 PBL_TEST(audio_companion, second_mic_stays_out_of_a_spool_on_the_heap) {

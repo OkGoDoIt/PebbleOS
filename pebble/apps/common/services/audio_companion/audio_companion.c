@@ -136,10 +136,15 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! out of Bluetooth range and back — while still not running the microphone all night for a phone
 //! that has been switched off.
 #define OFFLINE_CAPTURE_PARK_MS (10 * 60 * 1000)
-//! With the spool in the external RAM the park waits an hour, about what the spool holds of
-//! continuous speech: a phone out of range that long loses nothing, and one gone for good costs
-//! fifty more minutes of microphone once.
-#define OFFLINE_CAPTURE_PARK_EXTRAM_MS (60 * 60 * 1000)
+//! In the external RAM it is the room that decides, not the time: what is there is kept, and the
+//! microphone parks once only this much is free, about an hour and a half of talk away. The second
+//! microphone's audio has made way for the first's by then (audio_companion_spool_drop_second). The
+//! rest stays free so that recording can start again with the phone back, before it has taken any.
+#define SPOOL_RESERVE_PERCENT   (5)
+#define SPOOL_RESERVE_MIN_BYTES (2U * AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES)
+//! How often, in frames, one chunk may give up its second microphone's audio at the reserve: a few
+//! milliseconds of work each, and many times faster than recording both fills them.
+#define SPOOL_MAKE_ROOM_FRAMES (8)
 //! How long the microphone stays off between listen windows while muted for stationary.
 //!
 //! The cost of being wrong in this direction is bounded and small — a couple of minutes at the
@@ -1610,13 +1615,19 @@ static void prv_sync_mic_hold(void) {
 #endif
 }
 
+//! The spool is in the external RAM and has only its reserve left there.
+static bool prv_spool_at_reserve_locked(void) {
+  AudioCompanionSpoolStats spool;
+  audio_companion_spool_get_stats(&spool);
+  const uint32_t reserve =
+      PBL_MAX(spool.capacity_bytes / 100 * SPOOL_RESERVE_PERCENT, SPOOL_RESERVE_MIN_BYTES);
+  return spool.external && spool.capacity_bytes - spool.current_bytes < reserve;
+}
+
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
-//! What the spool may hold with a receiver there, in percent of its room, before it takes the first
-//! microphone only. Past HOLD_SPOOL_BURST_PERCENT, so a hold ends before the second is given up.
-#define SECOND_MIC_SPOOL_MAX_PERCENT (60)
-//! With the receiver away: what the first would need to go on without a pause until capture parks,
-//! and this much longer for what chunks leave unused.
-#define SECOND_MIC_AWAY_SPARE_MS (15 * 1000)
+//! With the spool down to its reserve, the second is still recorded while more than this many
+//! chunks have older audio of it to give up.
+#define SECOND_MIC_SPARE_CHUNKS (2)
 
 //! What recording both must leave the watch, looked at once a second. All of the kernel heap that
 //! is free: with the microphone stopped, before both start (they take 35 KB, one takes 13); while
@@ -1712,32 +1723,16 @@ static bool prv_tend_second_mic_locked(void) {
   return false;
 }
 
-//! Whether the next frame, @p first_bytes of the first microphone, can carry the second too. The
-//! first is the recording, so the second goes in only where it cannot cost the first anything: with
-//! the spool in the external RAM and room to spare in it, and the watch keeping up.
-static bool prv_second_mic_fits_locked(uint32_t first_bytes) {
+//! Whether the next frame can carry the second microphone too. The first is the recording, so the
+//! second goes in only where it cannot cost the first anything: with the spool in the external RAM,
+//! where it can be taken out again for room, and the watch keeping up.
+static bool prv_second_mic_fits_locked(void) {
   if (!s_second_encoder_ready || !s_receiver_wants_second_mic || mic_source_is_behind() ||
-      mic_source_second_missing()) {
+      mic_source_second_missing() || !audio_companion_spool_uses_external_region()) {
     return false;
   }
-  AudioCompanionSpoolStats spool;
-  audio_companion_spool_get_stats(&spool);
-  if (!spool.external) {
-    return false;
-  }
-  if (prv_session_ready_locked()) {
-    return (uint64_t)spool.current_bytes * 100 <
-           (uint64_t)spool.capacity_bytes * SECOND_MIC_SPOOL_MAX_PERCENT;
-  }
-  // Nothing leaves the spool until the receiver is back, so the first microphone's share of it is
-  // kept free. Quiet takes none, and every minute of it is a minute more for the second.
-  const uint32_t away_ms = s_offline_since_ms ? prv_uptime_ms() - s_offline_since_ms : 0;
-  const uint32_t left_ms =
-      away_ms < OFFLINE_CAPTURE_PARK_EXTRAM_MS ? OFFLINE_CAPTURE_PARK_EXTRAM_MS - away_ms : 0;
-  const uint64_t first_needs = (uint64_t)(left_ms + SECOND_MIC_AWAY_SPARE_MS) /
-                               AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS *
-                               (AUDIO_COMPANION_SPOOL_RECORD_HEADER_BYTES + first_bytes);
-  return spool.current_bytes + first_needs < spool.capacity_bytes;
+  return !prv_spool_at_reserve_locked() ||
+         audio_companion_spool_second_chunks() > SECOND_MIC_SPARE_CHUNKS;
 }
 #else
 static bool prv_capture_wants_other_mics_locked(void) {
@@ -1960,7 +1955,7 @@ static void prv_record_busy_gap_locked(bool last) {
 static void prv_park_capture_system_task_cb(void *data) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_owns_mic && !prv_session_ready_locked()) {
-    PBL_LOG_DBG("Audio companion: offline too long; parking capture");
+    PBL_LOG_DBG("Audio companion: receiver away and no room or time left; parking capture");
     // Close any suppression run first, exactly as every other pause path does. Leaving one open
     // would let the TransportReset pause below consume the sequence range the silence gap still
     // claims, and the receiver would be told two different stories about the same frames.
@@ -2001,14 +1996,15 @@ static bool prv_note_offline_frame_locked(void) {
   // The park still exists, because a microphone running for a receiver that is never coming back
   // is a real battery cost. It is on a TIMER rather than on the first dropped frame:
   // OFFLINE_CAPTURE_PARK_MS of continuous absence, which is far longer than any suspension,
-  // jettison or Bluetooth relaunch and short enough to matter overnight.
+  // jettison or Bluetooth relaunch and short enough to matter overnight. In the external RAM,
+  // which holds over an hour, it is the first microphone's audio reaching the reserve.
   if (s_offline_since_ms == 0) {
     s_offline_since_ms = prv_uptime_ms();
   }
-  const uint32_t park_ms = audio_companion_spool_uses_external_region()
-                               ? OFFLINE_CAPTURE_PARK_EXTRAM_MS
-                               : OFFLINE_CAPTURE_PARK_MS;
-  return (prv_uptime_ms() - s_offline_since_ms) >= park_ms;
+  if (audio_companion_spool_uses_external_region()) {
+    return prv_spool_at_reserve_locked() && audio_companion_spool_second_chunks() == 0;
+  }
+  return (prv_uptime_ms() - s_offline_since_ms) >= OFFLINE_CAPTURE_PARK_MS;
 }
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
@@ -2883,7 +2879,7 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
   } else if (recording) {
     spooled = true;
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
-    if (second_samples && prv_second_mic_fits_locked((uint32_t)encoded_bytes)) {
+    if (second_samples && prv_second_mic_fits_locked()) {
       // Behind the first in the same frame, so a gap, a resend or a checkpoint covers both and
       // the two can never slip against each other. Without room for it, the frame is the first's.
       const int second_bytes = voice_speex_second_encode_frame(
@@ -2898,7 +2894,13 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
     const uint64_t sample_index = s_next_sample_index;
     s_next_sample_index += expected_samples;
     s_captured_frames++;
-    audio_companion_spool_push(sequence, sample_index, encoded, (uint16_t)frame_bytes);
+    audio_companion_spool_push_both(sequence, sample_index, encoded, (uint16_t)encoded_bytes,
+                                    (uint16_t)frame_bytes);
+    if (s_captured_frames % SPOOL_MAKE_ROOM_FRAMES == 0 && prv_spool_at_reserve_locked()) {
+      // The second microphone's audio makes way for the first's, the oldest first and no more of
+      // it than the first needs.
+      audio_companion_spool_drop_second();
+    }
 
     if (prv_session_ready_locked()) {
       // Keep any drain already requested by silence suppression: exiting suppression must flush

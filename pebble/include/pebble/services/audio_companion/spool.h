@@ -36,8 +36,8 @@
 
 //! The service's region of the external RAM for the spool: everything past the
 //! memory trial's ring and check block in the first 5 MiB (memory_trial.c). Eleven megabytes is
-//! about an hour of continuous speech (~58 B per 20 ms frame with the record header), as long as
-//! the microphone runs for an absent receiver; skipped quiet costs nothing.
+//! about an hour and a half of one microphone (~41 B per 20 ms frame with the record header) or
+//! an hour of both (~66 B); skipped quiet costs nothing.
 #ifndef AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET
 #define AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET (5U * 1024U * 1024U)
 #endif
@@ -102,6 +102,18 @@ bool audio_companion_spool_uses_external_region(void);
 //! failure below the floor).
 bool audio_companion_spool_push(uint32_t sequence, uint64_t sample_index, const uint8_t *payload,
                                 uint16_t length);
+//! The same for a frame of both microphones: the first's `first_length` bytes, then the second's.
+bool audio_companion_spool_push_both(uint32_t sequence, uint64_t sample_index,
+                                     const uint8_t *payload, uint16_t first_length,
+                                     uint16_t length);
+
+//! Chunks with the second microphone's audio in them that audio_companion_spool_drop_second()
+//! could take it out of: all but the one being written.
+uint32_t audio_companion_spool_second_chunks(void);
+//! Take the second microphone's audio out of the oldest chunk that has any, and close up the room
+//! it leaves. The first's frames all stay, sent and unsent alike. About every third call frees a
+//! whole chunk. False when there was nothing to take.
+bool audio_companion_spool_drop_second(void);
 
 //! Peek a batch of frames starting at the drain cursor. Frames are emitted as
 //! length-prefixed entries into payload_buf, limited so that header_size plus
