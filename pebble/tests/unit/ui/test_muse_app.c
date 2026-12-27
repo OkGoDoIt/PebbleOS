@@ -288,6 +288,15 @@ static void prv_save(const char *name) {
   pbl_test_check(tests_write_gbitmap_to_pbi(&s_ctx.gcontext.dest_bitmap, filename));
 }
 
+//! Scrolls to where this part of the content shows: on a round display, the page it is on.
+static void prv_scroll_to(int16_t y) {
+#if PBL_ROUND
+  y -= y % MUSE_PAGE_HEIGHT;
+#endif
+  scroll_layer_set_content_offset(s_data->scroll, GPoint(0, -y), false);
+  window_render(s_data->window, &s_ctx.gcontext);
+}
+
 static AudioCompanionAssistantView prv_view(uint8_t turn, AudioCompanionAssistantPhase phase,
                                             const char *heard, const char *answer) {
   AudioCompanionAssistantView view = {.turn = turn, .phase = phase, .max_seconds = 15};
@@ -362,8 +371,7 @@ PBL_TEST(muse_app, four_alarm_choices_remain_reachable_below_long_answer) {
   pbl_test_assert_str_eq(s_menu_labels[2], "11:18 AM");
   GRect options;
   layer_get_frame(s_data->options, &options);
-  scroll_layer_set_content_offset(s_data->scroll, GPoint(0, -options.origin.y), false);
-  window_render(s_data->window, &s_ctx.gcontext);
+  prv_scroll_to(options.origin.y);
   prv_save("alarm_choices_scrolled");
 }
 
@@ -382,8 +390,7 @@ PBL_TEST(muse_app, a_follow_up_keeps_the_last_exchange_above) {
   pbl_test_assert_str_eq(prv_shown(s_data->footer), "Hold Down to reply");
   prv_save("follow_up");
   // Up shows the earlier exchange.
-  scroll_layer_set_content_offset(s_data->scroll, GPointZero, false);
-  window_render(s_data->window, &s_ctx.gcontext);
+  prv_scroll_to(0);
   prv_save("follow_up_scrolled_up");
 }
 
@@ -449,9 +456,7 @@ PBL_TEST(muse_app, a_long_answer_is_laid_out_whole) {
   pbl_test_assert(answer.size.h >= needed.h);
   prv_save("long_top");
   // Scrolled to the end: the last line shows above the footer.
-  scroll_layer_set_content_offset(
-      s_data->scroll, GPoint(0, -(scroll_layer_get_content_size(s_data->scroll).h - 200)), false);
-  window_render(s_data->window, &s_ctx.gcontext);
+  prv_scroll_to(scroll_layer_get_content_size(s_data->scroll).h - PBL_IF_ROUND_ELSE(1, 200));
   prv_save("long_bottom");
 }
 
@@ -479,9 +484,7 @@ PBL_TEST(muse_app, a_streamed_answer_is_laid_out_whole) {
   const GSize needed = text_layer_get_content_size(&s_ctx.gcontext, s_data->answer);
   printf("streamed: answer frame h=%d, content h=%d\n", answer.size.h, needed.h);
   pbl_test_assert(answer.size.h >= needed.h);
-  scroll_layer_set_content_offset(
-      s_data->scroll, GPoint(0, -(scroll_layer_get_content_size(s_data->scroll).h - 200)), false);
-  window_render(s_data->window, &s_ctx.gcontext);
+  prv_scroll_to(scroll_layer_get_content_size(s_data->scroll).h - PBL_IF_ROUND_ELSE(1, 200));
   prv_save("streamed_bottom");
 }
 
@@ -524,8 +527,7 @@ PBL_TEST(muse_app, a_quick_launch_hold_keeps_the_conversation_above_the_question
       prv_view(4, AudioCompanionAssistantPhaseWaiting, "and the day before", NULL);
   prv_show(&waiting);
   pbl_test_assert_eq(s_data->history_count, 1);
-  scroll_layer_set_content_offset(s_data->scroll, GPointZero, false);
-  window_render(s_data->window, &s_ctx.gcontext);
+  prv_scroll_to(0);
   prv_save("quick_launch_thinking");
 }
 
@@ -555,3 +557,76 @@ PBL_TEST(muse_app, a_question_with_no_words_says_so_under_the_conversation) {
   pbl_test_assert_str_eq(prv_shown(s_data->footer), "Didn't catch that. Hold Down to try again.");
   prv_save("did_not_catch");
 }
+
+#if PBL_ROUND
+//! Whether all of `frame`, in the scrolled content, shows on one page with the glass around it.
+static bool prv_shows_whole(GRect frame) {
+  const int16_t top = STATUS_BAR_LAYER_HEIGHT + frame.origin.y % MUSE_PAGE_HEIGHT;
+  const int16_t bottom = top + frame.size.h;
+  const int32_t radius = PBL_DISPLAY_WIDTH / 2;
+  const int32_t far = PBL_MAX(PBL_ABS(top - radius), PBL_ABS(bottom - radius));
+  const int32_t half = frame.size.w / 2;
+  return bottom <= STATUS_BAR_LAYER_HEIGHT + MUSE_PAGE_HEIGHT &&
+         half * half + far * far <= radius * radius;
+}
+
+PBL_TEST(muse_app, options_are_never_split_or_cut_by_the_glass) {
+  prv_open();
+  // Answers of every length up to a page and a half, so that the options start everywhere.
+  char answer[400] = "";
+  for (int words = 0; words < 60; words++) {
+    strcat(answer, "word ");
+    AudioCompanionAssistantView view =
+        prv_view(3, AudioCompanionAssistantPhaseDone, "quiz me", answer);
+    view.option_count = 4;
+    strcpy(view.options[0], "Buy charcoal");
+    strcpy(view.options[1], "Leave by half past ten to get a parking spot");
+    strcpy(view.options[2], "All three");
+    strcpy(view.options[3], "None of them");
+    prv_show(&view);
+    const GRect options = layer_get_frame_by_value(s_data->options);
+    for (int i = 0; i < view.option_count; i++) {
+      GRect box = s_data->option_box[i];
+      box.origin.y += options.origin.y;
+      pbl_test_assert(prv_shows_whole(box));
+    }
+  }
+}
+
+PBL_TEST(muse_app, a_new_exchange_starts_at_the_top_of_a_page) {
+  prv_open();
+  AudioCompanionAssistantView first =
+      prv_view(3, AudioCompanionAssistantPhaseDone, "Clean overview only", s_long_answer);
+  prv_show(&first);
+  AudioCompanionAssistantView second =
+      prv_view(4, AudioCompanionAssistantPhaseDone, "and the day before", s_long_answer);
+  prv_show(&second);
+  const int16_t offset = -scroll_layer_get_content_offset(s_data->scroll).y;
+  const int16_t heard = layer_get_frame_by_value(text_layer_get_layer(s_data->heard)).origin.y;
+  pbl_test_assert(offset > 0);
+  pbl_test_assert_eq(offset % MUSE_PAGE_HEIGHT, 0);
+  pbl_test_assert_eq(heard - offset, MUSE_MARGIN);
+  prv_save("new_page");
+}
+
+PBL_TEST(muse_app, more_of_an_answer_leaves_the_page_being_read_alone) {
+  prv_open();
+  AudioCompanionAssistantView view =
+      prv_view(2, AudioCompanionAssistantPhaseAnswering, "Clean overview only", s_long_answer);
+  view.answer[strlen(s_long_answer) - 200] = '\0';
+  prv_show(&view);
+  const int16_t answer = layer_get_frame_by_value(text_layer_get_layer(s_data->answer)).size.h;
+  // Halfway through turning to the second page.
+  scroll_layer_set_content_offset(s_data->scroll, GPoint(0, -MUSE_PAGE_HEIGHT / 2), false);
+  view = prv_view(2, AudioCompanionAssistantPhaseDone, "Clean overview only", s_long_answer);
+  prv_show(&view);
+  pbl_test_assert_eq(scroll_layer_get_content_offset(s_data->scroll).y, -MUSE_PAGE_HEIGHT / 2);
+  const int16_t turning = layer_get_frame_by_value(text_layer_get_layer(s_data->answer)).size.h;
+  pbl_test_assert(turning > answer);
+  // The same layout as with the page at rest.
+  prv_scroll_to(MUSE_PAGE_HEIGHT);
+  prv_layout(s_data, false);
+  pbl_test_assert_eq(layer_get_frame_by_value(text_layer_get_layer(s_data->answer)).size.h,
+                     turning);
+}
+#endif

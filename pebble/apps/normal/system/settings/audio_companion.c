@@ -15,8 +15,12 @@
 
 #include <pebble/applib/app_malloc.h>
 #include <pebble/applib/app_timer.h>
+#include <pebble/applib/ui/status_bar_layer.h>
 #include <pebble/graphics/ui/action_bar_layer.h>
 #include <pebble/graphics/ui/menu_layer.h>
+#include <pebble/graphics/ui/scroll_layer.h>
+#include <pebble/graphics/ui/text_layer.h>
+#include <pebble/process_state/app_state/app_state.h>
 #include <pebble/services/audio_companion.h>
 #include <pebble/services/audio_companion/memory_trial.h>
 #include <pebble/services/audio_companion/reboot_trace.h>
@@ -105,11 +109,43 @@ static void prv_diagnostics_close(ClickRecognizerRef recognizer, void *context) 
   expandable_dialog_pop(context);
 }
 
+#if PBL_ROUND
+// What the dialog itself puts around its text.
+#define DETAIL_FLOW_INSET    (8)
+#define DETAIL_BOTTOM_MARGIN (10)
+
+//! Ends the dialog's pages as far from the edge as they start, under the time: closer to it the
+//! glass is too narrow for a word, which would be broken across two pages.
+static void prv_detail_dialog_load(void *context) {
+  ExpandableDialog *dialog = context;
+  ScrollLayer *scroll = &dialog->scroll_layer;
+  TextLayer *text = &dialog->dialog.text_layer;
+  GRect frame = scroll->layer.frame;
+  frame.size.h -= STATUS_BAR_LAYER_HEIGHT;
+  layer_set_frame(&scroll->layer, &frame);
+
+  const GRect box = text->layer.frame;
+  text_layer_set_size(text, GSize(box.size.w, INT16_MAX));
+  text_layer_enable_screen_text_flow_and_paging(text, DETAIL_FLOW_INSET);
+  const int16_t height =
+      text_layer_get_content_size(app_state_get_graphics_context(), text).h + DETAIL_BOTTOM_MARGIN;
+  text_layer_set_size(text, GSize(box.size.w, height));
+  scroll_layer_set_content_size(scroll, GSize(frame.size.w, box.origin.y + height));
+  // Shows the action bar's arrow if there is a second page now.
+  scroll->callbacks.content_offset_changed_handler(scroll, dialog);
+}
+#endif
+
 static void prv_push_detail_dialog(const char *header, const char *text) {
   ExpandableDialog *dialog = expandable_dialog_create_with_params(
       "Audio Diagnostics", RESOURCE_ID_AUDIO_CASSETTE_LARGE, text, GColorBlack, GColorWhite, NULL,
       RESOURCE_ID_ACTION_BAR_ICON_CHECK, prv_diagnostics_close);
   expandable_dialog_show_action_bar(dialog, true);
+#if PBL_ROUND
+  dialog_show_status_bar_layer(expandable_dialog_get_dialog(dialog), true);
+  const DialogCallbacks callbacks = {.load = prv_detail_dialog_load};
+  dialog_set_callbacks(expandable_dialog_get_dialog(dialog), &callbacks, dialog);
+#endif
   expandable_dialog_set_header(dialog, pbl_i18n_get(header, dialog));
   app_expandable_dialog_push(dialog);
 }
@@ -635,7 +671,13 @@ static Window *prv_init(void) {
     .appear = prv_appear_cb,
     .hide = prv_hide_cb,
   };
+#if PBL_ROUND
+  // The glass is too narrow up there for the whole name.
+  return settings_window_create_with_title(SettingsMenuItemAudioCompanion, pbl_i18n_noop("Audio"),
+                                           &data->callbacks);
+#else
   return settings_window_create(SettingsMenuItemAudioCompanion, &data->callbacks);
+#endif
 }
 
 const SettingsModuleMetadata *settings_audio_companion_get_info(void) {

@@ -13,12 +13,12 @@
 #include <pebble/core/event_loop.h>
 #include <pebble/core/pebble_tasks.h>
 #include <pebble/graphics/ui/action_bar_layer.h>
+#include <pebble/popups/audio_companion_dialog.h>
 #include <pebble/services/audio_companion/muse_setup_relay.h>
 #include <pebble/services/audio_companion_private.h>
 #include <pebble/ui/dialogs/confirmation_dialog.h>
 #include <pebble/ui/dialogs/dialog.h>
 #include <pebble/ui/dialogs/private.h>
-#include <pebble/ui/dialogs/simple_dialog.h>
 #include <pebble/ui/modals/modal_manager.h>
 #include <resource/resource_ids.auto.h>
 
@@ -35,11 +35,19 @@ typedef struct {
 } MuseConsentPrompt;
 
 typedef struct {
-  SimpleDialog *dialog;
+  Dialog *dialog;
   //! Set before the card is popped by this code, so its unload does not read as the user leaving.
   bool popped_by_us;
   bool ending;
 } MuseStatusCard;
+
+//! What a status card says about the pairing, which its icon says too.
+typedef enum {
+  MuseCardWaiting,
+  MuseCardConnected,
+  MuseCardPaired,
+  MuseCardNotPaired,
+} MuseCardKind;
 
 static MuseConsentPrompt *s_prompt;
 static MuseStatusCard *s_card;
@@ -125,27 +133,34 @@ static void prv_pop_card(void) {
     return;
   }
   s_card->popped_by_us = true;
-  dialog_pop(simple_dialog_get_dialog(s_card->dialog));
+  dialog_pop(s_card->dialog);
 }
 
-static void prv_push_card(const char *text, bool ending) {
+static void prv_push_card(const char *text, MuseCardKind kind) {
   prv_pop_card();
   MuseStatusCard *card = pbl_zalloc_check(sizeof(*card));
-  card->ending = ending;
-  card->dialog = simple_dialog_create("Muse");
-  Dialog *dialog = simple_dialog_get_dialog(card->dialog);
-  dialog_set_text(dialog, text);
+  card->ending = kind == MuseCardPaired || kind == MuseCardNotPaired;
+  // None that flies off (RESULT_SENT): a card stays up long after its icon stops moving.
+  uint32_t large_icon = RESOURCE_ID_GENERIC_CONFIRMATION_LARGE;
+  uint32_t tiny_icon = RESOURCE_ID_GENERIC_CONFIRMATION_TINY;
+  if (kind == MuseCardWaiting) {
+    large_icon = RESOURCE_ID_GENERIC_QUESTION_LARGE;
+    tiny_icon = RESOURCE_ID_GENERIC_QUESTION_TINY;
+  } else if (kind == MuseCardNotPaired) {
+    large_icon = RESOURCE_ID_GENERIC_WARNING_LARGE;
+    tiny_icon = RESOURCE_ID_GENERIC_WARNING_TINY;
+  }
+  Dialog *dialog = audio_companion_dialog_create("Muse", text, large_icon, tiny_icon, NULL);
+  card->dialog = dialog;
   dialog_set_background_color(dialog, GColorCobaltBlue);
   dialog_set_text_color(dialog, GColorWhite);
-  dialog_set_icon(dialog,
-                  ending ? RESOURCE_ID_GENERIC_CONFIRMATION_LARGE : RESOURCE_ID_RESULT_SENT_LARGE);
-  if (ending) {
+  if (card->ending) {
     dialog_set_timeout(dialog, MUSE_ENDING_TIMEOUT_MS);
   }
   const DialogCallbacks callbacks = {.unload = prv_card_unload};
   dialog_set_callbacks(dialog, &callbacks, card);
   s_card = card;
-  simple_dialog_push(card->dialog, modal_manager_get_window_stack(ModalPriorityGeneric));
+  dialog_push(dialog, modal_manager_get_window_stack(ModalPriorityGeneric));
 }
 
 static const char *prv_ending_text(uint8_t reason) {
@@ -180,10 +195,11 @@ static void prv_status_kernel_main_cb(void *data) {
   MuseStatusUpdate *update = data;
   switch (update->status) {
     case AudioCompanionMuseStatusWaiting:
-      prv_push_card("Waiting for Muse\n\nOn your phone: Muse > Settings > Devices > Add", false);
+      prv_push_card("Waiting for Muse\n\nOn your phone: Muse > Settings > Devices > Add",
+                    MuseCardWaiting);
       break;
     case AudioCompanionMuseStatusConnected:
-      prv_push_card("Muse is connected\nFinishing setup...", false);
+      prv_push_card("Muse is connected\nFinishing setup...", MuseCardConnected);
       break;
     case AudioCompanionMuseStatusClosed: {
       if (s_prompt) {
@@ -191,7 +207,9 @@ static void prv_status_kernel_main_cb(void *data) {
       }
       const char *text = prv_ending_text(update->detail);
       if (text) {
-        prv_push_card(text, true);
+        prv_push_card(text, update->detail == AudioCompanionMuseCloseReasonAppPaired
+                                ? MuseCardPaired
+                                : MuseCardNotPaired);
       } else {
         prv_pop_card();
       }
@@ -219,6 +237,31 @@ static void prv_status_handler(AudioCompanionMuseStatus status, uint8_t detail) 
 void audio_companion_muse_ui_init(void) {
   audio_companion_muse_set_ui_handlers(prv_consent_handler, prv_status_handler);
 }
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_UI_SHELL
+#include <pbl/shell/shell.h>
+
+static int prv_cmd_pair(const struct pbl_shell *sh, size_t argc, char **argv) {
+  prv_consent_handler();
+  return 0;
+}
+
+static int prv_cmd_pair_status(const struct pbl_shell *sh, size_t argc, char **argv) {
+  long status;
+  long detail = 0;
+  if (pbl_shell_strtol(argv[1], &status) != 0 ||
+      (argc > 2 && pbl_shell_strtol(argv[2], &detail) != 0)) {
+    return -1;
+  }
+  prv_status_handler((AudioCompanionMuseStatus)status, (uint8_t)detail);
+  return 0;
+}
+
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, pair, NULL, "Ask to pair with Muse", prv_cmd_pair, 0, 0);
+PBL_SHELL_SUBCMD_ADD(sub_audio_ui, pair_status, NULL,
+                     "Show a pairing status <AudioCompanionMuseStatus> [close reason]",
+                     prv_cmd_pair_status, 2, 1);
+#endif
 
 #else
 

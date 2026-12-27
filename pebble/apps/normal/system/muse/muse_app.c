@@ -25,7 +25,10 @@
 #include <pebble/graphics/animation/animation.h>
 #include <pebble/graphics/animation/property_animation.h>
 #include <pebble/graphics/draw/graphics.h>
+#include <pebble/graphics/text/perimeter.h>
+#include <pebble/graphics/text/text.h>
 #include <pebble/graphics/ui/action_menu_hierarchy.h>
+#include <pebble/graphics/ui/content_indicator.h>
 #include <pebble/graphics/ui/scroll_layer.h>
 #include <pebble/graphics/ui/text_layer.h>
 #include <pebble/graphics/ui/window.h>
@@ -50,6 +53,9 @@
 #define MUSE_MARGIN     (10)
 #define MUSE_GAP        (4)
 #define MUSE_BAR_HEIGHT (6)
+//! On a round display, up where the glass is wide enough to show both of its ends.
+#define MUSE_BAR_WIDTH PBL_IF_ROUND_ELSE(PBL_DISPLAY_WIDTH / 2, PBL_DISPLAY_WIDTH - 4 * MUSE_MARGIN)
+#define MUSE_BAR_BOTTOM PBL_IF_ROUND_ELSE(26, MUSE_MARGIN)
 //! The dictation screen's working dot (voice_window.c), so waiting looks the way it does there.
 #define MUSE_DOT_MAX_RADIUS (9)
 #define MUSE_DOT_MIN_RADIUS (7)
@@ -67,6 +73,16 @@
 #define MUSE_SHOW_DAY_AFTER_S (12 * 60 * 60)
 #define MUSE_OPTION_PAD       (6)
 #define MUSE_OPTION_RADIUS    (6)
+//! Narrow enough, on a round display, for four of them to fit one under another on the glass.
+#define MUSE_OPTION_WIDTH PBL_IF_ROUND_ELSE(160, PBL_DISPLAY_WIDTH - 2 * MUSE_MARGIN)
+
+//! A round display turns pages, as the system's own text does there: a line at the edge of the
+//! glass would be cut. A page ends as far from the edge as it starts, where the glass is still wide
+//! enough for a word.
+#define MUSE_PAGE_HEIGHT \
+  (PBL_DISPLAY_HEIGHT - PBL_IF_ROUND_ELSE(2 * STATUS_BAR_LAYER_HEIGHT, STATUS_BAR_LAYER_HEIGHT))
+#define MUSE_FLOW_INSET        (8)
+#define MUSE_DOWN_ARROW_HEIGHT (10)
 
 #define MUSE_ACCENT    PBL_IF_COLOR_ELSE(GColorCobaltBlue, GColorBlack)
 #define MUSE_SECONDARY PBL_IF_COLOR_ELSE(GColorDarkGray, GColorBlack)
@@ -113,10 +129,15 @@ typedef struct {
   TextLayer *footer;
   TextLayer *meta;
   Layer *options;
+  //! Where each option is within `options`.
+  GRect option_box[AUDIO_COMPANION_ASSISTANT_MAX_OPTIONS];
   Layer *divider;
   TextLayer *history_heard[MUSE_HISTORY_MAX];
   TextLayer *history_answer[MUSE_HISTORY_MAX];
   Layer *bar;
+#if PBL_ROUND
+  Layer *down_arrow;
+#endif
   AppTimer *timer;
 
   //! Oldest first.
@@ -281,7 +302,7 @@ static MuseScreen prv_screen_for_phase(MuseAppData *data) {
     case AudioCompanionAssistantPhaseWaiting:
       return (MuseScreen){
         .working = true,
-        .centered = data->history_count == 0,
+        .centered = PBL_IF_ROUND_ELSE(true, data->history_count == 0),
         .title = v->status[0] ? v->status : "Thinking\xE2\x80\xA6",
         .heard = heard,
         // Muse can take its time: nobody has to watch it work.
@@ -311,7 +332,7 @@ static MuseScreen prv_screen_for_phase(MuseAppData *data) {
       if (v->error == AudioCompanionAssistantErrorStillWorking) {
         // The phone stopped waiting; Muse didn't. Its answer comes as a message later.
         return (MuseScreen){
-          .centered = data->history_count == 0,
+          .centered = PBL_IF_ROUND_ELSE(true, data->history_count == 0),
           .title = "Still working",
           .line = "Muse will send the answer when it's ready.",
           .heard = heard,
@@ -356,6 +377,17 @@ static MuseScreen prv_screen(MuseAppData *data) {
 
 // ---- layout ----
 
+#if PBL_ROUND
+//! Fits each line to the glass where it lands, and never splits one across pages.
+//! text_layer_enable_screen_text_flow_and_paging() does this from where the layer is now, which is
+//! wrong while a page is turning; `origin` is where it is before any scrolling.
+static void prv_flow_text(GTextLayoutCacheRef layout, GPoint origin) {
+  graphics_text_attributes_enable_screen_text_flow(layout, MUSE_FLOW_INSET);
+  graphics_text_attributes_enable_paging(
+      layout, origin, GRect(0, STATUS_BAR_LAYER_HEIGHT, PBL_DISPLAY_WIDTH, MUSE_PAGE_HEIGHT));
+}
+#endif
+
 //! Places `layer` at y with `text`, or hides it. Returns the y below it.
 static int16_t prv_place_text(TextLayer *layer, const char *text, int16_t y, int16_t width) {
   Layer *l = text_layer_get_layer(layer);
@@ -367,9 +399,16 @@ static int16_t prv_place_text(TextLayer *layer, const char *text, int16_t y, int
   text_layer_set_text(layer, text);
   // Measured afresh, not through the layer's layout cache: drawing fills that cache with only the
   // lines that fit on screen, and an unchanged answer measured through it came back cut to them.
+  const GRect box = GRect(MUSE_MARGIN, STATUS_BAR_LAYER_HEIGHT + y, width, MUSE_TEXT_MAX_HEIGHT);
+  TextLayoutExtended fresh = {};
+#if PBL_ROUND
+  prv_flow_text((GTextLayoutCacheRef)&fresh, box.origin);
+  text_layer_set_should_cache_layout(layer, true);
+  prv_flow_text(layer->layout_cache, box.origin);
+#endif
   const GSize size = graphics_text_layout_get_max_used_size(
-      app_state_get_graphics_context(), text, layer->font, GRect(0, 0, width, MUSE_TEXT_MAX_HEIGHT),
-      layer->overflow_mode, layer->text_alignment, NULL);
+      app_state_get_graphics_context(), text, layer->font, box, layer->overflow_mode,
+      layer->text_alignment, (GTextLayoutCacheRef)&fresh);
   const int16_t height = size.h + MUSE_GAP;
   layer_set_frame(l, &GRect(MUSE_MARGIN, y, width, height));
   return y + height + MUSE_GAP;
@@ -470,44 +509,72 @@ static GFont prv_option_font(void) {
   return fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
 }
 
-static int16_t prv_option_text_height(const char *text, int16_t width) {
-  return graphics_text_layout_get_max_used_size(app_state_get_graphics_context(), text,
-                                                prv_option_font(), GRect(0, 0, width, 1000),
-                                                GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL)
-      .h;
+static int16_t prv_option_height(const char *text) {
+  return graphics_text_layout_get_max_used_size(
+             app_state_get_graphics_context(), text, prv_option_font(),
+             GRect(0, 0, MUSE_OPTION_WIDTH - 2 * MUSE_OPTION_PAD, 1000), GTextOverflowModeWordWrap,
+             PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft), NULL)
+             .h +
+         2 * MUSE_OPTION_PAD;
 }
 
-//! The buttons' total height at `width`, from the top of the first to the bottom of the last.
-static int16_t prv_options_height(const MuseAppData *data, int16_t width) {
-  int16_t height = 0;
-  for (uint8_t i = 0; i < data->view.option_count; i++) {
-    if (i) {
-      height += MUSE_GAP;
+#if PBL_ROUND
+//! The first y from `y` down where a button of this height is on one page, with room on the glass
+//! for all of it.
+static int16_t prv_option_top(int16_t y, int16_t height) {
+  const GSize display = GSize(PBL_DISPLAY_WIDTH, PBL_DISPLAY_HEIGHT);
+  for (int16_t top = y; top < y + MUSE_PAGE_HEIGHT; top++) {
+    const GRangeVertical rows = {
+      .origin_y = STATUS_BAR_LAYER_HEIGHT + top % MUSE_PAGE_HEIGHT,
+      .size_h = height,
+    };
+    const GRangeHorizontal glass =
+        g_perimeter_for_display->callback(g_perimeter_for_display, &display, rows, MUSE_FLOW_INSET);
+    if (rows.origin_y + height <= STATUS_BAR_LAYER_HEIGHT + MUSE_PAGE_HEIGHT &&
+        glass.size_w >= MUSE_OPTION_WIDTH) {
+      return top;
     }
-    height += prv_option_text_height(data->view.options[i], width - 2 * MUSE_OPTION_PAD) +
-              2 * MUSE_OPTION_PAD;
   }
-  return height;
+  return y;
+}
+#endif
+
+//! Places the buttons from y down. Returns the y below them.
+static int16_t prv_place_options(MuseAppData *data, int16_t y) {
+  GRect frame = GRect((PBL_DISPLAY_WIDTH - MUSE_OPTION_WIDTH) / 2, y, MUSE_OPTION_WIDTH, 0);
+  for (uint8_t i = 0; i < data->view.option_count; i++) {
+    const int16_t height = prv_option_height(data->view.options[i]);
+#if PBL_ROUND
+    y = prv_option_top(y, height);
+#endif
+    if (i == 0) {
+      frame.origin.y = y;
+    }
+    data->option_box[i] = GRect(0, y - frame.origin.y, frame.size.w, height);
+    frame.size.h = y + height - frame.origin.y;
+    y += height + MUSE_GAP;
+  }
+  layer_set_frame(data->options, &frame);
+  layer_mark_dirty(data->options);
+  return y + MUSE_GAP;
 }
 
 static void prv_options_update_proc(Layer *layer, GContext *ctx) {
   MuseAppData *data = app_state_get_user_data();
-  const GRect bounds = layer_get_bounds_by_value(layer);
-  const int16_t text_width = bounds.size.w - 2 * MUSE_OPTION_PAD;
-  int16_t y = 0;
   graphics_context_set_stroke_color(ctx, MUSE_ACCENT);
   graphics_context_set_stroke_width(ctx, 2);
   graphics_context_set_text_color(ctx, PBL_IF_COLOR_ELSE(MUSE_ACCENT, GColorBlack));
   for (uint8_t i = 0; i < data->view.option_count; i++) {
-    const char *option = data->view.options[i];
-    const int16_t text = prv_option_text_height(option, text_width);
-    const GRect box = GRect(1, y + 1, bounds.size.w - 2, text + 2 * MUSE_OPTION_PAD - 2);
+    const GRect *option = &data->option_box[i];
+    const GRect box = GRect(1, option->origin.y + 1, option->size.w - 2, option->size.h - 2);
     graphics_draw_round_rect(ctx, &box, MUSE_OPTION_RADIUS);
     // Gothic's ascender leaves room above the letters: nudge them up to sit centred.
-    graphics_draw_text(ctx, option, prv_option_font(),
-                       GRect(MUSE_OPTION_PAD, y + MUSE_OPTION_PAD - 3, text_width, text + 4),
-                       GTextOverflowModeWordWrap, GTextAlignmentLeft, NULL);
-    y += text + 2 * MUSE_OPTION_PAD + MUSE_GAP;
+    graphics_draw_text(
+        ctx, data->view.options[i], prv_option_font(),
+        GRect(MUSE_OPTION_PAD, option->origin.y + MUSE_OPTION_PAD - 3,
+              option->size.w - 2 * MUSE_OPTION_PAD, option->size.h - 2 * MUSE_OPTION_PAD + 4),
+        GTextOverflowModeWordWrap, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft),
+        NULL);
   }
 }
 
@@ -517,13 +584,52 @@ static void prv_divider_update_proc(Layer *layer, GContext *ctx) {
   graphics_fill_rect(ctx, &GRect(0, bounds.size.h / 2, bounds.size.w, 1));
 }
 
+//! Where an exchange starts when there is room from y down: a round display gives each its own
+//! page, so that scrolling to one lands on a page.
+static int16_t prv_exchange_top(int16_t y) {
+  return PBL_IF_ROUND_ELSE(PBL_ROUNDUP(y - MUSE_MARGIN, MUSE_PAGE_HEIGHT) + MUSE_MARGIN, y);
+}
+
+//! Places the exchange going on now, or the message in place of one, from y down. Returns the y
+//! below it.
+static int16_t prv_place_current(MuseAppData *data, const MuseScreen *screen, int16_t y,
+                                 int16_t width) {
+  layer_set_hidden(data->dot, !screen->working);
+  if (screen->working) {
+    layer_set_frame(data->dot, &GRect((PBL_DISPLAY_WIDTH - MUSE_DOT_SIZE) / 2, y, MUSE_DOT_SIZE,
+                                      MUSE_DOT_SIZE));
+    y += MUSE_DOT_SIZE + MUSE_GAP * 2;
+  }
+  Layer *icon = kino_layer_get_layer(data->icon);
+  layer_set_hidden(icon, !screen->icon);
+  if (screen->icon) {
+    if (screen->icon != data->shown_icon) {
+      kino_layer_set_reel_with_resource(data->icon, screen->icon);
+      data->shown_icon = screen->icon;
+    }
+    const GSize size = kino_reel_get_size(kino_layer_get_reel(data->icon));
+    layer_set_frame(icon, &GRect((PBL_DISPLAY_WIDTH - size.w) / 2, y, size.w, size.h));
+    y += size.h + MUSE_GAP * 2;
+  }
+  y = prv_place_text(data->title, screen->title, y, width);
+  y = prv_place_text(data->line, screen->line, y, width);
+  y = prv_place_text(data->meta, screen->meta, y, width);
+  y = prv_place_text(data->heard, screen->heard, y, width);
+  y = prv_place_text(data->answer, screen->answer, y, width);
+  layer_set_hidden(data->options, !screen->options);
+  if (screen->options) {
+    y = prv_place_options(data, y);
+  }
+  return prv_place_text(data->footer, screen->footer, y, width);
+}
+
 static void prv_layout(MuseAppData *data, bool scroll_to_top) {
   const MuseScreen screen = prv_screen(data);
-  const GRect bounds = layer_get_bounds_by_value(window_get_root_layer(data->window));
-  const int16_t width = bounds.size.w - 2 * MUSE_MARGIN;
+  const int16_t width = PBL_DISPLAY_WIDTH - 2 * MUSE_MARGIN;
   prv_set_colors(data, screen.accent);
 
-  const GTextAlignment align = screen.centered ? GTextAlignmentCenter : GTextAlignmentLeft;
+  const GTextAlignment align =
+      PBL_IF_ROUND_ELSE(true, screen.centered) ? GTextAlignmentCenter : GTextAlignmentLeft;
   text_layer_set_text_alignment(data->title, align);
   text_layer_set_text_alignment(data->line, align);
   text_layer_set_text_alignment(data->heard, align);
@@ -534,78 +640,56 @@ static void prv_layout(MuseAppData *data, bool scroll_to_top) {
   const bool history = screen.conversation && data->history_count > 0;
   for (int i = 0; i < MUSE_HISTORY_MAX; i++) {
     const bool shown = history && i < data->history_count;
+    y = prv_exchange_top(y);
     y = prv_place_text(data->history_heard[i], shown ? data->history[i].heard : NULL, y, width);
     y = prv_place_text(data->history_answer[i], shown ? data->history[i].answer : NULL, y, width);
   }
-  if (history) {
+  // Pages already keep exchanges apart on a round display.
+  const bool divided = PBL_IF_ROUND_ELSE(false, history);
+  layer_set_hidden(data->divider, !divided);
+  if (divided) {
     layer_set_frame(data->divider, &GRect(MUSE_MARGIN, y, width, MUSE_MARGIN));
-    layer_set_hidden(data->divider, false);
     y += MUSE_MARGIN + MUSE_GAP;
-  } else {
-    layer_set_hidden(data->divider, true);
   }
-  const int16_t current_top = y;
+  const int16_t current_top = prv_exchange_top(y);
   if (screen.working) {
-    layer_set_frame(data->dot,
-                    &GRect((bounds.size.w - MUSE_DOT_SIZE) / 2, y, MUSE_DOT_SIZE, MUSE_DOT_SIZE));
-    layer_set_hidden(data->dot, false);
     prv_start_dot(data);
-    y += MUSE_DOT_SIZE + MUSE_GAP * 2;
   } else {
-    layer_set_hidden(data->dot, true);
     prv_stop_dot(data);
   }
-  Layer *icon = kino_layer_get_layer(data->icon);
-  if (screen.icon) {
-    if (screen.icon != data->shown_icon) {
-      kino_layer_set_reel_with_resource(data->icon, screen.icon);
-      data->shown_icon = screen.icon;
-    }
-    const GSize size = kino_reel_get_size(kino_layer_get_reel(data->icon));
-    layer_set_frame(icon, &GRect((bounds.size.w - size.w) / 2, y, size.w, size.h));
-    layer_set_hidden(icon, false);
-    y += size.h + MUSE_GAP * 2;
-  } else {
-    layer_set_hidden(icon, true);
-  }
-  y = prv_place_text(data->title, screen.title, y, width);
-  y = prv_place_text(data->line, screen.line, y, width);
-  y = prv_place_text(data->meta, screen.meta, y, width);
-  y = prv_place_text(data->heard, screen.heard, y, width);
-  y = prv_place_text(data->answer, screen.answer, y, width);
-  if (screen.options) {
-    const int16_t height = prv_options_height(data, width);
-    layer_set_frame(data->options, &GRect(MUSE_MARGIN, y, width, height));
-    layer_set_hidden(data->options, false);
-    layer_mark_dirty(data->options);
-    y += height + MUSE_GAP * 2;
-  } else {
-    layer_set_hidden(data->options, true);
-  }
-  y = prv_place_text(data->footer, screen.footer, y, width);
-  y += MUSE_MARGIN;
+  int16_t top = current_top;
+  y = prv_place_current(data, &screen, top, width);
 
-  // Below the status bar: short screens sit in the middle; long ones scroll.
-  const int16_t top = STATUS_BAR_LAYER_HEIGHT;
-  const int16_t visible = bounds.size.h - top - (screen.accent ? MUSE_BAR_HEIGHT + MUSE_MARGIN : 0);
-  Layer *scroll = scroll_layer_get_layer(data->scroll);
-  if (screen.centered && !history && y < visible) {
-    layer_set_frame(scroll, &GRect(0, top + (visible - y) / 2, bounds.size.w, y));
-  } else {
-    layer_set_frame(scroll, &GRect(0, top, bounds.size.w, bounds.size.h - top));
+  // Below the status bar: short screens sit in the middle; long ones scroll. On a round display a
+  // text's height depends on where it is, so moving it to the middle can change where that is.
+  const int16_t above_bar =
+      PBL_DISPLAY_HEIGHT - STATUS_BAR_LAYER_HEIGHT - MUSE_BAR_HEIGHT - MUSE_BAR_BOTTOM;
+  const int16_t visible = screen.accent ? above_bar : MUSE_PAGE_HEIGHT;
+  for (int pass = 0; screen.centered && pass < PBL_IF_ROUND_ELSE(3, 1); pass++) {
+    const int16_t spare = visible - (MUSE_MARGIN + (y - top) + MUSE_MARGIN);
+    const int16_t middle = current_top + PBL_MAX(0, spare / 2);
+    if (middle == top) {
+      break;
+    }
+    top = middle;
+    y = prv_place_current(data, &screen, top, width);
   }
-  scroll_layer_set_content_size(data->scroll, GSize(bounds.size.w, y));
+
+  // A round display's last page ends with its text: a margin could be a page of its own.
+  scroll_layer_set_content_size(
+      data->scroll, GSize(PBL_DISPLAY_WIDTH, y + PBL_IF_ROUND_ELSE(-MUSE_GAP, MUSE_MARGIN)));
   if (scroll_to_top) {
     // A new exchange starts at its own top; Up scrolls back to the earlier ones. Opened from the
     // notification of an earlier one, that one is shown first.
-    int16_t offset = history ? current_top - MUSE_GAP : 0;
+    const int16_t above = PBL_IF_ROUND_ELSE(MUSE_MARGIN, MUSE_GAP);
+    int16_t offset = history ? current_top - above : 0;
     for (int i = 0; history && data->focus_turn && i < data->history_count; i++) {
       if (data->history[i].turn == data->focus_turn) {
         offset = layer_get_frame_by_value(text_layer_get_layer(data->history_heard[i])).origin.y;
         if (!data->history[i].heard) {
           offset = layer_get_frame_by_value(text_layer_get_layer(data->history_answer[i])).origin.y;
         }
-        offset = PBL_MAX(0, offset - MUSE_GAP);
+        offset = PBL_MAX(0, offset - above);
       }
     }
     data->focus_turn = 0;
@@ -909,6 +993,7 @@ static TextLayer *prv_text(ScrollLayer *parent, const char *font_key) {
   text_layer_set_font(text, fonts_get_system_font(font_key));
   text_layer_set_background_color(text, GColorClear);
   text_layer_set_overflow_mode(text, GTextOverflowModeWordWrap);
+  text_layer_set_text_alignment(text, PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft));
   scroll_layer_add_child(parent, text_layer_get_layer(text));
   return text;
 }
@@ -921,8 +1006,12 @@ static void prv_init(void) {
   Layer *root = window_get_root_layer(data->window);
   const GRect bounds = layer_get_bounds_by_value(root);
 
-  data->scroll = scroll_layer_create(bounds);
+  data->scroll =
+      scroll_layer_create(GRect(0, STATUS_BAR_LAYER_HEIGHT, bounds.size.w, MUSE_PAGE_HEIGHT));
   scroll_layer_set_shadow_hidden(data->scroll, true);
+#if PBL_ROUND
+  scroll_layer_set_paging(data->scroll, true);
+#endif
   data->ask_button = prv_ask_button();
   scroll_layer_set_context(data->scroll, data);
   scroll_layer_set_callbacks(data->scroll, (ScrollLayerCallbacks){
@@ -954,10 +1043,26 @@ static void prv_init(void) {
   layer_set_update_proc(data->options, prv_options_update_proc);
   scroll_layer_add_child(data->scroll, data->options);
 
-  data->bar = layer_create(GRect(MUSE_MARGIN * 2, bounds.size.h - MUSE_MARGIN - MUSE_BAR_HEIGHT,
-                                 bounds.size.w - MUSE_MARGIN * 4, MUSE_BAR_HEIGHT));
+  data->bar = layer_create(GRect((bounds.size.w - MUSE_BAR_WIDTH) / 2,
+                                 bounds.size.h - MUSE_BAR_BOTTOM - MUSE_BAR_HEIGHT, MUSE_BAR_WIDTH,
+                                 MUSE_BAR_HEIGHT));
   layer_set_update_proc(data->bar, prv_bar_update_proc);
   layer_add_child(root, data->bar);
+
+#if PBL_ROUND
+  // Pages end between lines, so nothing else says there is more below.
+  data->down_arrow = layer_create(
+      GRect(0, bounds.size.h - MUSE_DOWN_ARROW_HEIGHT, bounds.size.w, MUSE_DOWN_ARROW_HEIGHT));
+  layer_add_child(root, data->down_arrow);
+  content_indicator_configure_direction(scroll_layer_get_content_indicator(data->scroll),
+                                        ContentIndicatorDirectionDown,
+                                        &(ContentIndicatorConfig){
+                                          .layer = data->down_arrow,
+                                          .alignment = GAlignTop,
+                                          .colors.foreground = GColorBlack,
+                                          .colors.background = GColorWhite,
+                                        });
+#endif
 
   // The standard status bar, so the time is always there.
   data->status_bar = status_bar_layer_create();
@@ -1016,6 +1121,9 @@ static void prv_deinit(void) {
   kino_layer_destroy(data->icon);
   layer_destroy(data->bar);
   scroll_layer_destroy(data->scroll);
+#if PBL_ROUND
+  layer_destroy(data->down_arrow);
+#endif
   window_destroy(data->window);
   app_free(data);
 }

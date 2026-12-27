@@ -106,6 +106,15 @@ config AUDIO_COMPANION_HARDWARE_REVISION
       spells them. Served as the Hardware Revision String of the Device
       Information Service, which upstream leaves empty.
 
+config SERVICE_AUDIO_COMPANION_UI_SHELL
+    bool "Shell commands that show each screen"
+    depends on SHELL && SERVICE_AUDIO_COMPANION_PTT && SERVICE_AUDIO_COMPANION_MUSE
+    help
+      Adds "pebble audio_ui", which puts each of the feature's screens up
+      with made-up content and no phone, for looking at them in the native
+      simulator. Development builds only: "view" makes the assistant's
+      screen believe a receiver is attached.
+
 config AUDIO_COMPANION_SPOOL_MIN_BYTES
     int "Audio companion spool floor (bytes)"
     default 8192

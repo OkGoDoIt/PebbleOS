@@ -2223,10 +2223,32 @@ static bool prv_ptt_arm_locked(ButtonId button, uint8_t trigger) {
   return true;
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_UI_SHELL
+static bool s_shell_view;
+
+void audio_companion_assistant_shell_view(const AudioCompanionAssistantView *view) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  const uint32_t generation = s_assistant.generation + 1;
+  s_shell_view = view != NULL;
+  if (view) {
+    s_assistant = *view;
+  } else {
+    assistant_view_clear(&s_assistant);
+  }
+  s_assistant.generation = generation;
+  pbl_mutex_unlock(&s_lock);
+}
+#endif
+
 bool audio_companion_ptt_available(void) {
   if (!s_initialized) {
     return false;
   }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_UI_SHELL
+  if (s_shell_view) {
+    return true;
+  }
+#endif
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   const uint8_t error = prv_ptt_unavailable_error_locked();
   pbl_mutex_unlock(&s_lock);
