@@ -27,6 +27,7 @@
 #include <pebble/services/audio_companion/reboot_trace.h>
 #include <pebble/services/audio_companion/spool.h>
 #include <pebble/services/mic_manager.h>
+#include <pebble/services/voice/voice_speex.h>
 #include <pebble/system/reboot_reason.h>
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
@@ -225,6 +226,7 @@ static bool s_consent_prompted;
 static bool s_voice_speex_initialized;
 static int16_t s_voice_frame_buffer[AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES];
 static uint8_t s_encoded_counter;
+static int s_encoded_length;
 static uint32_t s_encoded_frames;
 
 static bool s_mic_running;
@@ -522,7 +524,8 @@ int16_t *voice_speex_get_frame_buffer(void) {
 }
 
 int voice_speex_encode_frame(int16_t *samples, uint8_t *encoded_data, size_t max_encoded_size) {
-  pbl_test_assert(max_encoded_size >= 4);
+  pbl_test_assert(max_encoded_size >= (size_t)s_encoded_length);
+  memset(encoded_data, 0, s_encoded_length);
   encoded_data[0] = 0x53;
   encoded_data[1] = 0x50;
   encoded_data[2] = 0x58;
@@ -531,7 +534,7 @@ int voice_speex_encode_frame(int16_t *samples, uint8_t *encoded_data, size_t max
   // arming the silence detector legitimately takes. Count separately for the tests that need to
   // know exactly how many frames survived the detector.
   s_encoded_frames++;
-  return 4;
+  return s_encoded_length;
 }
 
 bool mic_source_start(MicDataHandlerCB data_handler, void *context, int16_t *audio_buffer,
@@ -892,6 +895,7 @@ PBL_TEST_SETUP(audio_companion) {
   s_consent_prompted = false;
   s_voice_speex_initialized = false;
   s_encoded_counter = 0;
+  s_encoded_length = 4;
   s_encoded_frames = 0;
   s_mic_running = false;
   s_mic_start_succeeds = true;
@@ -1470,6 +1474,7 @@ PBL_TEST(audio_companion, reconnect_ios_order_reannounces_with_resume_flag) {
   AudioCompanionStreamStartMsg fresh_msg;
   memcpy(&fresh_msg, fresh->data, sizeof(fresh_msg));
   pbl_test_assert_eq(fresh_msg.flags & AUDIO_COMPANION_STREAM_START_FLAG_RESUME, 0);
+  pbl_test_assert_eq(fresh_msg.bit_rate_bps, VOICE_SPEEX_BIT_RATE);
 
   // Out of range: the watch sees the BLE disconnect and falls back to Idle but keeps the stream
   // active (brief-disconnect bridge), buffering further frames into the spool.
@@ -1614,6 +1619,7 @@ PBL_TEST(audio_companion, reauth_without_disconnect_reannounces_the_stream) {
   AudioCompanionStreamStartMsg fresh_msg;
   memcpy(&fresh_msg, fresh->data, sizeof(fresh_msg));
   pbl_test_assert_eq(fresh_msg.flags & AUDIO_COMPANION_STREAM_START_FLAG_RESUME, 0);
+  pbl_test_assert_eq(fresh_msg.bit_rate_bps, VOICE_SPEEX_BIT_RATE);
 
   // No disconnect. No unsubscribe. Just a new session authorizing over the surviving link.
   s_data_count = 0;
@@ -3395,7 +3401,7 @@ static uint32_t prv_take_ptt_audio(uint8_t turn) {
     for (uint8_t f = 0; f < header.frame_count; f++) {
       pbl_test_assert(offset + 2 <= n->length);
       const uint16_t length = (uint16_t)(n->data[offset] | (n->data[offset + 1] << 8));
-      pbl_test_assert_eq(length, 4);
+      pbl_test_assert_eq(length, s_encoded_length);
       pbl_test_assert_eq(n->data[offset + 2], 0x53); // the fake encoder's frame marker
       offset += 2 + length;
     }
@@ -3541,6 +3547,28 @@ PBL_TEST(audio_companion, ptt_a_question_goes_out_whole_and_never_into_the_recor
   pbl_test_assert(!s_mic_running);
   pbl_test_assert(!prv_any_data_msg(AudioCompanionDataMsgIdStreamData));
   pbl_test_assert_eq(audio_companion_spool_frames_pending_send(), 0);
+}
+
+// The longest pre-roll fits the queue at the size of a real Speex frame: a question held back until
+// the last moment still goes out from its first word.
+PBL_TEST(audio_companion, ptt_the_longest_pre_roll_fits_at_the_real_frame_size) {
+  s_encoded_length = (VOICE_SPEEX_BIT_RATE / 50 + 7) / 8;
+  prv_ptt_receiver_ready(false);
+  pbl_test_assert(audio_companion_ptt_arm(BUTTON_ID_SELECT, AudioCompanionPttTriggerInApp));
+  fake_system_task_callbacks_invoke_pending();
+  for (uint32_t fed = 0; fed < TEST_PTT_PRE_ROLL_MAX_FRAMES; fed += 15) {
+    prv_feed_frames(15);
+  }
+
+  audio_companion_ptt_commit();
+  fake_system_task_callbacks_invoke_pending();
+  const uint8_t turn = prv_view().turn;
+  uint32_t sent = prv_take_ptt_audio(turn); // fails unless it starts at frame 0
+  s_data_count = 0;
+  sent += prv_feed_question_frames(48, turn);
+  pbl_test_assert_eq(sent, TEST_PTT_PRE_ROLL_MAX_FRAMES + 48);
+  audio_companion_ptt_handle_button(BUTTON_ID_SELECT, false);
+  prv_feed_question_frames(TEST_PTT_TAIL_FRAMES, turn);
 }
 
 PBL_TEST(audio_companion, ptt_with_recording_on_both_hear_and_the_mic_stays_on) {
@@ -4517,6 +4545,7 @@ PTT_ONLY(watch_action_find_and_health)
 PTT_ONLY(watch_action_notice_is_shown)
 PTT_ONLY(ptt_a_short_press_sends_nothing_and_stops_the_mic)
 PTT_ONLY(ptt_a_question_goes_out_whole_and_never_into_the_recording)
+PTT_ONLY(ptt_the_longest_pre_roll_fits_at_the_real_frame_size)
 PTT_ONLY(ptt_with_recording_on_both_hear_and_the_mic_stays_on)
 PTT_ONLY(ptt_releasing_right_after_the_commit_cancels)
 PTT_ONLY(ptt_a_hold_that_is_never_confirmed_lets_the_mic_go)

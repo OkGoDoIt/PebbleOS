@@ -18,6 +18,13 @@
  * @{
  */
 
+/** Bit rate of the encoded audio, in bits per second. */
+#ifdef CONFIG_VOICE_SPEEX_HIGH_RATE
+#define VOICE_SPEEX_BIT_RATE 16800
+#else
+#define VOICE_SPEEX_BIT_RATE 9800
+#endif
+
 /**
  * @brief Take a reference to the encoder, initializing it and allocating its buffers first.
  *

@@ -13,6 +13,16 @@ config SERVICE_VOICE
 
 if SERVICE_VOICE
 
+config VOICE_SPEEX_HIGH_RATE
+    bool "Encode speech at 16.8 kbps"
+    default y if SERVICE_AUDIO_COMPANION
+    help
+      Encode at 16.8 kbps, wideband quality 5, instead of 9.8 kbps,
+      quality 3. Frames grow from 25 to 42 bytes and the encoder runs
+      about 12% more instructions; speech recognition makes clearly fewer
+      errors. Dictation, app audio streams and the audio companion share
+      the encoder, so it applies to all of them.
+
 module = SERVICE_VOICE
 module-str = Voice
 source "subsys/logging/Kconfig.template.log_level"

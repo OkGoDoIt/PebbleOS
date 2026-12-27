@@ -51,7 +51,8 @@ set(speex_defines
   DISABLE_WARNINGS
   DISABLE_NOTIFICATIONS
 )
-# Wideband at 9800 bit/s, complexity 1
+# Wideband at 9800 or 16800 bit/s, complexity 1: both use 2388 bytes on a 32-bit target. Other modes
+# take more (3940 at 12800 bit/s, 4958 at 27800), and Speex does not check the bound.
 list(APPEND speex_defines
   "NB_ENC_STACK=3000"
   "NB_DEC_STACK=(1500*sizeof(spx_sig_t))"

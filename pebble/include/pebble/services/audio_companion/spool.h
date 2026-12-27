@@ -31,18 +31,18 @@
 //! Heap chunk allocation size.
 #define AUDIO_COMPANION_SPOOL_HEAP_CHUNK_BYTES (4096)
 //! External chunk size. Larger than a heap chunk so the per-chunk bookkeeping kept in internal
-//! RAM stays small: 24 bytes per 32 KB, 6 KB for an 8 MiB region.
+//! RAM stays small: 24 bytes per 32 KB, 8 KB for an 11 MiB region.
 #define AUDIO_COMPANION_SPOOL_EXTERNAL_CHUNK_BYTES (32768)
 
-//! The service's region of the external RAM for the spool: its upper half, clear of the memory
-//! trial's ring and check block in the first 5 MiB (memory_trial.c). Eight megabytes is about an
-//! hour of continuous speech (~41.5 B per 20 ms frame with the record header); skipped quiet costs
-//! nothing.
+//! The service's region of the external RAM for the spool: everything past the
+//! memory trial's ring and check block in the first 5 MiB (memory_trial.c). Eleven megabytes is
+//! about an hour of continuous speech (~58 B per 20 ms frame with the record header), as long as
+//! the microphone runs for an absent receiver; skipped quiet costs nothing.
 #ifndef AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET
-#define AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET (8U * 1024U * 1024U)
+#define AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET (5U * 1024U * 1024U)
 #endif
 #ifndef AUDIO_COMPANION_EXTRAM_SPOOL_BYTES
-#define AUDIO_COMPANION_EXTRAM_SPOOL_BYTES (8U * 1024U * 1024U)
+#define AUDIO_COMPANION_EXTRAM_SPOOL_BYTES (11U * 1024U * 1024U)
 #endif
 
 //! Gap records waiting to be notified as STREAM_GAP. Silence-suppression, overflow and pause gaps

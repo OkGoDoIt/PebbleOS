@@ -65,7 +65,7 @@ config SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
     depends on DT_HAS_CYPRESS_HYPERRAM_ENABLED && BOARD_OBELIX
     select RAM
     help
-      Keeps the audio waiting for the receiver in 8 MiB of the SiP PSRAM
+      Keeps the audio waiting for the receiver in 11 MiB of the SiP PSRAM
       instead of the kernel heap: about an hour of continuous speech
       instead of seconds, which held delivery needs (spool.h). Only while
       recording to a receiver that places audio by STREAM_TIME. A boot
