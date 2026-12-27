@@ -26,6 +26,7 @@ static unsigned s_max_free;
 static int s_start_result;
 static bool s_running;
 static int16_t s_frame[320];
+static uint32_t s_lost_before[32];
 static int16_t s_first_samples[32];
 
 void *pbl_malloc(size_t size) {
@@ -106,6 +107,7 @@ static void prv_frame(int16_t *samples, size_t count, void *context) {
   pbl_test_assert_eq(count, 320);
   pbl_test_assert_ptr_eq(samples, s_frame);
   pbl_test_assert(s_delivered < 32);
+  s_lost_before[s_delivered] = mic_source_lost_before_frame();
   s_first_samples[s_delivered++] = samples[0];
 }
 
@@ -188,6 +190,11 @@ PBL_TEST(mic_source_deep_wfi, a_busy_watch_is_left_alone_and_costs_the_oldest_au
   }
   pbl_test_assert(!mic_source_is_behind());
   pbl_test_assert_eq(s_delivered, 16);
+  // The loss is told once, with the frame that follows it: 80 ms
+  pbl_test_assert_eq(s_lost_before[0], 80 * 16);
+  for (int i = 1; i < 16; i++) {
+    pbl_test_assert_eq(s_lost_before[i], 0);
+  }
   for (int i = 0; i < 16; i++) {
     pbl_test_assert_eq(s_first_samples[i], 2 + i / 2); // the newest 320 ms, in order, none twice
   }

@@ -66,6 +66,9 @@ static struct {
   CircularBuffer fifo;
   //! The place in the recording of the oldest sample in the queue
   uint32_t first_at;
+  //! Samples dropped since the last frame was taken, and before the frame the client has now
+  uint32_t lost;
+  uint32_t lost_before_frame;
   MicDataHandlerCB handler;
   void *context;
   int16_t *buffer;
@@ -180,6 +183,7 @@ static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir di
     circular_buffer_consume(&s_src.fifo, bytes - space);
     s_dropped_frames += (bytes - space) / sizeof(int16_t);
     s_src.first_at += (bytes - space) / sizeof(int16_t);
+    s_src.lost += (bytes - space) / sizeof(int16_t);
   }
   if (s_src.channels == 1U) {
     (void)circular_buffer_write(&s_src.fifo, period, bytes);
@@ -212,6 +216,8 @@ static void prv_dispatch(void *data) {
         prv_take_both(s_src.buffer, samples);
       }
       s_src.first_at += samples;
+      s_src.lost_before_frame = s_src.lost;
+      s_src.lost = 0U;
     }
     pbl_irq_unlock();
 
@@ -297,6 +303,7 @@ static bool prv_start_locked(void) {
     circular_buffer_init(&s_second.fifo, s_second.storage, FIFO_BYTES(SECOND_FIFO_MS));
   }
   s_src.first_at = 0U;
+  s_src.lost = 0U;
 
   circular_buffer_init(&s_src.fifo, s_src.fifo_storage, fifo_size);
   stream.buf = s_src.ring;
@@ -364,6 +371,10 @@ bool mic_source_is_behind(void) {
       s_src.running && prv_waiting(&s_src.fifo) * sizeof(int16_t) > s_src.fifo.buffer_size / 2U;
   pbl_irq_unlock();
   return behind;
+}
+
+uint32_t mic_source_lost_before_frame(void) {
+  return s_src.lost_before_frame;
 }
 
 bool mic_source_second_missing(void) {

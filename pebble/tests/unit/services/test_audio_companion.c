@@ -633,6 +633,11 @@ bool mic_source_start_channels(MicDataHandlerCB handler, void *context, int16_t 
 #endif
 
 static struct mic_source_drop_stats s_mic_drop_stats;
+static uint32_t s_lost_before_frame;
+
+uint32_t mic_source_lost_before_frame(void) {
+  return s_lost_before_frame;
+}
 
 void mic_source_get_drop_stats(struct mic_source_drop_stats *stats) {
   *stats = s_mic_drop_stats;
@@ -986,6 +991,7 @@ PBL_TEST_SETUP(audio_companion) {
   audio_companion_spool_test_set_heap_free_bytes(UINT32_MAX);
   s_trial_record_present = false;
   s_mic_drop_stats = (struct mic_source_drop_stats){0};
+  s_lost_before_frame = 0;
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
   audio_companion_memory_trial_test_reset();
 #endif
@@ -4967,6 +4973,97 @@ PBL_TEST(audio_companion, receiver_options_need_an_authorized_session) {
   prv_send_receiver_options(0x31, AUDIO_COMPANION_RECEIVER_FEATURE_WATCH_STATS, 0);
   pbl_test_assert(prv_last_control_msg(AudioCompanionCtrlMsgIdError));
   pbl_test_assert(!prv_last_control_msg(AudioCompanionCtrlMsgIdWatchStats));
+}
+
+// ---- Audio lost to a busy watch ----
+
+//! One more frame, `lost` samples of audio after the one before.
+static void prv_feed_after_loss(uint32_t lost, uint32_t amplitude) {
+  s_lost_before_frame = lost;
+  prv_feed_frame_at_level(amplitude);
+  s_lost_before_frame = 0;
+  fake_system_task_callbacks_invoke_pending();
+}
+
+//! The gaps sent so far, in order.
+static uint32_t prv_sent_gaps(AudioCompanionStreamGapMsg *gaps, uint32_t max) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < s_data_count; i++) {
+    if (s_data_notifications[i].data[0] == AudioCompanionDataMsgIdStreamGap) {
+      pbl_test_assert(count < max);
+      memcpy(&gaps[count++], s_data_notifications[i].data, sizeof(*gaps));
+    }
+  }
+  return count;
+}
+
+PBL_TEST(audio_companion, audio_lost_to_a_busy_watch_is_a_gap_where_it_happened) {
+  prv_start_recording_after_boot();
+  prv_feed_frames(10);
+  prv_feed_after_loss(3 * AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES, 900);
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+  AudioCompanionStreamGapMsg gaps[4];
+  pbl_test_assert_eq(prv_sent_gaps(gaps, 4), 1);
+  pbl_test_assert_eq(gaps[0].reason, AudioCompanionGapReasonWatchBusy);
+  pbl_test_assert_eq(gaps[0].first_missing_sequence, 10);
+  pbl_test_assert_eq(gaps[0].missing_frame_count, 3);
+  pbl_test_assert_eq(gaps[0].first_missing_sample_index,
+                     10 * AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES);
+}
+
+PBL_TEST(audio_companion, a_busy_stretch_is_a_few_gaps_that_add_up_to_what_it_lost) {
+  prv_start_recording_after_boot();
+  prv_feed_frames(1);
+  // Two and a half frames lost before every one that is kept, for a minute
+  const uint32_t lost = AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES * 5 / 2;
+  AudioCompanionStreamGapMsg gaps[4];
+  uint32_t reported = 0;
+  uint32_t count = 0;
+  for (int second = 0; second < 60; second++) {
+    for (int i = 0; i < 14; i++) {
+      prv_feed_after_loss(lost, 900);
+    }
+    prv_send_receiver_health(0x40 + second);
+    prv_run_drain_until_idle();
+    const uint32_t sent = prv_sent_gaps(gaps, 4);
+    for (uint32_t i = 0; i < sent; i++) {
+      pbl_test_assert_eq(gaps[i].reason, AudioCompanionGapReasonWatchBusy);
+      reported += gaps[i].missing_frame_count;
+    }
+    count += sent;
+    s_data_count = 0;
+    s_control_count = 0;
+    s_uptime_seconds += 1;
+  }
+  pbl_test_assert_eq(count, 2);
+  // It is over. What is left comes with the first frame half a minute after the last report.
+  s_uptime_seconds += 1;
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+  pbl_test_assert_eq(prv_sent_gaps(gaps, 4), 1);
+  pbl_test_assert_eq(reported + gaps[0].missing_frame_count, 60 * 14 * 5 / 2);
+}
+
+PBL_TEST(audio_companion, audio_lost_in_a_quiet_stretch_does_not_break_it_up) {
+  prv_start_capture_with_mode(AudioCompanionSilenceModeLight);
+  prv_feed_frames_at_level(TEST_QUIET_LEVEL, TEST_LIGHT_WINDOW_FRAMES + 10);
+  pbl_test_assert(prv_diag().silence_suppressing);
+  const uint32_t runs = prv_diag().silence_runs;
+  prv_feed_after_loss(4 * AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES, TEST_QUIET_LEVEL);
+  prv_feed_frames_at_level(TEST_QUIET_LEVEL, 10);
+  pbl_test_assert(prv_diag().silence_suppressing);
+  pbl_test_assert_eq(prv_diag().silence_runs, runs);
+  s_data_count = 0;
+  prv_feed_frames_at_level(900, TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+  AudioCompanionStreamGapMsg gaps[4];
+  pbl_test_assert_eq(prv_sent_gaps(gaps, 4), 2);
+  pbl_test_assert_eq(gaps[0].reason, AudioCompanionGapReasonSilenceSuppressed);
+  pbl_test_assert_eq(gaps[1].reason, AudioCompanionGapReasonWatchBusy);
+  pbl_test_assert_eq(gaps[1].missing_frame_count, 4);
+  pbl_test_assert_eq(gaps[1].first_missing_sequence,
+                     gaps[0].first_missing_sequence + gaps[0].missing_frame_count);
 }
 
 PBL_TEST(audio_companion, watch_stats_are_only_for_a_receiver_that_asked) {

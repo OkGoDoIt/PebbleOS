@@ -108,6 +108,7 @@ typedef enum {
   AudioCompanionGapReasonTransportReset = 0x06,
   AudioCompanionGapReasonPowerSave = 0x07,
   AudioCompanionGapReasonSilenceSuppressed = 0x08,
+  AudioCompanionGapReasonWatchBusy = 0x09,
 } AudioCompanionGapReason;
 
 typedef enum {

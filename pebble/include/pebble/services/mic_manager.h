@@ -122,6 +122,10 @@ void mic_source_get_drop_stats(struct mic_source_drop_stats *stats);
 //! and audio is lost next. For a client's data handler, to leave out work it can do without.
 bool mic_source_is_behind(void);
 
+//! Samples of each microphone lost between the frame before and the one the client's data handler
+//! was just given, because the queue was full. For that handler to call.
+uint32_t mic_source_lost_before_frame(void);
+
 //! Whether the frame the client's data handler was just given has silence for the second
 //! microphone, because its own queue had no room for it. For that handler to call.
 bool mic_source_second_missing(void);

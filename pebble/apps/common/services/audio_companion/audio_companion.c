@@ -555,6 +555,9 @@ static bool s_capture_parked;   //!< capture stopped after offline overflow
 //! Tick at which the last frame counted into the stream ended: a pause's gap runs from here to
 //! the first frame after it.
 static uint64_t s_last_frame_end_ticks;
+//! Audio lost to a busy watch and not reported yet, in samples, and when some last was.
+static uint32_t s_busy_lost_samples;
+static uint32_t s_busy_gap_at_s;
 static uint8_t s_pending_resume_gap_reason;
 static uint32_t s_last_receiver_activity_ms; //!< uptime of the last control message received
 static uint32_t s_offline_since_ms;   //!< uptime capture went offline; 0 while a receiver is ready
@@ -1908,6 +1911,27 @@ static void prv_finish_gap_pause_locked(uint64_t frame_end_ticks) {
   s_pending_resume_gap_reason = 0;
 }
 
+//! How often at most audio lost to a busy watch is reported. Every loss on its own would fill the
+//! table of pending gaps, which then claims audio that is there.
+#define BUSY_GAP_INTERVAL_S (30)
+
+//! Records the audio lost to a busy watch before the frame that is about to be stored, or, when the
+//! stream ends (@p last), all that is left to report.
+static void prv_record_busy_gap_locked(bool last) {
+  const uint32_t frames = s_busy_lost_samples / AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES;
+  const uint32_t now_s = time_get_uptime_seconds();
+  const bool wait = !last && s_busy_gap_at_s != 0 && now_s - s_busy_gap_at_s < BUSY_GAP_INTERVAL_S;
+  if (frames == 0 || wait) {
+    return;
+  }
+  audio_companion_spool_record_gap(s_next_sequence, frames, s_next_sample_index,
+                                   AudioCompanionGapReasonWatchBusy);
+  s_next_sequence += frames;
+  s_next_sample_index += (uint64_t)frames * AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES;
+  s_busy_lost_samples -= frames * AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES;
+  s_busy_gap_at_s = now_s ? now_s : 1; // never 0 once reported
+}
+
 static void prv_park_capture_system_task_cb(void *data) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_owns_mic && !prv_session_ready_locked()) {
@@ -2768,6 +2792,9 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
   bool suppressed = false;
   if (recording) {
     const uint64_t now = pbl_uptime_ticks();
+    if (s_pending_resume_gap_reason == 0) { // the gap of a pause covers all the time up to now
+      s_busy_lost_samples += mic_source_lost_before_frame();
+    }
     prv_finish_gap_pause_locked(now);
     s_last_frame_end_ticks = now;
     suppressed = prv_maybe_suppress_silence_locked(samples, sample_count, &schedule_drain);
@@ -2819,6 +2846,7 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
       }
     }
 #endif
+    prv_record_busy_gap_locked(false);
     const uint32_t sequence = s_next_sequence++;
     const uint64_t sample_index = s_next_sample_index;
     s_next_sample_index += expected_samples;
@@ -3796,6 +3824,8 @@ static void prv_begin_stream_locked(void) {
   s_any_sent = false;
   s_highest_sent_sequence = 0;
   s_last_frame_end_ticks = pbl_uptime_ticks();
+  s_busy_lost_samples = 0;
+  s_busy_gap_at_s = 0;
   prv_reset_silence_suppression_locked();
   audio_companion_spool_reset();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
@@ -3827,6 +3857,7 @@ static void prv_end_stream_locked(uint8_t stop_reason) {
     return;
   }
   prv_record_silence_gap_locked();
+  prv_record_busy_gap_locked(true);
   if (prv_session_ready_locked() && !s_need_stream_start) {
     // Audio still waiting to be sent is about to be discarded with the spool: say so.
     audio_companion_spool_report_unsent_as_lost(s_any_sent, s_highest_sent_sequence);
@@ -5425,6 +5456,8 @@ void audio_companion_test_reset(void) {
   s_drain_cb_pending = false;
   s_capture_parked = false;
   s_last_frame_end_ticks = 0;
+  s_busy_lost_samples = 0;
+  s_busy_gap_at_s = 0;
   s_pending_resume_gap_reason = 0;
   s_last_receiver_activity_ms = 0;
   s_offline_since_ms = 0;

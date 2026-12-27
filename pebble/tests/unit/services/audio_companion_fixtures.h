@@ -811,6 +811,12 @@ static const uint8_t s_fx_stream_gap_user_disabled[] = {
   0xc0, 0x6d, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xfa, 0x00, 0x00, 0x00,
 };
 
+// Gap with reason watch_busy
+static const uint8_t s_fx_stream_gap_watch_busy[] = {
+  0x82, 0x01, 0x00, 0xed, 0x5e, 0x91, 0x13, 0x00, 0x00, 0xfa, 0x00, 0x00, 0x00,
+  0x40, 0x75, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xfa, 0x00, 0x00, 0x00,
+};
+
 // Nominal Speex wideband stream start
 static const uint8_t s_fx_stream_start[] = {
   0x80, 0x01, 0x01, 0x00, 0xed, 0x5e, 0x01, 0x01, 0x40, 0x01, 0x80, 0x3e, 0x00, 0x00,
@@ -1343,6 +1349,7 @@ static const ProtocolFixture s_protocol_fixtures[] = {
    s_fx_stream_gap_unknown_count, 26},
   {"stream_gap_user_disabled", FixtureChannelData, FixtureExpectParse,
    s_fx_stream_gap_user_disabled, 26},
+  {"stream_gap_watch_busy", FixtureChannelData, FixtureExpectParse, s_fx_stream_gap_watch_busy, 26},
   {"stream_start", FixtureChannelData, FixtureExpectParse, s_fx_stream_start, 40},
   {"stream_stop_shutdown", FixtureChannelData, FixtureExpectParse, s_fx_stream_stop_shutdown, 22},
   {"stream_stop_user_disabled", FixtureChannelData, FixtureExpectParse,
