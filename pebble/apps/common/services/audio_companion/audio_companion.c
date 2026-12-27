@@ -803,6 +803,7 @@ static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, b
 static void prv_send_stream_time_locked(bool force);
 static bool prv_hold_wanted_locked(void);
 static bool prv_holding_locked(void);
+static bool prv_only_a_tail_waits_locked(void);
 static void prv_update_hold_locked(void);
 static void prv_begin_burst_locked(void);
 static void prv_begin_burst_system_task_cb(void *data);
@@ -3249,8 +3250,7 @@ static void prv_drain_locked(void) {
     // Audio just went out, so the receiver is awake: the one time counters cost it nothing.
     prv_send_watch_stats_locked(AudioCompanionWatchStatsReasonPeriodic, false);
   }
-  if (s_bursting && s_burst_heard && audio_companion_spool_frames_pending_send() == 0 &&
-      !audio_companion_spool_has_pending_gap()) {
+  if (s_bursting && s_burst_heard && prv_only_a_tail_waits_locked()) {
     // Everything held has gone out: hold again.
     const uint64_t took_ms = prv_uptime_ms() - s_burst_started_ms;
     if (took_ms > s_longest_burst_ms) {
@@ -3753,6 +3753,17 @@ static bool prv_hold_wanted_locked(void) {
          audio_companion_spool_uses_external_region();
 }
 
+//! Nothing waits to be sent but what was recorded since the last slice, which the next burst takes.
+//! While frames arrive the spool need never be seen empty: a slice is asked for at
+//! DRAIN_PUSH_THRESHOLD_FRAMES, and with both microphones, two frames to a notification, it sends
+//! fewer than that. Waiting for empty kept a burst going for as long as somebody talked.
+static bool prv_only_a_tail_waits_locked(void) {
+  const uint32_t waiting = audio_companion_spool_frames_pending_send();
+  const bool recording = s_state == AudioCompanionServiceStateStreaming && !s_silence_suppressing;
+  return !audio_companion_spool_has_pending_gap() &&
+         (waiting == 0 || (recording && waiting < DRAIN_PUSH_THRESHOLD_FRAMES));
+}
+
 //! Audio is being held right now: nothing goes out until the hold ends.
 static bool prv_holding_locked(void) {
   return !s_bursting && s_hold_started_s != 0 && prv_hold_wanted_locked();
@@ -3777,8 +3788,7 @@ static void prv_update_hold_locked(void) {
       }
       return;
     }
-    if (audio_companion_spool_frames_pending_send() > 0 ||
-        audio_companion_spool_has_pending_gap()) {
+    if (!prv_only_a_tail_waits_locked()) {
       // What already waits goes first; the hold begins when it is out.
       prv_begin_burst_locked();
       return;

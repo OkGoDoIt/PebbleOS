@@ -6499,15 +6499,71 @@ PBL_TEST(audio_companion, a_burst_in_quiet_still_goes_out_quickly) {
   pbl_test_assert_eq(stub_new_timer_timeout(drain), 100);
   fake_system_task_callbacks_invoke_pending();
   uint32_t slices = 0;
-  while (audio_companion_spool_frames_pending_send() > 0) {
+  while (audio_companion_test_drain_timer_running()) {
     s_data_count = 0;
     pbl_test_assert(stub_new_timer_fire(drain));
     fake_system_task_callbacks_invoke_pending();
     pbl_test_assert(++slices < 40);
   }
+  // What is left is less than a slice, and the next burst takes it
+  pbl_test_assert(audio_companion_spool_frames_pending_send() < TEST_DRAIN_PUSH_FRAMES);
+}
+
+//! Recording from both microphones as it passes on a watch: a frame every 20 ms, and the drain timer
+//! when it is due, which every slice the frames ask for puts off. Returns how many frames went by
+//! before the hold began again.
+static uint32_t prv_frames_until_held_again(uint32_t most) {
+  TimerID drain = audio_companion_test_get_drain_timer();
+  uint32_t due_ms = stub_new_timer_timeout(drain);
+  for (uint32_t frame = 1; frame <= most; frame++) {
+    s_data_count = 0; // the suite captures 64 notifications
+    prv_feed_both_mics(1);
+    if (!audio_companion_test_drain_timer_running()) {
+      return frame;
+    }
+    if (s_data_count > 0) {
+      due_ms = stub_new_timer_timeout(drain);
+    } else if (due_ms > AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS) {
+      due_ms -= AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS;
+    } else {
+      stub_new_timer_fire(drain);
+      fake_system_task_callbacks_invoke_pending();
+      if (!audio_companion_test_drain_timer_running()) {
+        return frame;
+      }
+      due_ms = stub_new_timer_timeout(drain);
+    }
+  }
+  return most;
+}
+
+PBL_TEST(audio_companion, a_burst_of_both_mics_ends_while_they_record) {
+  prv_start_recording_both_mics();
+  s_encoded_length = 42; // two frames of both to a notification, as on the watch
+  s_effective_mtu = 247;
+  prv_send_receiver_options(0x40, TEST_BOTH_MICS_FEATURES, TEST_HOLD_S);
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+  s_data_count = 0;
+  pbl_test_assert(!audio_companion_test_drain_timer_running());
+
+  for (int burst = 0; burst < 2; burst++) {
+    prv_feed_both_mics(200); // little enough that this suite's small spool never sends early
+    s_uptime_seconds += TEST_HOLD_S;
+    pbl_test_assert(stub_new_timer_fire(audio_companion_test_get_hold_timer()));
+    fake_system_task_callbacks_invoke_pending();
+    prv_send_receiver_health(0x45 + burst);
+    // What was held goes out in seconds, and what is recorded meanwhile does not keep it going.
+    pbl_test_assert(prv_frames_until_held_again(3000) < 500);
+    pbl_test_assert(stub_new_timer_is_scheduled(audio_companion_test_get_hold_timer()));
+    // Nothing more leaves until the next one.
+    s_data_count = 0;
+    prv_feed_both_mics(100);
+    pbl_test_assert_eq(s_data_count, 0);
+  }
   AudioCompanionSpoolStats spool;
   audio_companion_spool_get_stats(&spool);
-  pbl_test_assert_eq(spool.frames_pending_send, 0);
+  pbl_test_assert_eq(spool.dropped_overflow_frames, 0);
 }
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
