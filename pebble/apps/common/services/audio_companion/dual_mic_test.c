@@ -135,7 +135,9 @@ static void prv_finish(void *unused) {
   s_frame = NULL;
   struct mic_source_drop_stats now;
   mic_source_get_drop_stats(&now);
-  s_drops.dropped_ms = now.dropped_ms - s_drops.dropped_ms;
+  // Either one: the clip is for comparing the two
+  s_drops.dropped_ms =
+      now.dropped_ms - s_drops.dropped_ms + now.second_dropped_ms - s_drops.second_dropped_ms;
   s_drops.xruns = now.xruns - s_drops.xruns;
   if (s_written_bytes > 0) {
     s_phase = AudioCompanionDualMicPhaseReady;

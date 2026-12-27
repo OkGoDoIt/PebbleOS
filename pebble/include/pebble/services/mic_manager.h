@@ -110,6 +110,8 @@ void mic_manager_set_background_held(bool held);
 struct mic_source_drop_stats {
   //! Milliseconds of samples dropped because the queue to SysWorkq was full.
   uint32_t dropped_ms;
+  //! Milliseconds the second microphone lost to its own queue. The first lost none of them.
+  uint32_t second_dropped_ms;
   //! Periods the device reported missed.
   uint32_t xruns;
 };
@@ -119,3 +121,7 @@ void mic_source_get_drop_stats(struct mic_source_drop_stats *stats);
 //! Whether the queue to the client is nearly full: the watch is too busy to keep up, and audio is
 //! lost next. For a client's data handler, to leave out work it can do without.
 bool mic_source_is_behind(void);
+
+//! Whether the frame the client's data handler was just given has silence for the second
+//! microphone, because its own queue had no room for it. For that handler to call.
+bool mic_source_second_missing(void);
