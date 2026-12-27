@@ -26,13 +26,25 @@
 
 #define TIMELINE_PEEK_MARGIN (5)
 
+// Pebble Round 2 shows the peek as a card that fills the bottom of the glass, with a round badge on
+// its edge. It is as tall as what it says needs, so its top edge varies.
+#if PBL_ROUND && (PBL_DISPLAY_WIDTH >= 260)
+#define TIMELINE_PEEK_CARD_SUPPORTED 1
+//! Where the tallest card starts.
+#define TIMELINE_PEEK_CARD_MIN_Y (170)
+#else
+#define TIMELINE_PEEK_CARD_SUPPORTED 0
+#endif
+
 // On round displays the peek is drawn at full width and the round display
 // mask clips the corners that fall outside the circle. Spalding's original
 // origin of 112 was chosen for an 180-tall display; scale it to the current
-// display height so taller round panels (e.g. 260-tall getafix) sit in the
-// equivalent lower portion of the circle rather than bottom-flush, which
-// would put the peek deep in the narrow bottom curve of the circle.
-#if PBL_ROUND
+// display height so taller round panels sit in the equivalent lower portion
+// of the circle rather than bottom-flush, which would put the peek deep in
+// the narrow bottom curve of the circle. A card starts here most of the time.
+#if TIMELINE_PEEK_CARD_SUPPORTED
+#define TIMELINE_PEEK_ORIGIN_Y_VISIBLE (184)
+#elif PBL_ROUND
 #define TIMELINE_PEEK_ORIGIN_Y_VISIBLE ((PBL_DISPLAY_HEIGHT * 112) / 180)
 #else
 #define TIMELINE_PEEK_ORIGIN_Y_VISIBLE (PBL_DISPLAY_HEIGHT - TIMELINE_PEEK_HEIGHT)
@@ -90,6 +102,15 @@ int16_t timeline_peek_get_obstruction_origin_y(void);
 //! Gets the current timeline item id. If there is no item, UUID_INVALID is given instead.
 //! @param item_id_out Pointer to the item id buffer to write to.
 void timeline_peek_get_item_id(TimelineItemId *item_id_out);
+
+#if TIMELINE_PEEK_CARD_SUPPORTED
+//! Follows the colors of the watchface. Called with each frame of the app, while the app waits for
+//! it to be shown.
+void timeline_peek_handle_app_frame(void);
+
+//! Draws the peek again, after something it draws has changed.
+void timeline_peek_redraw(void);
+#endif
 
 //! Pushes the TimelinePeek window
 void timeline_peek_push(void);

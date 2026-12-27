@@ -582,6 +582,8 @@ pebble_unit_test(test_timeline_peek
     pebble/subsys/graphics/ui/window.c
     pebble/apps/normal/system/timeline/text_node.c
     pebble/apps/common/popups/timeline/peek.c
+    pebble/apps/common/popups/timeline/peek_card.c
+    pebble/apps/common/popups/timeline/peek_card_colors.c
     pebble/apps/common/services/timeline/generic_layout.c
     pebble/apps/common/services/timeline/layout_layer.c
     pebble/apps/common/services/timeline/layout_node.c
@@ -598,6 +600,7 @@ pebble_unit_test(test_timeline_peek
     pebble/apps/common/applib/pbl_std/timelocal.c
   PLATFORMS emery gabbro flint
   DEFINES USE_DISPLAY_PERIMETER_ON_FONT_LAYOUT=1 CONFIG_SERVICE_PEEK_WIDGETS=1
+    CONFIG_SERVICE_MUSIC=1
   TEST_IMAGES
 )
 

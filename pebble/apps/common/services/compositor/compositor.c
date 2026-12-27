@@ -421,6 +421,10 @@ void compositor_app_render_ready(void) {
     return;
   }
 
+#if TIMELINE_PEEK_CARD_SUPPORTED && defined(CONFIG_SERVICE_TIMELINE)
+  timeline_peek_handle_app_frame();
+#endif
+
   if (s_state == CompositorState_AppTransitionPending) {
     // Huzzah, the app sent us the first frame!
     if (s_animation_state.animation) {

@@ -359,6 +359,10 @@ static uint8_t s_quick_view_notif_style = QuickViewNotifStyle_FullScreenPeekIfMi
 static bool s_quick_view_apps_enabled = true;
 static uint8_t s_quick_view_button_mode = QuickViewButtonMode_Press;
 #endif
+#if TIMELINE_PEEK_CARD_SUPPORTED
+#define PREF_KEY_QUICK_VIEW_COLOR "quickViewColor"
+static uint8_t s_quick_view_color = QuickViewColor_Solid;
+#endif
 
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION
 #define PREF_KEY_AUDIO_COMPANION_ENABLED             "audioCompanionEnabled"
@@ -1008,6 +1012,17 @@ static bool prv_set_s_quick_view_button_mode(uint8_t *mode) {
   }
   s_quick_view_button_mode = *mode;
   peek_widgets_handle_prefs_changed();
+  return true;
+}
+#endif
+
+#if TIMELINE_PEEK_CARD_SUPPORTED
+static bool prv_set_s_quick_view_color(uint8_t *color) {
+  if (*color >= QuickViewColorCount) {
+    s_quick_view_color = QuickViewColor_Solid;
+    return false;
+  }
+  s_quick_view_color = *color;
   return true;
 }
 #endif
@@ -2644,6 +2659,20 @@ void quick_view_prefs_set_button_mode(QuickViewButtonMode mode) {
   uint8_t mode_value = mode;
   prv_pref_set(PREF_KEY_QUICK_VIEW_BUTTON_MODE, &mode_value, sizeof(mode_value));
 }
+
+#if TIMELINE_PEEK_CARD_SUPPORTED
+QuickViewColor quick_view_prefs_get_color(void) {
+  return (QuickViewColor)s_quick_view_color;
+}
+
+void quick_view_prefs_set_color(QuickViewColor color) {
+  if (color >= QuickViewColorCount) {
+    return;
+  }
+  uint8_t color_value = color;
+  prv_pref_set(PREF_KEY_QUICK_VIEW_COLOR, &color_value, sizeof(color_value));
+}
+#endif
 #endif
 
 bool shell_prefs_can_coredump_on_request(void) {

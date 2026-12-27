@@ -3,6 +3,8 @@
 
 #include "peek.h"
 
+#include "peek_card.h"
+
 #include <pbl/cron/cron.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/malloc.h>
@@ -24,6 +26,7 @@
 #include <pebble/process_management/app_manager.h>
 #include <pebble/services/blob_db/pin_db.h>
 #include <pebble/services/compositor/compositor.h>
+#include <pebble/services/evented_timer.h>
 #include <pebble/services/time.h>
 #include <pebble/services/timeline/event.h>
 #include <pebble/services/timeline/peek.h>
@@ -45,7 +48,49 @@
 #define TIMELINE_PEEK_MULTI_CONTENT_HEIGHT PBL_IF_RECT_ELSE(2, 1)
 #define TIMELINE_PEEK_MAX_CONCURRENT       (2)
 
+#if TIMELINE_PEEK_CARD_SUPPORTED
+//! How long a card stays open, long enough to read it.
+#define PEEK_CARD_OPEN_MS (5 * PBL_MSEC_PER_SEC)
+//! How far the progress arc has to move to be worth a redraw, in pixels.
+#define PEEK_CARD_PROGRESS_STEP (4)
+//! How often to look at the colors of the watchface. It is also done without a card, seldom, so
+//! that one has its colors as it comes in.
+#define PEEK_CARD_FACE_INTERVAL_MS        (PBL_MSEC_PER_SEC)
+#define PEEK_CARD_FACE_HIDDEN_INTERVAL_MS (30 * PBL_MSEC_PER_SEC)
+//! How long after the watchface starts to look at every frame: the first ones may be empty.
+#define PEEK_CARD_FACE_START_MS (2 * PBL_MSEC_PER_SEC)
+#endif
+
 static TimelinePeek s_peek;
+
+#if TIMELINE_PEEK_CARD_SUPPORTED
+static PeekCardFace s_card_face;
+static uint64_t s_card_face_started_ms;
+static uint64_t s_card_face_updated_ms;
+#endif
+
+#if TIMELINE_PEEK_CARD_SUPPORTED
+static QuickViewColor prv_get_card_color(void) {
+#ifdef CONFIG_SERVICE_PEEK_WIDGETS
+  return quick_view_prefs_get_color();
+#else
+  return QuickViewColor_Solid;
+#endif
+}
+#endif
+
+//! Where the peek is, or is heading, while it is visible.
+static GRect prv_get_visible_frame(void) {
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  const PeekLayout *layout = s_peek.peek_layout;
+  const int16_t y = !layout            ? TIMELINE_PEEK_ORIGIN_Y_VISIBLE
+                    : s_peek.card_open ? layout->card.open_y
+                                       : layout->card.rest_y;
+  return GRect(0, y, PBL_DISPLAY_WIDTH, TIMELINE_PEEK_HEIGHT);
+#else
+  return TIMELINE_PEEK_FRAME_VISIBLE;
+#endif
+}
 
 static unsigned int prv_get_concurrent_height(unsigned int num_concurrent) {
   // Height of the border and other concurrent contents
@@ -109,7 +154,7 @@ void timeline_peek_draw_background(GContext *ctx, const GRect *frame, unsigned i
   prv_draw_background(ctx, frame, num_concurrent, action_bar_layer_is_on_right());
 }
 
-#if PEEK_MUSIC_WIDGET_SUPPORTED
+#if PEEK_MUSIC_WIDGET_SUPPORTED && !TIMELINE_PEEK_CARD_SUPPORTED
 //! Draws a slim track-progress bar along the bottom of the music widget's content area.
 static void prv_draw_music_progress(GContext *ctx, const GRect *frame, bool icon_on_right) {
   if (!music_is_progress_reporting_supported()) {
@@ -146,6 +191,21 @@ static void prv_draw_music_progress(GContext *ctx, const GRect *frame, bool icon
 }
 #endif
 
+#if TIMELINE_PEEK_CARD_SUPPORTED
+static void prv_timeline_peek_update_proc(Layer *layer, GContext *ctx) {
+  const TimelinePeek *peek = (TimelinePeek *)layer;
+  const PeekLayout *layout = peek->peek_layout;
+  const int16_t y = peek->layout_layer.frame.origin.y;
+  bool open = peek->card_open;
+  if (layout && !open) {
+    // The content goes while the card is still on its way down to where it settles
+    const int16_t distance = layout->card.rest_y - layout->card.open_y;
+    open = (distance > 0) && (y < (layout->card.open_y + (distance * 3 / 10)));
+  }
+  const PeekCardColors colors = peek_card_get_colors(&s_card_face, prv_get_card_color());
+  peek_card_draw(ctx, layout, y, open, &colors);
+}
+#else
 static void prv_timeline_peek_update_proc(Layer *layer, GContext *ctx) {
   TimelinePeek *peek = (TimelinePeek *)layer;
   const unsigned int num_concurrent =
@@ -165,6 +225,7 @@ static void prv_timeline_peek_update_proc(Layer *layer, GContext *ctx) {
   }
 #endif
 }
+#endif // TIMELINE_PEEK_CARD_SUPPORTED
 
 static void prv_redraw([[maybe_unused]] void *data) {
   TimelinePeek *peek = &s_peek;
@@ -185,8 +246,21 @@ static struct pbl_cron_job s_timeline_peek_job = {
 };
 
 #if PEEK_MUSIC_WIDGET_SUPPORTED
+static void prv_redraw_progress([[maybe_unused]] void *data) {
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  // A 3 minute track moves the arc by less than two pixels a second
+  static int16_t s_length;
+  const int16_t length = peek_card_get_progress_length(s_peek.peek_layout);
+  if (PBL_ABS(length - s_length) < PEEK_CARD_PROGRESS_STEP) {
+    return;
+  }
+  s_length = length;
+#endif
+  prv_redraw(nullptr);
+}
+
 static void prv_music_refresh_timer_cb(struct pbl_work *work) {
-  main_work_call(prv_redraw, nullptr);
+  main_work_call(prv_redraw_progress, nullptr);
 }
 
 static struct pbl_wallclock_work s_music_refresh_timer;
@@ -246,6 +320,9 @@ static PeekLayout *prv_create_layout(TimelineItem *item, unsigned int num_concur
     .context = &layout->info,
   };
   layout->timeline_layout = (TimelineLayout *)layout_create(item->header.layout, &config);
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  peek_card_init(&layout->card, layout);
+#endif
   return layout;
 }
 
@@ -253,7 +330,10 @@ static void prv_set_layout(PeekLayout *layout) {
   prv_destroy_layout();
   TimelinePeek *peek = &s_peek;
   peek->peek_layout = layout;
+#if !TIMELINE_PEEK_CARD_SUPPORTED
+  // The card draws the content itself
   layer_add_child(&peek->layout_layer, &peek->peek_layout->timeline_layout->layout_layer.layer);
+#endif
 }
 
 static void prv_unschedule_animation(TimelinePeek *peek) {
@@ -377,7 +457,8 @@ static void prv_peek_anim_stopped(Animation *animation, bool finished, void *con
     PeekLayout *layout = context;
     prv_set_layout(layout);
     // Reset the frame
-    layer_set_frame(&peek->layout_layer, &TIMELINE_PEEK_FRAME_VISIBLE);
+    const GRect frame = prv_get_visible_frame();
+    layer_set_frame(&peek->layout_layer, &frame);
   } else if (!peek->visible) {
     // If the peek was becoming hidden, destroy the timeline layout
     prv_destroy_layout();
@@ -394,7 +475,7 @@ static void prv_transition_frame(TimelinePeek *peek, bool visible, bool animated
 
   const bool last_visible = peek->visible;
   peek->visible = visible;
-  GRect to_frame = visible ? TIMELINE_PEEK_FRAME_VISIBLE : TIMELINE_PEEK_FRAME_HIDDEN;
+  GRect to_frame = visible ? prv_get_visible_frame() : TIMELINE_PEEK_FRAME_HIDDEN;
   if ((last_visible == visible) && grect_equal(&peek->layout_layer.frame, &to_frame)) {
     // No change
     return;
@@ -434,6 +515,7 @@ static int64_t prv_interpolate_extended_moook_out(AnimationProgress progress, in
   return interpolate_moook_custom(progress, from, to, &s_extended_moook_out_config);
 }
 
+#if !TIMELINE_PEEK_CARD_SUPPORTED
 static Animation *prv_create_transition_adding_concurrent(TimelinePeek *peek, PeekLayout *layout) {
   const int height_shrink = 20;
   GRect frame_normal = TIMELINE_PEEK_FRAME_VISIBLE;
@@ -515,6 +597,22 @@ static void prv_transition_concurrent(TimelinePeek *peek, PeekLayout *layout) {
   peek->animation = animation;
   animation_schedule(animation);
 }
+#else
+//! Draws attention to a card whose content was replaced without the card changing its height.
+static void prv_bounce_card(TimelinePeek *peek) {
+  const GRect to_frame = prv_get_visible_frame();
+  const GRect from_frame = grect_inset(to_frame, GEdgeInsets(-EXTENDED_BOUNCE_BACK, 0, 0, 0));
+  PropertyAnimation *prop_anim = property_animation_create_layer_frame(
+      &peek->layout_layer, (GRect *)&from_frame, (GRect *)&to_frame);
+  Animation *animation = property_animation_get_animation(prop_anim);
+  animation_set_duration(animation,
+                         interpolate_moook_custom_duration(&s_extended_moook_out_config));
+  animation_set_custom_interpolation(animation, prv_interpolate_extended_moook_out);
+  animation_set_handlers(animation, s_peek_anim_handlers, nullptr);
+  peek->animation = animation;
+  animation_schedule(animation);
+}
+#endif // !TIMELINE_PEEK_CARD_SUPPORTED
 
 static void prv_push_timeline_peek(void *unused) {
   timeline_peek_push();
@@ -540,6 +638,31 @@ void timeline_peek_init(void) {
   main_work_call(prv_push_timeline_peek, nullptr);
 }
 
+static bool prv_can_animate(void) {
+  return app_manager_is_watchface_running();
+}
+
+#if TIMELINE_PEEK_CARD_SUPPORTED
+static void prv_settle_card([[maybe_unused]] void *data) {
+  TimelinePeek *peek = &s_peek;
+  peek->settle_timer = EVENTED_TIMER_INVALID_ID;
+  peek->card_open = false;
+  if (peek->visible) {
+    prv_transition_frame(peek, true /* visible */, prv_can_animate());
+  }
+}
+
+//! Whether the card settles before it goes away.
+static bool prv_card_settles(const TimelinePeek *peek) {
+#ifdef CONFIG_SERVICE_PEEK_WIDGETS
+  if (peek->source == PeekWidgetSource_Notification) {
+    return (quick_view_prefs_get_notif_seconds() * PBL_MSEC_PER_SEC) > PEEK_CARD_OPEN_MS;
+  }
+#endif
+  return true;
+}
+#endif
+
 static void prv_set_visible(bool visible, bool animated) {
   TimelinePeek *peek = &s_peek;
   if (!peek->started && visible) {
@@ -548,11 +671,14 @@ static void prv_set_visible(bool visible, bool animated) {
     pbl_cron_job_unschedule(&s_timeline_peek_job);
   }
   prv_transition_frame(peek, visible, animated);
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  if (visible && peek->card_open && (peek->settle_timer == EVENTED_TIMER_INVALID_ID) &&
+      prv_card_settles(peek)) {
+    peek->settle_timer =
+        evented_timer_register(PEEK_CARD_OPEN_MS, false /* repeating */, prv_settle_card, nullptr);
+  }
+#endif
   prv_update_music_refresh_timer();
-}
-
-static bool prv_can_animate(void) {
-  return app_manager_is_watchface_running();
 }
 
 void timeline_peek_set_visible(bool visible, bool animated) {
@@ -574,6 +700,43 @@ void timeline_peek_set_visible(bool visible, bool animated) {
                   (prv_can_animate() && animated));
 }
 
+#if TIMELINE_PEEK_CARD_SUPPORTED
+static void prv_set_content(PeekWidgetSource source, TimelineItem *item, bool started,
+                            unsigned int num_concurrent, bool first,
+                            const AppResourceInfo *icon_override, bool animated) {
+  TimelinePeek *peek = &s_peek;
+  animated = (prv_can_animate() && animated);
+  // A card on its way out takes its content with it, so finish that before setting any
+  prv_unschedule_animation(peek);
+
+  const bool was_visible = peek->visible;
+  peek->source = item ? source : PeekWidgetSource_None;
+  peek->exists = (item != nullptr);
+  peek->started = started;
+  peek->first = first;
+
+  bool is_new = false;
+  if (item) {
+    PeekLayout *layout = prv_create_layout(item, num_concurrent, source, icon_override);
+    is_new = !peek->peek_layout ||
+             !uuid_equal(&peek->peek_layout->item->header.id, &layout->item->header.id);
+    prv_set_layout(layout);
+    if (is_new) {
+      evented_timer_cancel(peek->settle_timer);
+      peek->settle_timer = EVENTED_TIMER_INVALID_ID;
+      peek->card_open = true;
+    }
+    peek->card_open = peek->card_open && (layout->card.open_y != layout->card.rest_y);
+  }
+  timeline_peek_set_visible(peek->exists, animated);
+  if (!item && !peek->animation) {
+    prv_destroy_layout();
+  } else if (is_new && animated && was_visible && peek->visible && !peek->animation) {
+    prv_bounce_card(peek);
+  }
+  layer_mark_dirty(&peek->layout_layer);
+}
+#else
 static void prv_set_content(PeekWidgetSource source, TimelineItem *item, bool started,
                             unsigned int num_concurrent, bool first,
                             const AppResourceInfo *icon_override, bool animated) {
@@ -601,6 +764,7 @@ static void prv_set_content(PeekWidgetSource source, TimelineItem *item, bool st
   }
   prv_update_music_refresh_timer();
 }
+#endif // TIMELINE_PEEK_CARD_SUPPORTED
 
 void timeline_peek_set_item(TimelineItem *item, bool started, unsigned int num_concurrent,
                             bool first, bool animated) {
@@ -743,7 +907,38 @@ void timeline_peek_handle_peek_changed(void) {
   timeline_item_free_allocated_buffer(&item);
 }
 
+#if TIMELINE_PEEK_CARD_SUPPORTED
+void timeline_peek_redraw(void) {
+  prv_redraw(nullptr);
+}
+
+void timeline_peek_handle_app_frame(void) {
+  TimelinePeek *peek = &s_peek;
+  const QuickViewColor color = prv_get_card_color();
+  if (!app_manager_is_watchface_running() ||
+      ((color != QuickViewColor_Solid) && (color != QuickViewColor_Line))) {
+    return;
+  }
+  const uint32_t interval_ms =
+      peek->visible ? PEEK_CARD_FACE_INTERVAL_MS : PEEK_CARD_FACE_HIDDEN_INTERVAL_MS;
+  const uint64_t now_ms = pbl_uptime_ms();
+  if (((now_ms - s_card_face_started_ms) >= PEEK_CARD_FACE_START_MS) &&
+      ((now_ms - s_card_face_updated_ms) < interval_ms)) {
+    return;
+  }
+  s_card_face_updated_ms = now_ms;
+  const GBitmap frame = compositor_get_app_framebuffer_as_bitmap();
+  if (peek_card_face_update(&s_card_face, &frame)) {
+    layer_mark_dirty(&peek->layout_layer);
+  }
+}
+#endif
+
 void timeline_peek_handle_process_start(void) {
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  s_card_face = (PeekCardFace){};
+  s_card_face_started_ms = pbl_uptime_ms();
+#endif
   timeline_peek_set_visible(true, false /* animated */);
 #if defined(CONFIG_SERVICE_PEEK_WIDGETS) && !defined(CONFIG_SHELL_SDK)
   if (app_manager_is_watchface_running()) {

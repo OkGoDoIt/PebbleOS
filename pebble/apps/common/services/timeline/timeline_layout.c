@@ -279,7 +279,13 @@ static void prv_init_icon(TimelineLayout *timeline_layout, const GRect *icon_fra
   }
 
   GSize icon_size = kino_reel_get_size(icon_reel);
-  const GSize max_icon_size = timeline_resources_get_gsize(icon_res_size);
+  GSize max_icon_size = timeline_resources_get_gsize(icon_res_size);
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  if (timeline_layout->layout_layer.mode == LayoutLayerModePeek) {
+    // Some tiny icons, the messages one among them, are wider than the others and fit the badge
+    max_icon_size.w = 30;
+  }
+#endif
   if (!has_icon_override && ((icon_size.w > max_icon_size.w) || (icon_size.h > max_icon_size.h))) {
     // The icon is too large, use the fallback instead
     kino_reel_destroy(icon_reel);

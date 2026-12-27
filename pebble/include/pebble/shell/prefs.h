@@ -303,6 +303,17 @@ typedef enum QuickViewNotifStyle {
   QuickViewNotifStyleCount,
 } QuickViewNotifStyle;
 
+//! The color of the Quick View card. Only Pebble Round 2 shows Quick View as a card.
+typedef enum QuickViewColor {
+  //! Filled with the watchface's accent color.
+  QuickViewColor_Solid = 0,
+  //! Filled with the watchface's background color, with a line of its accent color along the edge.
+  QuickViewColor_Line = 1,
+  QuickViewColor_Light = 2,
+  QuickViewColor_Dark = 3,
+  QuickViewColorCount,
+} QuickViewColor;
+
 //! Sentinel notif-seconds value: the notification widget stays until dismissed.
 #define QUICK_VIEW_NOTIF_SECONDS_PERSISTENT ((uint16_t)0xFFFF)
 #define QUICK_VIEW_NOTIF_SECONDS_DEFAULT    ((uint16_t)15)
@@ -325,6 +336,8 @@ bool quick_view_prefs_get_apps_enabled(void);
 void quick_view_prefs_set_apps_enabled(bool enabled);
 QuickViewButtonMode quick_view_prefs_get_button_mode(void);
 void quick_view_prefs_set_button_mode(QuickViewButtonMode mode);
+QuickViewColor quick_view_prefs_get_color(void);
+void quick_view_prefs_set_color(QuickViewColor color);
 #endif
 
 bool shell_prefs_can_coredump_on_request(void);
