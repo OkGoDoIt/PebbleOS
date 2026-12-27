@@ -187,7 +187,7 @@ typedef enum {
 #define AUDIO_COMPANION_CAPABILITY_DUAL_MIC_TEST (1u << 9)
 //! The watch can record its second microphone beside the first, for a receiver that asks for it
 //! with AUDIO_COMPANION_RECEIVER_FEATURE_SECOND_MIC.
-#define AUDIO_COMPANION_CAPABILITY_SECOND_MIC (1u << 10)
+#define AUDIO_COMPANION_CAPABILITY_SECOND_MIC (1u << 11)
 
 //! RECEIVER_OPTIONS `features` bits. The options belong to the session and start at zero.
 //! Send WATCH_STATS.
