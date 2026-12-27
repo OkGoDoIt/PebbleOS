@@ -5996,6 +5996,51 @@ PBL_TEST(audio_companion, one_mic_records_when_both_cannot) {
   }
 }
 
+PBL_TEST(audio_companion, second_mic_gives_its_memory_back_without_a_break) {
+  prv_start_recording_both_mics();
+  prv_feed_both_mics(50);
+  const int starts = s_mic_starts;
+  const uint32_t before = s_second_encoded_frames;
+  pbl_test_assert_eq(before, 50);
+
+  audio_companion_spool_test_set_heap_free_bytes(15 * 1024);
+  prv_feed_both_mics(100);
+  pbl_test_assert(!s_second_encoder_exists);
+  pbl_test_assert(s_second_encoded_frames < before + 50);
+  audio_companion_spool_test_set_heap_free_bytes(24 * 1024); // more, but not enough yet
+  const uint32_t without = s_second_encoded_frames;
+  prv_feed_both_mics(100);
+  pbl_test_assert_eq(s_second_encoded_frames, without);
+  audio_companion_spool_test_set_heap_free_bytes(40 * 1024);
+  prv_feed_both_mics(100);
+  pbl_test_assert(s_second_encoded_frames > without);
+
+  // The first microphone was recorded throughout, by a microphone that never stopped
+  pbl_test_assert_eq(s_encoded_frames, 350);
+  pbl_test_assert_eq(s_mic_starts, starts);
+}
+
+PBL_TEST(audio_companion, both_mics_are_tried_again_once_there_is_memory) {
+  audio_companion_spool_test_set_heap_free_bytes(40 * 1024);
+  prv_start_recording_after_boot();
+  prv_send_receiver_options(0x41, TEST_BOTH_MICS_FEATURES, 0);
+  pbl_test_assert_eq(s_mic_channels, 1);
+  const int starts = s_mic_starts;
+  prv_feed_frames(100);
+  pbl_test_assert_eq(s_mic_starts, starts); // not at once: it takes a restart
+  s_uptime_seconds += 601;
+  audio_companion_spool_test_set_heap_free_bytes(30 * 1024);
+  prv_feed_frames(100);
+  pbl_test_assert_eq(s_mic_starts, starts);
+  audio_companion_spool_test_set_heap_free_bytes(60 * 1024);
+  while (s_mic_channels == 1 && s_encoded_frames < 1000) {
+    prv_feed_frames(1);
+  }
+  pbl_test_assert_eq(s_mic_channels, 2);
+  pbl_test_assert_eq(s_mic_starts, starts + 1);
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+}
+
 PBL_TEST(audio_companion, both_mics_come_back_after_dictation) {
   prv_start_recording_both_mics();
   prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);

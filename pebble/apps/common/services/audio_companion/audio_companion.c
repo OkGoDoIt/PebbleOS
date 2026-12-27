@@ -512,8 +512,14 @@ static bool s_holds_speex_ref;
 //! Both microphones' samples, interleaved, while capture runs on both. Owned by
 //! prv_apply_capture(); written by the mic source only while capture runs.
 static int16_t *s_both_mics_buffer;
-//! Capture could not start on both, so it runs on one until it next starts.
+//! Capture could not start on both, so it runs on one until it next starts or it is time to try
+//! again (prv_tend_second_mic_locked).
 static bool s_second_mic_failed;
+static uint32_t s_second_mic_failed_at_s;
+//! The second encoder exists. It is given back while memory is short.
+static bool s_second_encoder_ready;
+//! Frames since prv_tend_second_mic_locked() last looked.
+static uint32_t s_second_mic_frames;
 #endif
 
 //! Frees what recording the second microphone takes. The microphone must be stopped: it writes into
@@ -522,6 +528,7 @@ static void prv_release_second_mic(void) {
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
   pbl_free(s_both_mics_buffer);
   s_both_mics_buffer = NULL;
+  s_second_encoder_ready = false;
   voice_speex_second_deinit();
 #endif
 }
@@ -1596,6 +1603,17 @@ static void prv_sync_mic_hold(void) {
 //! HOLD_SPOOL_BURST_PERCENT, so a hold always ends before the second is given up.
 #define SECOND_MIC_SPOOL_MAX_PERCENT (60)
 
+//! What recording both must leave the watch, looked at once a second. All of the kernel heap that is
+//! free: with the microphone stopped, before both start (they take 29 to 35 KB, one takes 13); while
+//! one records alone, before both are tried again; the least there may be before the second
+//! encoder's 8 KB are given back; and when it may have them again.
+#define SECOND_MIC_CHECK_FRAMES       (50)
+#define SECOND_MIC_START_FREE_BYTES   (44U * 1024U)
+#define SECOND_MIC_RETRY_FREE_BYTES   (36U * 1024U)
+#define SECOND_MIC_LOW_FREE_BYTES     (16U * 1024U)
+#define SECOND_MIC_RECOVER_FREE_BYTES (30U * 1024U)
+#define SECOND_MIC_RETRY_SECONDS      (10 * 60)
+
 //! Whether capture should be running on both microphones and is not, or the other way around. Only
 //! what the receiver asks for changes it; everything that comes and goes leaves the second
 //! microphone's frames out instead (prv_second_mic_fits_locked), without a break in the audio.
@@ -1605,9 +1623,12 @@ static bool prv_capture_wants_other_mics_locked(void) {
 
 //! Starts capture on both microphones. False leaves nothing behind.
 static bool prv_start_both_mics(size_t frame_samples) {
-  if (!voice_speex_second_init()) {
+  const uint32_t free_bytes = audio_companion_spool_heap_free_bytes();
+  if (free_bytes < SECOND_MIC_START_FREE_BYTES || !voice_speex_second_init()) {
+    PBL_LOG_INFO("Audio companion: one microphone, %" PRIu32 " bytes free", free_bytes);
     return false;
   }
+  s_second_encoder_ready = true;
   const size_t samples = frame_samples * MIC_MANAGER_DUAL_MIC_CHANNELS;
   s_both_mics_buffer = pbl_malloc(samples * sizeof(int16_t));
   if (s_both_mics_buffer != NULL &&
@@ -1620,11 +1641,38 @@ static bool prv_start_both_mics(size_t frame_samples) {
   return false;
 }
 
+//! Gives the second encoder's memory back while the watch is short of it, and takes it again later.
+//! The first microphone never stops for it. True when capture runs on one microphone and it is
+//! time to try both: prv_apply_capture() then restarts it.
+static bool prv_tend_second_mic_locked(void) {
+  if (!s_receiver_wants_second_mic || ++s_second_mic_frames < SECOND_MIC_CHECK_FRAMES) {
+    return false;
+  }
+  s_second_mic_frames = 0;
+  const uint32_t free_bytes = audio_companion_spool_heap_free_bytes();
+  if (s_both_mics_buffer == NULL) {
+    if (!s_second_mic_failed || free_bytes < SECOND_MIC_RETRY_FREE_BYTES ||
+        time_get_uptime_seconds() - s_second_mic_failed_at_s < SECOND_MIC_RETRY_SECONDS) {
+      return false;
+    }
+    s_second_mic_failed = false;
+    return true;
+  }
+  if (s_second_encoder_ready && free_bytes < SECOND_MIC_LOW_FREE_BYTES) {
+    s_second_encoder_ready = false;
+    voice_speex_second_deinit();
+    PBL_LOG_INFO("Audio companion: second microphone off, %" PRIu32 " bytes free", free_bytes);
+  } else if (!s_second_encoder_ready && free_bytes >= SECOND_MIC_RECOVER_FREE_BYTES) {
+    s_second_encoder_ready = voice_speex_second_init();
+  }
+  return false;
+}
+
 //! Whether the next frame can carry the second microphone. The first is the recording, so the
 //! second goes in only where it cannot cost the first anything: with the spool in the external RAM
 //! and well short of full, and the watch keeping up.
 static bool prv_second_mic_fits_locked(void) {
-  if (s_both_mics_buffer == NULL || !s_receiver_wants_second_mic || mic_source_is_behind()) {
+  if (!s_second_encoder_ready || !s_receiver_wants_second_mic || mic_source_is_behind()) {
     return false;
   }
   AudioCompanionSpoolStats spool;
@@ -1699,6 +1747,7 @@ static void prv_apply_capture(void) {
         started = prv_start_both_mics(frame_samples);
       }
       s_second_mic_failed = both && !started;
+      s_second_mic_failed_at_s = time_get_uptime_seconds();
 #endif
       if (!started && frame_buffer && frame_samples > 0) {
         started = mic_manager_acquire(MicClientBackground, prv_mic_data_handler, NULL, frame_buffer,
@@ -1774,6 +1823,12 @@ static void prv_apply_pending(void) {
   prv_apply_capture();
   prv_apply_ble_responsiveness();
 }
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+static void prv_retry_second_mic_system_task_cb(void *data) {
+  prv_apply_pending();
+}
+#endif
 
 //! Begin a pause that will become a STREAM_GAP when capture resumes.
 static void prv_begin_gap_pause_locked(uint8_t gap_reason) {
@@ -2658,6 +2713,9 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
     samples = first;
     sample_count = expected_samples;
   }
+  if (prv_tend_second_mic_locked()) {
+    pbl_sys_work_call(prv_retry_second_mic_system_task_cb, NULL);
+  }
 #endif
   if (sample_count != expected_samples) {
     pbl_mutex_unlock(&s_lock);
@@ -3382,7 +3440,7 @@ static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, b
     flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_HOLDING; // held delivery in effect, bursts included
   }
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
-  if (s_owns_mic && s_both_mics_buffer) {
+  if (s_owns_mic && s_second_encoder_ready) {
     flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_SECOND_MIC;
   }
 #endif
@@ -5233,6 +5291,7 @@ void audio_companion_test_reset(void) {
   prv_release_second_mic();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
   s_second_mic_failed = false;
+  s_second_mic_frames = 0;
 #endif
   s_holds_speex_ref = false;
   audio_companion_spool_reset();

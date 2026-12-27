@@ -51,10 +51,9 @@ static unsigned int s_users;
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
 //! The background recording's second microphone. One user, so it is not counted.
 static VoiceSpeexEncoder s_second_encoder = {};
-//! What must be free before the second encoder is made, with the microphone stopped: recording both
-//! takes about 24 KB (this encoder is 8 of it, the microphone's buffers the rest), and the watch
-//! needs some left.
-#define SECOND_ENCODER_MIN_FREE_BYTES  (36U * 1024U)
+//! What must be free before the second encoder is made, 8 KB of it. Its user decides how much more
+//! the watch should have left.
+#define SECOND_ENCODER_MIN_FREE_BYTES  (20U * 1024U)
 #define SECOND_ENCODER_MIN_BLOCK_BYTES (6U * 1024U)
 #endif
 
