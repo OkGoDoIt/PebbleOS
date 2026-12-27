@@ -517,6 +517,33 @@ static const uint8_t s_fx_phone_media_state_short[] = {
   0x30,
 };
 
+// Receiver asks now, and at each change for this session
+static const uint8_t s_fx_presence_request_changes[] = {
+  0x13,
+  0x41,
+  0x01,
+};
+
+// Receiver asks once what the watch has seen of being used
+static const uint8_t s_fx_presence_request_once[] = {
+  0x13,
+  0x40,
+  0x00,
+};
+
+// Receiver asks once more, and for no more changes
+static const uint8_t s_fx_presence_request_stop[] = {
+  0x13,
+  0x42,
+  0x02,
+};
+
+// PRESENCE_REQUEST one byte short of its 3
+static const uint8_t s_fx_presence_request_truncated[] = {
+  0x13,
+  0x41,
+};
+
 // The first two frames of a question, from the press
 static const uint8_t s_fx_ptt_audio_2frames[] = {
   0x84, 0x07, 0x00, 0x00, 0x02, 0x19, 0x00, 0x00, 0xdc, 0x04, 0x65, 0xaa, 0x1f, 0xad, 0x1d, 0x5a,
@@ -1075,6 +1102,37 @@ static const uint8_t s_fx_watch_action_timers_update[] = {
   0x34, 0x12, 0x78, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
+// A watch at rest that was just put on its charger
+static const uint8_t s_fx_watch_presence_charging[] = {
+  0x4e, 0x01, 0x01, 0x05, 0x12, 0x29, 0x58, 0x02, 0x00,
+  0x00, 0xbc, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+// A watch that started moving, a button pressed a minute and a half before, and off the charger for
+// an hour and a half
+static const uint8_t s_fx_watch_presence_moving[] = {
+  0x4e, 0x01, 0x02, 0x06, 0x15, 0x4c, 0x00, 0x00, 0x00,
+  0x00, 0x5f, 0x00, 0x00, 0x00, 0x18, 0x15, 0x00, 0x00,
+};
+
+// A watch that has only begun to look: motion is not known, and nothing has happened yet
+static const uint8_t s_fx_watch_presence_never[] = {
+  0x4e, 0x01, 0x00, 0x00, 0x12, 0x64, 0xff, 0xff, 0xff,
+  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+};
+
+// WATCH_PRESENCE version 1 one byte short of its 18
+static const uint8_t s_fx_watch_presence_truncated[] = {
+  0x4e, 0x01, 0x02, 0x06, 0x15, 0x4c, 0x00, 0x00, 0x00,
+  0x00, 0x5f, 0x00, 0x00, 0x00, 0x18, 0x15, 0x00,
+};
+
+// Bytes appended after the 18 of presence_version 1 are ignored
+static const uint8_t s_fx_watch_presence_v2_appended[] = {
+  0x4e, 0x01, 0x02, 0x06, 0x15, 0x4c, 0x00, 0x00, 0x00, 0x00, 0x5f,
+  0x00, 0x00, 0x00, 0x18, 0x15, 0x00, 0x00, 0xaa, 0xbb, 0xcc,
+};
+
 // WATCH_STATS version 1 one byte short of its 104
 static const uint8_t s_fx_watch_stats_truncated[] = {
   0x4c, 0x01, 0x2b, 0x00, 0x80, 0x51, 0x01, 0x00, 0x10, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x20,
@@ -1215,6 +1273,14 @@ static const ProtocolFixture s_protocol_fixtures[] = {
    s_fx_phone_media_state_playing, 3},
   {"phone_media_state_short", FixtureChannelControlIn, FixtureExpectReject,
    s_fx_phone_media_state_short, 2},
+  {"presence_request_changes", FixtureChannelControlIn, FixtureExpectParse,
+   s_fx_presence_request_changes, 3},
+  {"presence_request_once", FixtureChannelControlIn, FixtureExpectParse, s_fx_presence_request_once,
+   3},
+  {"presence_request_stop", FixtureChannelControlIn, FixtureExpectParse, s_fx_presence_request_stop,
+   3},
+  {"presence_request_truncated", FixtureChannelControlIn, FixtureExpectReject,
+   s_fx_presence_request_truncated, 2},
   {"ptt_audio_2frames", FixtureChannelData, FixtureExpectParse, s_fx_ptt_audio_2frames, 61},
   {"ptt_audio_truncated", FixtureChannelData, FixtureExpectReject, s_fx_ptt_audio_truncated, 32},
   {"ptt_event_cancel_too_short", FixtureChannelControlOut, FixtureExpectParse,
@@ -1368,6 +1434,16 @@ static const ProtocolFixture s_protocol_fixtures[] = {
    s_fx_watch_action_timers_resume, 17},
   {"watch_action_timers_update", FixtureChannelControlIn, FixtureExpectParse,
    s_fx_watch_action_timers_update, 17},
+  {"watch_presence_charging", FixtureChannelControlOut, FixtureExpectParse,
+   s_fx_watch_presence_charging, 18},
+  {"watch_presence_moving", FixtureChannelControlOut, FixtureExpectParse,
+   s_fx_watch_presence_moving, 18},
+  {"watch_presence_never", FixtureChannelControlOut, FixtureExpectParse, s_fx_watch_presence_never,
+   18},
+  {"watch_presence_truncated", FixtureChannelControlOut, FixtureExpectReject,
+   s_fx_watch_presence_truncated, 17},
+  {"watch_presence_v2_appended", FixtureChannelControlOut, FixtureExpectParse,
+   s_fx_watch_presence_v2_appended, 21},
   {"watch_stats_truncated", FixtureChannelControlOut, FixtureExpectReject,
    s_fx_watch_stats_truncated, 103},
   {"watch_stats_v1", FixtureChannelControlOut, FixtureExpectParse, s_fx_watch_stats_v1, 104},
