@@ -263,6 +263,8 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! After a fault restart the spool keeps to the heap for this much uptime. Any failure in the
 //! external RAM's driver restarts the watch; this bounds a loop of them to one an hour.
 #define SPOOL_RAM_AFTER_FAULT_S (60 * 60)
+//! How long after the external RAM refused it is asked again (at the next checkpoint).
+#define SPOOL_RAM_RETRY_S (5 * 60)
 //! Silence suppression: how the watch decides nobody is talking.
 //!
 //! Two properties of the measured statistic, both easy to get wrong:
@@ -738,7 +740,9 @@ static bool s_receiver_places_by_stream_time;
 static bool s_receiver_wants_second_mic;
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
 static bool s_spool_holds_ram;  //!< the spool's chunks are in the external RAM, which we keep on
-static bool s_spool_ram_failed; //!< it would not power on or attach; not asked again this stream
+//! Uptime from which it may be asked again after it would not power on or attach, 0 when it has
+//! not refused. A stream can last for days, so one bad moment must not decide for all of it.
+static uint32_t s_spool_ram_retry_s;
 //! Uptime from which the spool may use the external RAM: 0 after a clean restart,
 //! SPOOL_RAM_AFTER_FAULT_S after a fault restart, never until this boot's reason is known.
 static uint32_t s_spool_ram_from_s = UINT32_MAX;
@@ -1551,6 +1555,7 @@ static bool prv_maybe_alert_loss_locked(void) {
 static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *context);
 static void prv_mic_preempted(void *context);
 static void prv_begin_gap_pause_locked(uint8_t gap_reason);
+static void prv_record_busy_gap_locked(bool last);
 
 //! Record that capture should be running. The mic driver is only touched later, by
 //! prv_apply_capture(), which the caller must invoke once it has dropped s_lock.
@@ -1616,19 +1621,29 @@ static void prv_sync_mic_hold(void) {
 //! What recording both must leave the watch, looked at once a second. All of the kernel heap that
 //! is free: with the microphone stopped, before both start (they take 35 KB, one takes 13); while
 //! one records alone, before both are tried again; the least there may be before the second
-//! encoder's 8 KB are given back; and when it may have them again.
+//! encoder's 8 KB are given back; and when it may have them again, which the Round 2's smaller heap
+//! has to be able to reach with one microphone's worth of it in use.
 #define SECOND_MIC_CHECK_FRAMES       (50)
 #define SECOND_MIC_START_FREE_BYTES   (52U * 1024U)
 #define SECOND_MIC_RETRY_FREE_BYTES   (40U * 1024U)
 #define SECOND_MIC_LOW_FREE_BYTES     (16U * 1024U)
-#define SECOND_MIC_RECOVER_FREE_BYTES (30U * 1024U)
+#define SECOND_MIC_RECOVER_FREE_BYTES (26U * 1024U)
 #define SECOND_MIC_RETRY_SECONDS      (10 * 60)
+//! Where it is never quiet, or quiet is recorded too, the retry comes after this long all the same.
+#define SECOND_MIC_RETRY_ANYWAY_SECONDS (30 * 60)
+
+//! Both are recorded for a receiver that asks, once the spool is in the external RAM. On the heap
+//! the second's frames would only be thrown away, and its 22 KB are what the first waits in there.
+static bool prv_second_mic_wanted_locked(void) {
+  return s_receiver_wants_second_mic && audio_companion_spool_uses_external_region();
+}
 
 //! Whether capture should be running on both microphones and is not, or the other way around. Only
-//! what the receiver asks for changes it; everything that comes and goes leaves the second
-//! microphone's frames out instead (prv_second_mic_fits_locked), without a break in the audio.
+//! what the receiver asks for and where the spool is change it; everything that comes and goes
+//! leaves the second microphone's frames out instead (prv_second_mic_fits_locked), without a break
+//! in the audio.
 static bool prv_capture_wants_other_mics_locked(void) {
-  return (s_receiver_wants_second_mic && !s_second_mic_failed) != (s_both_mics_buffer != NULL);
+  return (prv_second_mic_wanted_locked() && !s_second_mic_failed) != (s_both_mics_buffer != NULL);
 }
 
 //! Starts capture on both microphones. False leaves nothing behind.
@@ -1662,8 +1677,9 @@ static bool prv_restart_would_cut_question_locked(void) {
 
 //! Gives the second encoder's memory back while the watch is short of it, and takes it again later.
 //! The first microphone never stops for it. True when capture has to restart to change what it
-//! records (prv_apply_capture()): a change a question put off, or both to be tried again after they
-//! could not start, which waits for a quiet stretch so that no words are lost to it.
+//! records (prv_apply_capture()): the spool has moved, a question put a change off, or both are to
+//! be tried again after they could not start, which waits for a quiet stretch, within reason, so
+//! that no words are lost to it.
 static bool prv_tend_second_mic_locked(void) {
   if (++s_second_mic_frames < SECOND_MIC_CHECK_FRAMES) {
     return false;
@@ -1672,14 +1688,15 @@ static bool prv_tend_second_mic_locked(void) {
   if (prv_capture_wants_other_mics_locked()) {
     return !prv_restart_would_cut_question_locked();
   }
-  if (!s_receiver_wants_second_mic) {
+  if (!prv_second_mic_wanted_locked()) {
     return false;
   }
   const uint32_t free_bytes = audio_companion_spool_heap_free_bytes();
   if (s_both_mics_buffer == NULL) {
-    if (!s_silence_suppressing || prv_restart_would_cut_question_locked() ||
-        free_bytes < SECOND_MIC_RETRY_FREE_BYTES ||
-        time_get_uptime_seconds() - s_second_mic_failed_at_s < SECOND_MIC_RETRY_SECONDS) {
+    const uint32_t waited_s = time_get_uptime_seconds() - s_second_mic_failed_at_s;
+    if (waited_s <
+            (s_silence_suppressing ? SECOND_MIC_RETRY_SECONDS : SECOND_MIC_RETRY_ANYWAY_SECONDS) ||
+        prv_restart_would_cut_question_locked() || free_bytes < SECOND_MIC_RETRY_FREE_BYTES) {
       return false;
     }
     s_second_mic_failed = false;
@@ -1790,7 +1807,7 @@ static void prv_apply_capture(void) {
       const size_t frame_samples = voice_speex_get_frame_size();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
       pbl_mutex_lock(&s_lock, PBL_FOREVER);
-      const bool both = s_receiver_wants_second_mic;
+      const bool both = prv_second_mic_wanted_locked();
       pbl_mutex_unlock(&s_lock);
       if (both && frame_buffer && frame_samples > 0) {
         started = prv_start_both_mics(frame_samples);
@@ -1882,6 +1899,10 @@ static void prv_retry_second_mic_system_task_cb(void *data) {
 //! Begin a pause that will become a STREAM_GAP when capture resumes.
 static void prv_begin_gap_pause_locked(uint8_t gap_reason) {
   if (s_pending_resume_gap_reason == 0) {
+    // Said now, or it would be placed where the recording resumes, which may be hours on.
+    if (s_stream_active) {
+      prv_record_busy_gap_locked(true);
+    }
     s_pending_resume_gap_reason = gap_reason;
   }
 }
@@ -3624,12 +3645,15 @@ bool audio_companion_send_watch_presence(const AudioCompanionWatchPresenceMsg *m
 //! night with the microphone off; audio nobody has confirmed keeps it powered until then.
 static void prv_update_spool_backing_locked(void) {
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
-  const bool want = s_stream_active && s_capture_wanted && !s_spool_ram_failed &&
-                    s_receiver_places_by_stream_time &&
-                    time_get_uptime_seconds() >= s_spool_ram_from_s;
+  const uint32_t now_s = time_get_uptime_seconds();
+  const bool want = s_stream_active && s_capture_wanted && s_receiver_places_by_stream_time &&
+                    now_s >= s_spool_ram_from_s;
   if (want && !s_spool_holds_ram) {
+    if (now_s < s_spool_ram_retry_s) {
+      return;
+    }
+    s_spool_ram_retry_s = now_s + SPOOL_RAM_RETRY_S;
     if (pbl_ram_get(EXTRAM) != 0) {
-      s_spool_ram_failed = true;
       PBL_LOG_WRN("Audio companion: the external RAM did not power on; spooling on the heap");
       return;
     }
@@ -3641,10 +3665,10 @@ static void prv_update_spool_backing_locked(void) {
             (void *)(base + AUDIO_COMPANION_EXTRAM_SPOOL_OFFSET),
             AUDIO_COMPANION_EXTRAM_SPOOL_BYTES)) {
       s_spool_holds_ram = true;
+      s_spool_ram_retry_s = 0;
       PBL_LOG_DBG("Audio companion: spool in the external RAM");
     } else {
       pbl_ram_put(EXTRAM);
-      s_spool_ram_failed = true;
       PBL_LOG_WRN("Audio companion: the spool could not use the external RAM");
     }
   } else if (!want && s_spool_holds_ram) {
@@ -3868,7 +3892,7 @@ static void prv_begin_stream_locked(void) {
   prv_reset_silence_suppression_locked();
   audio_companion_spool_reset();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
-  s_spool_ram_failed = false; // a new stream asks the external RAM again
+  s_spool_ram_retry_s = 0; // a new stream asks the external RAM again
 #endif
   s_stream_active = true;
   s_need_stream_start = true;
@@ -4299,6 +4323,8 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
                                          AUDIO_COMPANION_RECEIVER_ID_BYTES) == 0) {
         audio_companion_auth_forget_receiver();
         s_moments_count = 0;
+        s_receiver_places_by_stream_time = false; // the next receiver speaks for itself
+        s_receiver_wants_second_mic = false;
         prv_end_stream_locked(AudioCompanionStopReasonPolicy);
         s_session.authorized = false;
         prv_clear_receiver_options_locked();
@@ -5430,7 +5456,7 @@ void audio_companion_test_reset(void) {
     pbl_ram_put(EXTRAM);
   }
   s_spool_holds_ram = false;
-  s_spool_ram_failed = false;
+  s_spool_ram_retry_s = 0;
   s_spool_ram_from_s = UINT32_MAX;
 #endif
   s_receiver_gone_count = 0;
