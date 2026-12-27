@@ -6,6 +6,7 @@
 #include <pbl/kernel/time.h>
 #include <pbl/kernel/types.h>
 #include <pbl/logging/logging.h>
+#include <pbl/util/hash.h>
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
 
@@ -14,6 +15,7 @@
 #include <pebble/core/event_loop.h>
 #include <pebble/services/imaging.h>
 #include <pebble/services/music_internal.h>
+#include <pebble/shell/prefs.h>
 #include <sys/types.h>
 
 PBL_LOG_MODULE_DEFINE(service_music, CONFIG_SERVICE_MUSIC_LOG_LEVEL);
@@ -27,6 +29,14 @@ PBL_LOG_MODULE_DEFINE(service_music, CONFIG_SERVICE_MUSIC_LOG_LEVEL);
 //! it is ignored.
 
 #define MUSIC_NORMAL_PLAYBACK_RATE_PERCENT ((int32_t)100)
+
+//! How long the small cover of the previous track stands in for the next one.
+#define MUSIC_COVER_LINGER_MS (3 * PBL_MSEC_PER_SEC)
+#define MUSIC_COVER_COLORS    (16)
+//! How often a cover is asked for before giving up on the track.
+#define MUSIC_COVER_REQUESTS (3)
+//! Sets the tokens of covers apart from those of the Music app's art.
+#define MUSIC_COVER_TOKEN_BIT (0x80)
 
 //! Cache of the most recently received now playing data. Note that this is read and written from
 //! multiple threads, so access is protected by the mutex member.
@@ -94,6 +104,16 @@ struct MusicServiceContext {
   //! that arrives after a track change. @see music_get_now_playing_generation
   uint8_t now_playing_generation;
 
+  //! The small cover, a copy so that it doesn't break up the scratch heap for as long as it stays.
+  struct {
+    GBitmap *bitmap;
+    uint32_t track_id;           //!< Track the cover is of.
+    uint32_t requested_track_id; //!< Track last asked for, 0 for none.
+    uint8_t token;               //!< Token of that request.
+    uint8_t requests_left;       //!< How often it may still be asked for.
+  } cover;
+  uint64_t track_changed_ms;
+
   bool now_playing_event_pending;
   bool pos_event_pending;
 } s_music_ctx;
@@ -101,9 +121,15 @@ struct MusicServiceContext {
 static void prv_free_album_art_locked(void);
 static void prv_retire_album_art_locked(void);
 static void prv_put_album_art_updated_event(void);
+static bool prv_handle_cover(const GBitmap *bitmap, uint8_t token);
 
 // Album art arrives via the generic image-fetch service; store it against the requesting token.
 static void prv_imaging_album_art_received(uint8_t token, GBitmap *bitmap) {
+  if (prv_handle_cover(bitmap, token)) {
+    imaging_image_destroy(bitmap);
+    prv_put_album_art_updated_event();
+    return;
+  }
   music_set_album_art(bitmap, token);
 }
 
@@ -278,6 +304,8 @@ bool music_set_connected_server(const MusicServerImplementation *implementation,
     // now_playing no longer drops art on a track change (see music_update_now_playing), so clear it
     // explicitly here: a connect/disconnect must not leave the previous session's art on screen.
     prv_free_album_art_locked();
+    // The phone may have the cover now
+    s_music_ctx.cover.requested_track_id = 0;
     music_update_now_playing(nullptr, 0, nullptr, 0, nullptr, 0);
     music_update_track_duration(0);
     const MusicPlayerStateUpdate state = {
@@ -325,6 +353,7 @@ void music_update_now_playing(const char *title, size_t title_length, const char
                              prv_str_differs(s_music_ctx.album, album, album_length);
   if (track_changed) {
     s_music_ctx.now_playing_generation++;
+    s_music_ctx.track_changed_ms = pbl_uptime_ms();
   }
 
   copy_and_truncate(s_music_ctx.title, title, title_length);
@@ -361,6 +390,7 @@ static void prv_update_track_field(const char *value, size_t value_length, char 
   const bool track_changed = prv_str_differs(field, value, value_length);
   if (track_changed) {
     s_music_ctx.now_playing_generation++;
+    s_music_ctx.track_changed_ms = pbl_uptime_ms();
   }
   copy_and_truncate(field, value, value_length);
   const bool recalled = track_changed && prv_recall_album_art_locked();
@@ -732,6 +762,98 @@ const GBitmap *music_album_art_lock(void) {
 }
 
 void music_album_art_unlock(void) {
+  pbl_mutex_unlock(&s_music_ctx.mutex);
+}
+
+//! Identifies the current track, 0 if its title is unknown. Caller must hold the mutex.
+static uint32_t prv_get_track_id_locked(void) {
+  if (s_music_ctx.title[0] == '\0') {
+    return 0;
+  }
+  const uint32_t ids[] = {
+    hash((const uint8_t *)s_music_ctx.title, strlen(s_music_ctx.title)),
+    hash((const uint8_t *)s_music_ctx.artist, strlen(s_music_ctx.artist)),
+    hash((const uint8_t *)s_music_ctx.album, strlen(s_music_ctx.album)),
+  };
+  return hash((const uint8_t *)ids, sizeof(ids)) ?: 1;
+}
+
+static bool prv_is_cover(const GBitmap *bitmap) {
+  return bitmap && (bitmap->bounds.size.w <= MUSIC_COVER_SIZE) &&
+         (bitmap->bounds.size.h <= MUSIC_COVER_SIZE) &&
+         (bitmap->info.format == GBitmapFormat4BitPalette);
+}
+
+//! Handles the answer to a request for a small cover, keeping a copy of the image.
+//! @return false if it answers another request.
+static bool prv_handle_cover(const GBitmap *bitmap, uint8_t token) {
+  pbl_mutex_lock(&s_music_ctx.mutex, PBL_FOREVER);
+  const bool is_answer =
+      (s_music_ctx.cover.requested_track_id != 0) && (s_music_ctx.cover.token == token);
+  if (is_answer) {
+    // Also when there is none, so that the one of the previous track goes
+    pbl_free(s_music_ctx.cover.bitmap);
+    s_music_ctx.cover.bitmap = nullptr;
+    if (prv_is_cover(bitmap)) {
+      const size_t palette_size = MUSIC_COVER_COLORS * sizeof(*bitmap->palette);
+      const size_t data_size = bitmap->row_size_bytes * bitmap->bounds.size.h;
+      GBitmap *cover = pbl_malloc(sizeof(GBitmap) + palette_size + data_size);
+      if (cover) {
+        *cover = *bitmap;
+        cover->palette = (GColor *)(cover + 1);
+        cover->addr = (uint8_t *)cover->palette + palette_size;
+        memcpy(cover->palette, bitmap->palette, palette_size);
+        memcpy(cover->addr, bitmap->addr, data_size);
+        s_music_ctx.cover.bitmap = cover;
+        s_music_ctx.cover.track_id = s_music_ctx.cover.requested_track_id;
+      }
+    } else {
+      s_music_ctx.cover.requests_left = 0;
+    }
+  }
+  pbl_mutex_unlock(&s_music_ctx.mutex);
+  return is_answer;
+}
+
+bool music_cover_request(void) {
+  if (!shell_prefs_get_music_show_album_art() ||
+      !imaging_is_type_supported(ImagingImageTypeAlbumArt)) {
+    return false;
+  }
+  char title[MUSIC_BUFFER_LENGTH];
+  char artist[MUSIC_BUFFER_LENGTH];
+  pbl_mutex_lock(&s_music_ctx.mutex, PBL_FOREVER);
+  const uint32_t track_id = prv_get_track_id_locked();
+  if (track_id != s_music_ctx.cover.requested_track_id) {
+    s_music_ctx.cover.requested_track_id = track_id;
+    s_music_ctx.cover.token = s_music_ctx.now_playing_generation ^ MUSIC_COVER_TOKEN_BIT;
+    s_music_ctx.cover.requests_left = MUSIC_COVER_REQUESTS;
+  }
+  const bool has_cover = s_music_ctx.cover.bitmap && (track_id == s_music_ctx.cover.track_id);
+  const bool is_needed = track_id && !has_cover && (s_music_ctx.cover.requests_left > 0);
+  const uint8_t token = s_music_ctx.cover.token;
+  if (is_needed) {
+    s_music_ctx.cover.requests_left--;
+    strcpy(title, s_music_ctx.title);
+    strcpy(artist, s_music_ctx.artist);
+  }
+  pbl_mutex_unlock(&s_music_ctx.mutex);
+  if (is_needed) {
+    imaging_request_album_art(token, ImagingFormat4BitPalette, MUSIC_COVER_SIZE, MUSIC_COVER_SIZE,
+                              title, artist);
+  }
+  return is_needed;
+}
+
+const GBitmap *music_cover_lock(void) {
+  pbl_mutex_lock(&s_music_ctx.mutex, PBL_FOREVER);
+  const bool is_current = (s_music_ctx.cover.track_id == prv_get_track_id_locked());
+  const bool is_changing = (pbl_uptime_ms() - s_music_ctx.track_changed_ms) < MUSIC_COVER_LINGER_MS;
+  const bool is_shown = shell_prefs_get_music_show_album_art() && (is_current || is_changing);
+  return is_shown ? s_music_ctx.cover.bitmap : nullptr;
+}
+
+void music_cover_unlock(void) {
   pbl_mutex_unlock(&s_music_ctx.mutex);
 }
 

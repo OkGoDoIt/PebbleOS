@@ -7,7 +7,9 @@
 #include <string.h>
 
 #include <pbl_test.h>
+#include <pebble/applib/graphics/gtypes.h>
 #include <pebble/core/event_loop.h>
+#include <pebble/services/imaging.h>
 
 // Stubs & Fakes
 ///////////////////////////////////////////////////////////
@@ -15,11 +17,65 @@
 #include "fake_rtc.h"
 #include "stubs_app_install_manager.h"
 #include "stubs_app_manager.h"
-#include "stubs_imaging.h"
 #include "stubs_logging.h"
 #include "stubs_pbl_malloc.h"
 
 void ams_music_disconnect(void) {
+}
+
+static uint64_t s_uptime_ms;
+
+uint64_t pbl_uptime_ms(void) {
+  return s_uptime_ms;
+}
+
+static ImagingReceivedHandler s_received_handler;
+static ImagingWillReceiveHandler s_will_receive_handler;
+
+void imaging_register_handler(ImagingImageType image_type, ImagingReceivedHandler handler) {
+  s_received_handler = handler;
+}
+
+void imaging_register_transfer_handlers(ImagingImageType image_type,
+                                        ImagingWillReceiveHandler will_receive,
+                                        ImagingTransferFailedHandler transfer_failed) {
+  s_will_receive_handler = will_receive;
+}
+
+static bool s_phone_has_art;
+
+bool imaging_is_type_supported(ImagingImageType image_type) {
+  return s_phone_has_art;
+}
+
+static struct {
+  int count;
+  uint8_t token;
+  uint16_t size;
+  char title[MUSIC_BUFFER_LENGTH];
+} s_art_request;
+
+bool imaging_request_album_art(uint8_t token, ImagingFormat format, uint16_t width, uint16_t height,
+                               const char *title, const char *artist) {
+  s_art_request.count++;
+  s_art_request.token = token;
+  s_art_request.size = width;
+  strcpy(s_art_request.title, title);
+  return true;
+}
+
+static int s_destroyed_images;
+
+void imaging_image_destroy(GBitmap *bitmap) {
+  if (bitmap) {
+    s_destroyed_images++;
+  }
+}
+
+static bool s_show_album_art;
+
+bool shell_prefs_get_music_show_album_art(void) {
+  return s_show_album_art;
 }
 
 // Main stands in for itself: the last change posted to it waits here until a test delivers it.
@@ -229,4 +285,135 @@ PBL_TEST(music_service, track_field_events_coalesce_until_taken) {
   in_flight.callback(in_flight.datum);
   prv_set_album("Cold Feet");
   prv_assert_posted(PebbleMediaEventTypeNowPlayingChanged);
+}
+
+// The small cover
+///////////////////////////////////////////////////////////
+
+static void prv_receive_image(uint8_t token, int16_t size) {
+  static uint8_t s_pixels[260 * 130];
+  static GColor s_palette[16];
+  s_palette[1] = GColorRed;
+  GBitmap image = {
+    .addr = s_pixels,
+    .row_size_bytes = (size + 1) / 2,
+    .info.format = GBitmapFormat4BitPalette,
+    .info.version = GBITMAP_VERSION_CURRENT,
+    .bounds = GRect(0, 0, size, size),
+    .palette = s_palette,
+  };
+  s_received_handler(token, &image);
+  // The service keeps none of the image
+  s_palette[1] = GColorClear;
+}
+
+static bool prv_has_cover(void) {
+  const GBitmap *cover = music_cover_lock();
+  const bool has_cover = cover && gcolor_equal(cover->palette[1], GColorRed);
+  music_cover_unlock();
+  return has_cover;
+}
+
+PBL_TEST(music_service, cover_is_asked_for_once_per_track) {
+  s_art_request.count = 0;
+  prv_set_now_playing("Title A", "Artist A", "Album A");
+  s_uptime_ms += 4 * PBL_MSEC_PER_SEC;
+
+  // Not without a phone that has it, or against the setting
+  s_phone_has_art = false;
+  s_show_album_art = true;
+  music_cover_request();
+  s_phone_has_art = true;
+  s_show_album_art = false;
+  music_cover_request();
+  pbl_test_assert_eq(s_art_request.count, 0);
+
+  s_show_album_art = true;
+  pbl_test_assert(music_cover_request());
+  pbl_test_assert_eq(s_art_request.count, 1);
+  pbl_test_assert_eq(s_art_request.size, MUSIC_COVER_SIZE);
+  pbl_test_assert_str_eq(s_art_request.title, "Title A");
+  pbl_test_assert(!prv_has_cover());
+
+  s_destroyed_images = 0;
+  prv_receive_image(s_art_request.token, MUSIC_COVER_SIZE);
+  prv_assert_posted(PebbleMediaEventTypeAlbumArtUpdated);
+  pbl_test_assert_eq(s_destroyed_images, 1);
+  pbl_test_assert(prv_has_cover());
+  pbl_test_assert(!music_cover_request());
+  pbl_test_assert_eq(s_art_request.count, 1);
+
+  s_show_album_art = false;
+  pbl_test_assert(!prv_has_cover());
+}
+
+PBL_TEST(music_service, cover_is_asked_for_again_when_the_answer_is_lost) {
+  s_phone_has_art = true;
+  s_show_album_art = true;
+  prv_set_now_playing("Title F", "Artist F", "Album F");
+  s_art_request.count = 0;
+  while (music_cover_request()) {
+    pbl_test_assert(s_art_request.count < 10);
+  }
+  pbl_test_assert_eq(s_art_request.count, 3);
+
+  // A late answer still counts
+  prv_receive_image(s_art_request.token, MUSIC_COVER_SIZE);
+  pbl_test_assert(prv_has_cover());
+}
+
+PBL_TEST(music_service, no_cover_takes_the_previous_one_away) {
+  s_phone_has_art = true;
+  s_show_album_art = true;
+  prv_set_now_playing("Title G", "Artist G", "Album G");
+  music_cover_request();
+  prv_receive_image(s_art_request.token, MUSIC_COVER_SIZE);
+
+  prv_set_now_playing("Title H", "Artist H", "Album H");
+  music_cover_request();
+  pbl_test_assert(prv_has_cover());
+  prv_clear_posted();
+  s_received_handler(s_art_request.token, nullptr);
+  prv_assert_posted(PebbleMediaEventTypeAlbumArtUpdated);
+  pbl_test_assert(!prv_has_cover());
+  pbl_test_assert(!music_cover_request());
+}
+
+PBL_TEST(music_service, cover_of_the_previous_track_lingers) {
+  s_phone_has_art = true;
+  s_show_album_art = true;
+  prv_set_now_playing("Title C", "Artist C", "Album C");
+  music_cover_request();
+  prv_receive_image(s_art_request.token, MUSIC_COVER_SIZE);
+
+  prv_set_now_playing("Title D", "Artist D", "Album D");
+  pbl_test_assert(prv_has_cover());
+  s_uptime_ms += 4 * PBL_MSEC_PER_SEC;
+  pbl_test_assert(!prv_has_cover());
+}
+
+static GBitmap s_full_art;
+
+PBL_TEST(music_service, album_art_of_the_music_app_is_no_cover) {
+  s_phone_has_art = true;
+  s_show_album_art = true;
+  prv_set_now_playing("Title E", "Artist E", "Album E");
+  s_uptime_ms += 4 * PBL_MSEC_PER_SEC;
+  music_cover_request();
+
+  // Nothing uses the full size art, so it is dropped
+  const uint8_t token = music_get_now_playing_generation();
+  pbl_test_assert(s_art_request.token != token);
+  prv_receive_image(token, 260);
+  pbl_test_assert(!prv_has_cover());
+
+  // The cover leaves the art of the Music app alone
+  music_album_art_retain();
+  music_set_album_art(&s_full_art, token);
+  s_will_receive_handler(s_art_request.token);
+  prv_receive_image(s_art_request.token, MUSIC_COVER_SIZE);
+  pbl_test_assert(prv_has_cover());
+  pbl_test_assert(music_album_art_lock() == &s_full_art);
+  music_album_art_unlock();
+  music_album_art_release();
 }

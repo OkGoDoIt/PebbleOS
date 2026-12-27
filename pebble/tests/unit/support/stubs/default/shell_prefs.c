@@ -115,3 +115,7 @@ void PBL_WEAK display_orientation_set_left(bool left) {
   s_display_orientation_left = left;
 }
 #endif
+
+bool PBL_WEAK shell_prefs_get_music_show_album_art(void) {
+  return false;
+}

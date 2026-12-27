@@ -351,4 +351,31 @@ const struct GBitmap *music_album_art_lock(void);
 /** @brief Release the album art borrowed with music_album_art_lock(). */
 void music_album_art_unlock(void);
 
+/** @brief Width and height of the small cover. */
+#define MUSIC_COVER_SIZE (41)
+
+/**
+ * @brief Ask the phone for a small cover of the current track.
+ *
+ * Only if album art is on, the phone may have it, and it is not here yet. A
+ * @c PebbleMediaEventTypeAlbumArtUpdated event tells when the phone has answered.
+ *
+ * @return true if it was asked for. Call again after a while in case the answer got lost; the
+ *         phone is asked a few times per track at most.
+ */
+bool music_cover_request(void);
+
+/**
+ * @brief Borrow the small cover for drawing.
+ *
+ * Like music_album_art_lock(), but independent of the album art the Music app uses. The cover of
+ * the previous track is kept for a moment, while the one of the current track is on its way.
+ *
+ * @return Cover owned by the service, or NULL if there is none.
+ */
+const struct GBitmap *music_cover_lock(void);
+
+/** @brief Release the cover borrowed with music_cover_lock(). */
+void music_cover_unlock(void);
+
 /** @} */
