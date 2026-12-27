@@ -3614,20 +3614,17 @@ bool audio_companion_send_watch_presence(const AudioCompanionWatchPresenceMsg *m
   return settled;
 }
 
-//! Moves an EMPTY spool between the kernel heap and the external RAM. In the external RAM it
-//! holds an hour instead of seconds, so audio can be held for bursts and a receiver that is out of
-//! reach for a while loses nothing. It goes there only while capture runs and the receiver places
-//! audio by STREAM_TIME (one that places it by arrival would file minutes of waiting audio at the
-//! wrong time), and not in the first hour after a fault restart. It comes back as soon as a paused
-//! capture's audio has been confirmed, so the memory is not kept powered through a night with the
-//! microphone off; audio nobody has confirmed keeps it powered until then.
+//! Moves the spool between the kernel heap and the external RAM. In the external RAM it holds an
+//! hour instead of seconds, so audio can be held for bursts and a receiver that is out of reach for
+//! a while loses nothing, and the second microphone has room. It goes there, with what it holds,
+//! as soon as it may: while someone talks it is never empty, and waiting for that would leave the
+//! next dropped link with seconds of room. It goes there only while capture runs and the receiver
+//! places audio by STREAM_TIME (one that places it by arrival would file minutes of waiting audio
+//! at the wrong time), and not in the first hour after a fault restart. It comes back, empty, as
+//! soon as a paused capture's audio has been confirmed, so the memory is not kept powered through a
+//! night with the microphone off; audio nobody has confirmed keeps it powered until then.
 static void prv_update_spool_backing_locked(void) {
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
-  AudioCompanionSpoolStats spool;
-  audio_companion_spool_get_stats(&spool);
-  if (spool.frames_queued != 0) {
-    return; // what it holds cannot move
-  }
   const bool want = s_stream_active && s_capture_wanted && !s_spool_ram_failed &&
                     s_receiver_places_by_stream_time &&
                     time_get_uptime_seconds() >= s_spool_ram_from_s;
@@ -3652,7 +3649,7 @@ static void prv_update_spool_backing_locked(void) {
       PBL_LOG_WRN("Audio companion: the spool could not use the external RAM");
     }
   } else if (!want && s_spool_holds_ram) {
-    if (audio_companion_spool_set_external_region(NULL, 0)) {
+    if (audio_companion_spool_set_external_region(NULL, 0)) { // refused while it holds audio
       pbl_ram_put(EXTRAM);
       s_spool_holds_ram = false;
       PBL_LOG_DBG("Audio companion: spool back on the heap");

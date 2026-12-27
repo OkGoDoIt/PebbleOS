@@ -4,6 +4,7 @@
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/logging/logging.h>
+#include <pbl/util/math.h>
 
 #include <pebble/services/audio_companion/spool.h>
 #include <pebble/services/audio_companion_private.h>
@@ -120,8 +121,10 @@ static bool prv_external(void) {
   return s_ext_chunks != NULL;
 }
 
+//! Goes by the chunk, not by where the spool is now: a move reads heap chunks while it writes
+//! external ones.
 static uint8_t *prv_chunk_data(const SpoolChunk *chunk) {
-  if (prv_external()) {
+  if (prv_external() && chunk >= s_ext_chunks && chunk < s_ext_chunks + s_ext_slot_count) {
     return s_region + (size_t)(chunk - s_ext_chunks) * EXT_CHUNK_BYTES;
   }
   return (uint8_t *)(chunk + 1);
@@ -656,8 +659,68 @@ void audio_companion_spool_reset(void) {
   s_high_water_bytes = 0;
 }
 
+//! Frames copied out of the heap chunks into external ones that are not in use yet.
+typedef struct {
+  SpoolChunk *drain_chunk;
+  SpoolCursor drain;
+  uint32_t chunks;
+} SpoolMove;
+
+//! Copy every retained record into `region`, packed from its start, and find the drain cursor's
+//! place there. The heap chunks stay in use, so a refusal changes nothing. A record that fails its
+//! check is discarded and reported as it would be by any other walk.
+static bool prv_copy_to_region(SpoolChunk *chunks, uint32_t slots, uint8_t *region,
+                               SpoolMove *move) {
+  uint32_t copied = 0;
+  uint32_t slot = 0;
+  SpoolCursor end = {0};
+  SpoolCursor cur = s_trim;
+  for (SpoolChunk *from = s_head; from; from = from->next, cur = (SpoolCursor){0}) {
+    while (cur.index < from->records) {
+      SpoolRecordHeader header;
+      if (!prv_read_record(from, &cur, &header)) {
+        prv_discard_from(from, &cur);
+        break;
+      }
+      const size_t bytes = sizeof(header) + header.length;
+      if (chunks[slot].used + bytes > EXT_CHUNK_BYTES) {
+        if (++slot == slots) {
+          return false;
+        }
+        end = (SpoolCursor){0};
+      }
+      SpoolChunk *to = &chunks[slot];
+      if (!move->drain_chunk && copied == s_frames_queued - s_frames_unsent) {
+        move->drain_chunk = to;
+        move->drain = end;
+      }
+      memcpy(region + (size_t)slot * EXT_CHUNK_BYTES + to->used, prv_chunk_data(from) + cur.offset,
+             bytes);
+      if (to->records == 0) {
+        to->first_sequence = header.sequence;
+        to->first_sample_index = header.sample_index;
+      }
+      to->last_sequence = header.sequence;
+      to->used += bytes;
+      to->records++;
+      copied++;
+      prv_cursor_advance(&end, &header);
+      prv_cursor_advance(&cur, &header);
+    }
+  }
+  if (copied == 0) {
+    return true;
+  }
+  if (!move->drain_chunk) { // everything has been sent
+    move->drain_chunk = &chunks[slot];
+    move->drain = end;
+  }
+  move->chunks = slot + 1;
+  return true;
+}
+
 bool audio_companion_spool_set_external_region(void *base, size_t bytes) {
-  if (s_frames_queued != 0) {
+  if (s_frames_queued != 0 && (prv_external() || !base || bytes == 0)) {
     return false;
   }
   if (!base || bytes == 0) {
@@ -673,15 +736,30 @@ bool audio_companion_spool_set_external_region(void *base, size_t bytes) {
     PBL_LOG_WRN("Audio companion spool: no heap for %u external chunks", (unsigned)slots);
     return false;
   }
+  for (size_t i = 0; i < slots; i++) {
+    chunks[i] = (SpoolChunk){.next = (i + 1 < slots) ? &chunks[i + 1] : NULL};
+  }
+  SpoolMove move = {0};
+  if (s_frames_queued != 0 && !prv_copy_to_region(chunks, slots, base, &move)) {
+    pbl_free(chunks);
+    return false;
+  }
   prv_detach();
   s_ext_chunks = chunks;
   s_ext_slot_count = slots;
   s_region = base;
-  for (size_t i = 0; i < slots; i++) {
-    chunks[i] = (SpoolChunk){.next = (i + 1 < slots) ? &chunks[i + 1] : NULL};
+  s_ext_free = (move.chunks < slots) ? &chunks[move.chunks] : NULL;
+  if (move.chunks > 0) {
+    s_head = &chunks[0];
+    s_tail = &chunks[move.chunks - 1];
+    s_tail->next = NULL;
+    s_drain_chunk = move.drain_chunk;
+    s_drain = move.drain;
+    s_current_bytes = move.chunks * EXT_CHUNK_BYTES;
+    s_high_water_bytes = PBL_MAX(s_high_water_bytes, s_current_bytes);
   }
-  s_ext_free = &chunks[0];
-  PBL_LOG_DBG("Audio companion spool: external region of %u chunks", (unsigned)slots);
+  PBL_LOG_DBG("Audio companion spool: external region of %u chunks, %u frames moved",
+              (unsigned)slots, (unsigned)s_frames_queued);
   return true;
 }
 

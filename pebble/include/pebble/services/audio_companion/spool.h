@@ -88,9 +88,10 @@ void audio_companion_spool_deinit(void);
 //! chunks. An attached external region stays attached.
 void audio_companion_spool_reset(void);
 
-//! Keep chunk data in [base, base + bytes), or go back to the kernel heap with NULL/0. Allowed
-//! only while no frames are queued (any empty chunk is released); pending gaps and counters are
-//! left as they are. Attaching needs room for two external chunks and one kernel-heap allocation
+//! Keep chunk data in [base, base + bytes), or go back to the kernel heap with NULL/0. Frames on
+//! the heap move to the region with it, sent and unsent alike; what the region holds never moves,
+//! so going back is allowed only while no frames are queued. Pending gaps and counters are left as
+//! they are. Attaching needs room for two external chunks and one kernel-heap allocation
 //! for the bookkeeping. Returns false, changing nothing, when refused.
 bool audio_companion_spool_set_external_region(void *base, size_t bytes);
 bool audio_companion_spool_uses_external_region(void);

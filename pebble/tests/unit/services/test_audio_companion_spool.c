@@ -610,10 +610,7 @@ PBL_TEST(audio_companion_spool, external_attach_and_detach_rules) {
   pbl_test_assert(!prv_stats().external);
   pbl_test_assert_eq(prv_stats().capacity_bytes, SPOOL_CEILING_BYTES);
 
-  // Not while frames are queued, in either direction.
   prv_push_one(0);
-  pbl_test_assert(!audio_companion_spool_set_external_region(s_region, sizeof(s_region)));
-  pbl_test_assert(!audio_companion_spool_uses_external_region());
 
   // Sent and checkpointed: the heap keeps an empty tail chunk, which the switch releases.
   prv_drain_all();
@@ -657,6 +654,90 @@ PBL_TEST(audio_companion_spool, external_attach_and_detach_rules) {
   // Still works on the heap afterwards.
   prv_push_range(10, 3);
   pbl_test_assert_eq(prv_drain_all(), 3);
+}
+
+PBL_TEST(audio_companion_spool, what_the_heap_holds_moves_to_the_region) {
+  // Wherever the checkpoint and the last sent frame are: inside a chunk, at the edge between two
+  // heap chunks or two external ones, nothing sent yet, and everything sent.
+  static const struct {
+    uint32_t confirmed;
+    uint32_t sent;
+  } cases[] = {
+    {0, 0},
+    {0, 7},
+    {100, 300},
+    {FRAMES_PER_CHUNK, 2 * FRAMES_PER_CHUNK},
+    {0, EXT_FRAMES_PER_CHUNK},
+    {70, 70 + EXT_FRAMES_PER_CHUNK},
+    {300, 700},
+    {699, 700},
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    const uint32_t confirmed = cases[i].confirmed;
+    const uint32_t sent = cases[i].sent;
+    audio_companion_spool_init();
+    prv_push_range(0, 700);
+    if (sent > 0) {
+      audio_companion_spool_mark_sent_through(sent - 1);
+    }
+    if (confirmed > 0) {
+      audio_companion_spool_trim_through(confirmed - 1);
+    }
+    const AudioCompanionSpoolStats before = prv_stats();
+    prv_attach();
+    const AudioCompanionSpoolStats after = prv_stats();
+    pbl_test_assert_eq(after.frames_queued, before.frames_queued);
+    pbl_test_assert_eq(after.frames_pending_send, 700 - sent);
+    pbl_test_assert_eq(after.pushed_frames, before.pushed_frames);
+    pbl_test_assert_eq(after.current_bytes, (700 - confirmed + EXT_FRAMES_PER_CHUNK - 1) /
+                                                EXT_FRAMES_PER_CHUNK * EXT_CHUNK_BYTES);
+
+    // It goes on where it was, with what is captured from now on behind it.
+    prv_push_range(700, 600);
+    pbl_test_assert_eq(prv_drain_all(), 1300 - sent);
+    prv_assert_delivered(0, sent, 1300 - sent);
+    // And everything not confirmed can still be sent again.
+    audio_companion_spool_rewind_unsent();
+    pbl_test_assert_eq(prv_drain_all(), 1300 - confirmed);
+    prv_assert_delivered(0, confirmed, 1300 - confirmed);
+    audio_companion_spool_trim_through(1299);
+    pbl_test_assert_eq(prv_stats().frames_queued, 0);
+    pbl_test_assert_eq(prv_stats().check_failures, 0);
+    pbl_test_assert(!audio_companion_spool_has_pending_gap());
+    pbl_test_assert(audio_companion_spool_set_external_region(NULL, 0));
+  }
+}
+
+PBL_TEST(audio_companion_spool, a_bad_record_does_not_move) {
+  prv_push_range(0, 3 * FRAMES_PER_CHUNK);
+  audio_companion_spool_mark_sent_through(9);
+  prv_flip_payload(prv_heap_record(1, 20));
+  prv_attach();
+  const uint32_t lost = FRAMES_PER_CHUNK - 20;
+  prv_assert_gap(FRAMES_PER_CHUNK + 20, lost);
+  pbl_test_assert_eq(prv_drain_all(), 3 * FRAMES_PER_CHUNK - 10 - lost);
+  prv_assert_delivered(0, 10, FRAMES_PER_CHUNK + 10);
+  prv_assert_delivered(FRAMES_PER_CHUNK + 10, 2 * FRAMES_PER_CHUNK, FRAMES_PER_CHUNK);
+
+  // One the drain had passed: the receiver has those, and only the rest is loss.
+  audio_companion_spool_init();
+  prv_push_range(0, 2 * FRAMES_PER_CHUNK);
+  audio_companion_spool_mark_sent_through(29);
+  prv_corrupt_length(prv_heap_record(0, 5));
+  prv_attach();
+  prv_assert_gap(30, FRAMES_PER_CHUNK - 30);
+  pbl_test_assert_eq(prv_drain_all(), FRAMES_PER_CHUNK);
+  prv_assert_delivered(0, FRAMES_PER_CHUNK, FRAMES_PER_CHUNK);
+}
+
+PBL_TEST(audio_companion_spool, a_region_too_small_for_what_is_held_changes_nothing) {
+  prv_push_range(0, 2 * EXT_FRAMES_PER_CHUNK + 1);
+  audio_companion_spool_mark_sent_through(99);
+  pbl_test_assert(!audio_companion_spool_set_external_region(s_region, 2 * EXT_CHUNK_BYTES));
+  pbl_test_assert(!audio_companion_spool_uses_external_region());
+  pbl_test_assert_eq(prv_drain_all(), 2 * EXT_FRAMES_PER_CHUNK + 1 - 100);
+  audio_companion_spool_rewind_unsent();
+  pbl_test_assert_eq(prv_drain_all(), 2 * EXT_FRAMES_PER_CHUNK + 1);
 }
 
 PBL_TEST(audio_companion_spool, external_holds_more_than_heap_and_ignores_pressure) {

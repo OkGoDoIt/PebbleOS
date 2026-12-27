@@ -5344,11 +5344,17 @@ PBL_TEST(audio_companion, spool_keeps_to_the_heap_for_a_receiver_that_places_by_
   prv_send_receiver_options(0x31, AUDIO_COMPANION_RECEIVER_FEATURE_WATCH_STATS, 0);
   pbl_test_assert(!prv_spool_is_external());
 
-  // Saying it understands moves the spool as soon as it is empty, not before.
+  // Saying it understands moves the spool at once, with the frames it has not confirmed yet: while
+  // someone talks there are always some.
   prv_send_receiver_options(0x32, TEST_ALL_RECEIVER_FEATURES, 0);
-  pbl_test_assert(!prv_spool_is_external());
-  prv_checkpoint_through(0x51, TEST_DRAIN_PUSH_FRAMES - 1);
   pbl_test_assert(prv_spool_is_external());
+  AudioCompanionSpoolStats stats;
+  audio_companion_spool_get_stats(&stats);
+  pbl_test_assert_eq(stats.frames_queued, TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(stats.dropped_overflow_frames, 0);
+  prv_checkpoint_through(0x51, TEST_DRAIN_PUSH_FRAMES - 1);
+  audio_companion_spool_get_stats(&stats);
+  pbl_test_assert_eq(stats.frames_queued, 0);
 
   // The link dropping does not move it back: this is when the room is needed.
   audio_companion_handle_disconnect();
@@ -6111,6 +6117,34 @@ PBL_TEST(audio_companion, both_mics_travel_in_one_frame) {
   prv_send_receiver_options(0x42, TEST_BOTH_MICS_FEATURES, 0);
   pbl_test_assert(prv_last_watch_stats().flags & AUDIO_COMPANION_WATCH_STATS_FLAG_SECOND_MIC);
   pbl_test_assert_eq(s_mic_starts, 2); // asked again, nothing to change
+}
+
+PBL_TEST(audio_companion, both_mics_start_in_the_middle_of_talk) {
+  // Some frames are always on their way to be confirmed, so the spool is never empty. It takes the
+  // second microphone's all the same, and has an hour of room should the link drop.
+  audio_companion_handle_prefs_loaded();
+  audio_companion_set_enabled(true);
+  prv_subscribe(true, true);
+  prv_authenticate();
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  prv_feed_frames(3); // too few to send yet
+  s_data_count = 0;
+  prv_send_receiver_options(0x41, TEST_BOTH_MICS_FEATURES, 0);
+  pbl_test_assert(prv_spool_is_external());
+  pbl_test_assert_eq(s_mic_channels, 2);
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(s_second_encoded_frames, TEST_DRAIN_PUSH_FRAMES);
+
+  // Those it held come first, each once.
+  const CapturedNotification *data = prv_find_data_msg(AudioCompanionDataMsgIdStreamData);
+  pbl_test_assert(data != NULL);
+  AudioCompanionStreamDataHeader header;
+  memcpy(&header, data->data, sizeof(header));
+  pbl_test_assert_eq(header.first_sequence, TEST_DRAIN_PUSH_FRAMES);
+  AudioCompanionSpoolStats stats;
+  audio_companion_spool_get_stats(&stats);
+  pbl_test_assert_eq(stats.frames_queued, 2 * TEST_DRAIN_PUSH_FRAMES + 3);
+  pbl_test_assert_eq(stats.dropped_overflow_frames, 0);
 }
 
 PBL_TEST(audio_companion, both_mics_carry_on_while_the_phone_is_away) {
