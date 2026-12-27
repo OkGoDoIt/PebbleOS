@@ -41,9 +41,12 @@ static_assert(FIFO_MIN_MS <= FIFO_MS, "mic queue minimum exceeds its maximum");
 #ifdef CONFIG_SCRATCH_HEAP_SHARED
 // Heap left for the Bluetooth packets that carry the audio
 #define FIFO_HEAP_RESERVE_BYTES 2048U
+// Heap left for the rest of the watch by a stereo queue longer than half a mono one
+#define FIFO_LONG_STEREO_RESERVE_BYTES (24U * 1024U)
 #else
 // The queue does not come from the kernel heap the Bluetooth packets use
 #define FIFO_HEAP_RESERVE_BYTES 0U
+#define FIFO_LONG_STEREO_RESERVE_BYTES 0U
 #endif
 
 // Frames per SysWorkq callback, leaving time for Bluetooth to drain between batches
@@ -170,18 +173,22 @@ static uint8_t *prv_alloc_fifo(uint16_t *size) {
   pbl_scratch_get_stats(&stats);
   const size_t max_free = stats.max_free;
 
-  // A stereo queue takes no more memory than a mono one: it holds half as long at most
-  const uint32_t longest_ms = PBL_MAX(FIFO_MS / s_src.channels, FIFO_MIN_MS);
+  // In the memory of a mono queue a stereo one holds half as long, which a busy watch overruns
+  // sooner. It is made longer while there is plenty.
+  const uint32_t usual_ms = PBL_MAX(FIFO_MS / s_src.channels, FIFO_MIN_MS);
+  const uint32_t longest_ms = s_src.channels == 1U ? usual_ms : FIFO_MS - 2U * FIFO_STEP_MS;
 
   for (uint32_t ms = longest_ms; ms >= FIFO_MIN_MS; ms -= FIFO_STEP_MS) {
+    const size_t reserve =
+      ms > usual_ms ? FIFO_LONG_STEREO_RESERVE_BYTES : FIFO_HEAP_RESERVE_BYTES;
     uint8_t *storage = nullptr;
 
-    if (FIFO_BYTES(ms) + FIFO_HEAP_RESERVE_BYTES <= max_free) {
+    if (FIFO_BYTES(ms) + reserve <= max_free) {
       storage = pbl_scratch_malloc(FIFO_BYTES(ms));
     }
 
     if (storage != nullptr) {
-      if (ms < longest_ms) {
+      if (ms < usual_ms) {
         PBL_LOG_WRN("Mic queue fell back to %" PRIu32 " ms", ms);
       }
       *size = FIFO_BYTES(ms);

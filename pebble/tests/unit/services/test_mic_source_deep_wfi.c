@@ -338,6 +338,20 @@ PBL_TEST(mic_source_deep_wfi, both_microphones_keep_the_period_and_the_queue_mem
   }
   pbl_test_assert_eq(s_stereo_samples, 4 * 1280);
 
+  // With plenty of memory it holds 256 ms, so six periods wait without a loss
+  mic_source_stop();
+  s_max_free = 48 * 1024;
+  pbl_test_assert(mic_source_start_channels(prv_stereo_frame, nullptr, s_stereo_frame, 640, 2));
+  mic_source_get_drop_stats(&before);
+  for (int i = 0; i < 6; i++) {
+    prv_stereo_period((int16_t)(i * 640));
+  }
+  mic_source_get_drop_stats(&after);
+  pbl_test_assert_eq(after.dropped_ms, before.dropped_ms);
+  while (s_queued) {
+    prv_dispatch_one();
+  }
+
   // One microphone afterwards is as it always was
   mic_source_stop();
   pbl_test_assert(mic_source_start(prv_frame, nullptr, s_frame, 320));
