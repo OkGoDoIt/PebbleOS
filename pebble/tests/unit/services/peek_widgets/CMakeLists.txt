@@ -12,5 +12,6 @@ pebble_unit_test(test_peek_widgets
     pebble/apps/common/services/timeline/item.c
     tests/unit/support/fakes/fake_rtc.c
     pebble/tests/unit/support/fakes/fake_tz_storage.c
+  PLATFORMS emery gabbro
   DEFINES CONFIG_SERVICE_PEEK_WIDGETS=1 CONFIG_SERVICE_AUDIO_COMPANION=1
 )

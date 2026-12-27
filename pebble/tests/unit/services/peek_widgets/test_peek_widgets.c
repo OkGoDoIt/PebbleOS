@@ -20,6 +20,7 @@
 #include <pebble/core/event_loop.h>
 #include <pebble/popups/timeline/peek.h>
 #include <pebble/process_management/app_install_manager.h>
+#include <pebble/services/evented_timer.h>
 #include <pebble/services/timeline/peek.h>
 #include <pebble/shell/prefs.h>
 #include <pebble/ui/modals/modal_manager.h>
@@ -49,6 +50,11 @@ typedef struct PeekWidgetsTestState {
   Uuid last_item_id;
   Uuid last_parent_id; //!< The item's app id, used to resolve published icons
   uint32_t last_icon;  //!< AttributeIdIconTiny on the item, 0 when absent
+  uint8_t last_color;
+  bool notif_is_group_message;
+  int num_redraws;
+  int num_cover_requests;
+  bool cover_is_awaited;
   bool last_has_icon_override;
   AppResourceInfo last_icon_override;
   unsigned int num_content_calls;
@@ -135,6 +141,7 @@ static void prv_record_content(PeekWidgetSource source, TimelineItem *item,
     s_test.last_item_id = item->header.id;
     s_test.last_parent_id = item->header.parent_id;
     s_test.last_icon = attribute_get_uint32(&item->attr_list, AttributeIdIconTiny, 0);
+    s_test.last_color = attribute_get_uint8(&item->attr_list, AttributeIdBgColor, 0);
   }
 }
 
@@ -151,6 +158,27 @@ void timeline_peek_set_widget_item(PeekWidgetSource source, TimelineItem *item,
   pbl_test_assert(source != PeekWidgetSource_None);
   prv_record_content(source, item, icon_override);
 }
+
+#if TIMELINE_PEEK_CARD_SUPPORTED
+void timeline_peek_redraw(void) {
+  s_test.num_redraws++;
+}
+
+bool music_cover_request(void) {
+  s_test.num_cover_requests++;
+  return s_test.cover_is_awaited;
+}
+
+static EventedTimerCallback s_cover_callback;
+static uint32_t s_cover_delay_ms;
+
+EventedTimerID evented_timer_register_or_reschedule(EventedTimerID timer_id, uint32_t timeout_ms,
+                                                    EventedTimerCallback callback, void *data) {
+  s_cover_callback = callback;
+  s_cover_delay_ms = timeout_ms;
+  return 1;
+}
+#endif
 
 bool timeline_peek_is_enabled(void) {
   return s_test.timeline_enabled;
@@ -383,6 +411,13 @@ static Attribute s_notif_attrs[] = {
   {.id = AttributeIdIconTiny, .uint32 = 0},
 };
 
+static Attribute s_group_message_attrs[] = {
+  {.id = AttributeIdTitle, .cstring = "Dana"},
+  {.id = AttributeIdSubtitle, .cstring = "To you & Sam"},
+  {.id = AttributeIdBody, .cstring = "See you at six"},
+  {.id = AttributeIdBgColor, .uint8 = GColorIslamicGreenARGB8},
+};
+
 bool notification_storage_get(const Uuid *id, TimelineItem *item_out) {
   if (!s_test.notif_exists || !uuid_equal(id, &s_test.stored_notif_id)) {
     return false;
@@ -404,6 +439,12 @@ bool notification_storage_get(const Uuid *id, TimelineItem *item_out) {
       .attributes = s_notif_attrs,
     },
   };
+  if (s_test.notif_is_group_message) {
+    item_out->attr_list = (AttributeList){
+      .num_attributes = PBL_ARRAY_SIZE(s_group_message_attrs),
+      .attributes = s_group_message_attrs,
+    };
+  }
   return true;
 }
 
@@ -862,6 +903,79 @@ PBL_TEST(peek_widgets, notification_outranks_all_and_expires) {
   stub_new_timer_invoke(1 /* num_to_invoke */);
   pbl_test_assert_eq(s_test.last_source, PeekWidgetSource_Timeline);
 }
+
+PBL_TEST(peek_widgets, notification_text_and_color) {
+  s_test.notif_exists = true;
+  s_test.notif_is_group_message = true;
+  prv_send_notification_added(&s_notif_uuid);
+  pbl_test_assert_str_eq(s_test.last_title, "Dana");
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  pbl_test_assert_str_eq(s_test.last_subtitle, "See you at six");
+  pbl_test_assert_eq(s_test.last_color, GColorIslamicGreenARGB8);
+#else
+  pbl_test_assert_str_eq(s_test.last_subtitle, "To you & Sam");
+  pbl_test_assert_eq(s_test.last_color, 0);
+#endif
+}
+
+#if TIMELINE_PEEK_CARD_SUPPORTED
+static void prv_run_cover_timer(void) {
+  const EventedTimerCallback callback = s_cover_callback;
+  s_cover_callback = NULL;
+  callback(NULL);
+}
+
+PBL_TEST(peek_widgets, music_cover_is_asked_for_while_shown) {
+  prv_start_playing();
+  pbl_test_assert_eq(s_test.last_source, PeekWidgetSource_Music);
+  prv_run_cover_timer();
+  pbl_test_assert_eq(s_test.num_cover_requests, 1);
+  pbl_test_assert(s_cover_callback == NULL);
+  s_test.num_redraws = 0;
+  prv_send_media_event(PebbleMediaEventTypeAlbumArtUpdated);
+  pbl_test_assert_eq(s_test.num_redraws, 1);
+
+  // Not once something else is shown
+  s_test.notif_exists = true;
+  prv_send_notification_added(&s_notif_uuid);
+  if (s_cover_callback) {
+    prv_run_cover_timer();
+  }
+  prv_send_media_event(PebbleMediaEventTypeAlbumArtUpdated);
+  pbl_test_assert_eq(s_test.num_cover_requests, 1);
+  pbl_test_assert_eq(s_test.num_redraws, 1);
+}
+
+PBL_TEST(peek_widgets, music_cover_is_asked_for_again) {
+  prv_start_playing();
+  const uint32_t delay_ms = s_cover_delay_ms;
+  s_test.cover_is_awaited = true;
+  prv_run_cover_timer();
+  pbl_test_assert(s_cover_callback != NULL);
+  pbl_test_assert(s_cover_delay_ms > delay_ms);
+
+  // The answer may be that there is none, so the cover of the previous track goes
+  s_test.cover_is_awaited = false;
+  s_test.num_redraws = 0;
+  prv_run_cover_timer();
+  pbl_test_assert_eq(s_test.num_cover_requests, 2);
+  pbl_test_assert_eq(s_test.num_redraws, 1);
+  pbl_test_assert(s_cover_callback == NULL);
+}
+
+PBL_TEST(peek_widgets, music_cover_waits_for_the_watchface) {
+  prv_start_playing();
+  s_test.watchface_running = false;
+  prv_run_cover_timer();
+  pbl_test_assert_eq(s_test.num_cover_requests, 0);
+  pbl_test_assert(s_cover_callback == NULL);
+
+  s_test.watchface_running = true;
+  peek_widgets_handle_watchface_started();
+  prv_run_cover_timer();
+  pbl_test_assert_eq(s_test.num_cover_requests, 1);
+}
+#endif
 
 PBL_TEST(peek_widgets, notification_armed_until_watchface_focus) {
   // The notification modal has focus when the notification arrives.

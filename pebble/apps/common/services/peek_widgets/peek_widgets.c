@@ -27,6 +27,7 @@
 
 #include <pebble/core/pebble_tasks.h>
 #include <pebble/services/blob_db/pin_db.h>
+#include <pebble/services/evented_timer.h>
 #include <pebble/services/notifications/alerts.h>
 #include <pebble/services/notifications/alerts_preferences.h>
 #include <pebble/services/notifications/alerts_preferences_private.h>
@@ -60,6 +61,12 @@ PBL_LOG_MODULE_DEFINE(service_peek_widgets, CONFIG_SERVICE_PEEK_WIDGETS_LOG_LEVE
 #define PEEK_WIDGET_PHONE_REQUERY_IDLE_S    (5 * 60)
 //! An answer older than this no longer counts, whatever happened since.
 #define PEEK_WIDGET_PHONE_REPORT_MAX_AGE_MS (10 * 60 * PBL_MSEC_PER_SEC)
+
+//! How long the track has to stay the same before its cover is asked for. Phones send the title,
+//! artist and album one by one.
+#define PEEK_WIDGET_COVER_DELAY_MS (500)
+//! How long to wait for a cover before asking again.
+#define PEEK_WIDGET_COVER_RETRY_MS (3000)
 
 #define PEEK_WIDGET_MAX_APP_WIDGETS (8)
 
@@ -129,6 +136,9 @@ typedef struct PeekWidgetsState {
   AppPeekWidget app_widgets[PEEK_WIDGET_MAX_APP_WIDGETS];
 
   struct pbl_delayed_work timer;
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  EventedTimerID cover_timer;
+#endif
 } PeekWidgetsState;
 
 static PeekWidgetsState s_state;
@@ -238,6 +248,28 @@ static const AppResourceInfo *prv_get_launch_target_icon(AppInstallId app_id,
   return prv_get_app_icon(&entry.uuid, icon_out) ? icon_out : NULL;
 }
 
+#if TIMELINE_PEEK_CARD_SUPPORTED
+static void prv_cover_timer_cb(void *data);
+
+static void prv_schedule_cover_request(uint32_t delay_ms) {
+  s_state.cover_timer =
+      evented_timer_register_or_reschedule(s_state.cover_timer, delay_ms, prv_cover_timer_cb, NULL);
+}
+
+static void prv_cover_timer_cb(void *data) {
+  s_state.cover_timer = EVENTED_TIMER_INVALID_ID;
+  // Apps hide the card, and the Music app fetches its own art
+  if ((s_state.shown != PeekWidgetSource_Music) || !app_manager_is_watchface_running()) {
+    return;
+  }
+  if (music_cover_request()) {
+    prv_schedule_cover_request(PEEK_WIDGET_COVER_RETRY_MS);
+  }
+  // The cover of the previous track may have to go
+  timeline_peek_redraw();
+}
+#endif
+
 static void prv_show_music(bool animated) {
   char title[MUSIC_BUFFER_LENGTH];
   char artist[MUSIC_BUFFER_LENGTH];
@@ -249,6 +281,10 @@ static void prv_show_music(bool animated) {
   if (artist[0] != '\0') {
     attribute_list_add_cstring(&attr_list, AttributeIdSubtitle, artist);
   }
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  attribute_list_add_uint8(&attr_list, AttributeIdBgColor, GColorChromeYellowARGB8);
+  prv_schedule_cover_request(PEEK_WIDGET_COVER_DELAY_MS);
+#endif
 
   TimelineItem *item =
       timeline_item_create_with_attributes(pbl_realtime(), 0 /* duration */, TimelineItemTypePin,
@@ -360,6 +396,14 @@ void peek_widgets_handle_media_event(PebbleMediaEventType type, uint8_t value) {
       }
       break;
     }
+#if TIMELINE_PEEK_CARD_SUPPORTED
+    case PebbleMediaEventTypeAlbumArtUpdated:
+      if (s_state.shown != PeekWidgetSource_Music) {
+        return;
+      }
+      timeline_peek_redraw();
+      return;
+#endif
     default:
       // Volume/track position/album art changes don't affect the widget's layout.
       return;
@@ -405,7 +449,12 @@ static bool prv_show_notification(bool animated) {
   const char *subtitle = attribute_get_string(&notif.attr_list, AttributeIdSubtitle, NULL);
   const char *body = attribute_get_string(&notif.attr_list, AttributeIdBody, NULL);
   const char *primary = title ?: subtitle ?: body;
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  // What was said, rather than who else it went to
+  const char *secondary = title ? (body ?: subtitle) : (subtitle ? body : NULL);
+#else
   const char *secondary = title ? (subtitle ?: body) : (subtitle ? body : NULL);
+#endif
   if (!primary) {
     timeline_item_free_allocated_buffer(&notif);
     return false;
@@ -435,6 +484,14 @@ static bool prv_show_notification(bool animated) {
     attribute_list_add_cstring(&attr_list, AttributeIdSubtitle, secondary);
   }
   attribute_list_add_resource_id(&attr_list, AttributeIdIconTiny, icon);
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  const GColor default_color = (notif.header.type == TimelineItemTypeNotification)
+                                   ? DEFAULT_NOTIFICATION_COLOR
+                                   : DEFAULT_REMINDER_COLOR;
+  attribute_list_add_uint8(
+      &attr_list, AttributeIdBgColor,
+      attribute_get_uint8(&notif.attr_list, AttributeIdBgColor, default_color.argb));
+#endif
 
   TimelineItem *item =
       timeline_item_create_with_attributes(pbl_realtime(), 0 /* duration */, TimelineItemTypePin,
@@ -554,6 +611,12 @@ void peek_widgets_handle_app_focus_changed(bool in_focus) {
 void peek_widgets_handle_watchface_started(void) {
   // Called synchronously during the app switch; defer to a Main callback.
   main_work_call(prv_maybe_activate_main_cb, NULL);
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  if (s_state.shown == PeekWidgetSource_Music) {
+    // The track may have changed while an app was open
+    prv_schedule_cover_request(PEEK_WIDGET_COVER_DELAY_MS);
+  }
+#endif
 }
 
 // Timeline source
