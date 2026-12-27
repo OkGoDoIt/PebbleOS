@@ -15,6 +15,7 @@
 #include <pebble/applib/app_malloc.h>
 #include <pebble/apps/system/settings/menu.h>
 #include <pebble/apps/system/settings/option_menu.h>
+#include <pebble/popups/timeline/peek.h>
 #include <pebble/process_state/app_state/app_state.h>
 #include <pebble/services/notifications/alerts_preferences.h>
 #include <pebble/services/notifications/alerts_preferences_private.h>
@@ -31,6 +32,9 @@ enum SettingsQuickViewItem {
   SettingsQuickViewNotifications,
   SettingsQuickViewAppWidgets,
   SettingsQuickViewButton,
+#if TIMELINE_PEEK_CARD_SUPPORTED
+  SettingsQuickViewColor,
+#endif
   NumSettingsQuickViewItems
 };
 
@@ -189,6 +193,34 @@ static void prv_button_mode_menu_push(SettingsQuickViewData *data) {
                             s_button_mode_labels, data);
 }
 
+#if TIMELINE_PEEK_CARD_SUPPORTED
+// Color option menu
+/////////////////////////////
+
+static const char *s_color_labels[QuickViewColorCount] = {
+  [QuickViewColor_Solid] = pbl_i18n_noop("Solid"),
+  [QuickViewColor_Line] = pbl_i18n_noop("Line"),
+  [QuickViewColor_Light] = pbl_i18n_noop("Light"),
+  [QuickViewColor_Dark] = pbl_i18n_noop("Dark"),
+};
+
+static void prv_color_menu_select(OptionMenu *option_menu, int selection, void *context) {
+  quick_view_prefs_set_color((QuickViewColor)selection);
+  app_window_stack_remove(&option_menu->window, true /* animated */);
+}
+
+static void prv_color_menu_push(SettingsQuickViewData *data) {
+  const int index = (int)quick_view_prefs_get_color();
+  const OptionMenuCallbacks callbacks = {
+    .select = prv_color_menu_select,
+  };
+  const char *title = pbl_i18n_noop("Color");
+  settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
+                            PBL_ARRAY_SIZE(s_color_labels), true /* icons_enabled */,
+                            s_color_labels, data);
+}
+#endif
+
 // Menu Callbacks
 /////////////////////////////
 
@@ -249,6 +281,14 @@ static void prv_draw_row_cb(SettingsCallbacks *context, GContext *ctx, const Lay
           (mode < QuickViewButtonModeCount) ? s_button_mode_labels[mode] : pbl_i18n_noop("Unknown");
       break;
     }
+#if TIMELINE_PEEK_CARD_SUPPORTED
+    case SettingsQuickViewColor: {
+      title = pbl_i18n_noop("Color");
+      const QuickViewColor color = quick_view_prefs_get_color();
+      subtitle = (color < QuickViewColorCount) ? s_color_labels[color] : pbl_i18n_noop("Unknown");
+      break;
+    }
+#endif
     default:
       pbl_panic();
   }
@@ -272,6 +312,11 @@ static void prv_select_click_cb(SettingsCallbacks *context, uint16_t row) {
     case SettingsQuickViewButton:
       prv_button_mode_menu_push(data);
       break;
+#if TIMELINE_PEEK_CARD_SUPPORTED
+    case SettingsQuickViewColor:
+      prv_color_menu_push(data);
+      break;
+#endif
     default:
       pbl_panic();
   }

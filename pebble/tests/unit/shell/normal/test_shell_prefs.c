@@ -17,6 +17,7 @@
 #include <pbl_test.h>
 #include <pebble/apps/system/timeline/timeline.h>
 #include <pebble/apps/system/toggle/quiet_time.h>
+#include <pebble/popups/timeline/peek.h>
 #include <pebble/process_management/app_install_manager.h>
 #include <pebble/services/activity/activity.h>
 #include <pebble/services/activity/activity_insights.h>
@@ -49,6 +50,7 @@ FAKE_VOID_FUNC(orientation_handle_prefs_changed);
 FAKE_VOID_FUNC(stationary_handle_prefs_changed);
 FAKE_VOID_FUNC(accel_manager_set_motion_backlight_enabled, bool);
 FAKE_VOID_FUNC(accel_manager_update_sensitivity, uint8_t);
+FAKE_VOID_FUNC(peek_widgets_handle_prefs_changed);
 FAKE_VOID_FUNC(timeline_peek_set_enabled, bool);
 FAKE_VOID_FUNC(timeline_peek_set_show_before_time, unsigned int);
 FAKE_VOID_FUNC(hrm_manager_handle_prefs_changed);
@@ -862,6 +864,7 @@ PBL_TEST(shell_prefs, timeline_peek) {
   pbl_test_assert_eq(timeline_peek_prefs_get_before_time(), 12);
   pbl_test_assert_eq(timeline_peek_set_show_before_time_fake.arg0_val, 12 * 60);
 
+#if TIMELINE_PEEK_WATCHFACE_FIT_SUPPORTED
   timeline_peek_prefs_set_unsupported_face_mode(TimelinePeekUnsupportedFaceMode_ShiftUp);
   pbl_test_assert_eq(timeline_peek_prefs_get_unsupported_face_mode(),
                      TimelinePeekUnsupportedFaceMode_ShiftUp);
@@ -869,7 +872,19 @@ PBL_TEST(shell_prefs, timeline_peek) {
   prv_from_phone("timelineQuickViewWatchfaceFit", &bad, 1);
   pbl_test_assert_eq(timeline_peek_prefs_get_unsupported_face_mode(),
                      TimelinePeekUnsupportedFaceMode_None);
+#endif
 }
+
+#if TIMELINE_PEEK_CARD_SUPPORTED
+PBL_TEST(shell_prefs, quick_view_color) {
+  pbl_test_assert_eq(quick_view_prefs_get_color(), QuickViewColor_Solid);
+  quick_view_prefs_set_color(QuickViewColor_Line);
+  pbl_test_assert_eq(quick_view_prefs_get_color(), QuickViewColor_Line);
+  const uint8_t bad = QuickViewColorCount;
+  prv_from_phone("quickViewColor", &bad, 1);
+  pbl_test_assert_eq(quick_view_prefs_get_color(), QuickViewColor_Solid);
+}
+#endif
 
 // Backing store
 ///////////////////////////////////////////////////////////

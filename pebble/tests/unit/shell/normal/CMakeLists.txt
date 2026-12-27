@@ -48,6 +48,7 @@ pebble_unit_test(test_shell_prefs
   SOURCES
     pebble/apps/normal/shell/normal/prefs.c
     tests/unit/support/fakes/fake_rtc.c
+  PLATFORMS default gabbro
   DEFINES
     CONFIG_ACCEL_SENSITIVITY
     CONFIG_ALS_BITS=12
@@ -59,6 +60,7 @@ pebble_unit_test(test_shell_prefs
     CONFIG_SERVICE_HRM
     CONFIG_SERVICE_LIGHT_BACKLIGHT_DEFAULT_COLOR=0xFFFFFF
     CONFIG_SERVICE_LIGHT_DARK_THRESHOLD=100
+    CONFIG_SERVICE_PEEK_WIDGETS
     CONFIG_TOUCH
 )
 
