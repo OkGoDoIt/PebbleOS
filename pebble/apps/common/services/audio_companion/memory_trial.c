@@ -41,8 +41,9 @@ _Static_assert(AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES + AUDIO_COMPANION_MEMORY_
                "the memory trial would write over the spool");
 
 #if defined(CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST) && !defined(UNITTEST)
-_Static_assert(AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES + AUDIO_COMPANION_MEMORY_TRIAL_CHECK_BYTES <=
-                   DUAL_MIC_TEST_EXTRAM_OFFSET,
+// A clip lies in the check block, and the two refuse to run while the other holds it. The ring runs
+// through either.
+_Static_assert(AUDIO_COMPANION_MEMORY_TRIAL_RING_BYTES <= DUAL_MIC_TEST_EXTRAM_OFFSET,
                "the memory trial would write over a two-microphone clip");
 #endif
 
@@ -350,8 +351,8 @@ void audio_companion_memory_trial_note_frame(size_t encoded_bytes) {
   }
 }
 
-//! The next slice could not be queued: give the memory back, so it is not left powered with a
-//! check that will never finish.
+//! The next slice could not be queued, or a clip has the memory: give it back, so it is not left
+//! powered with a check that will never finish.
 static void prv_abandon_check(void) {
   pbl_mutex_lock(&s_trial_lock, PBL_FOREVER);
   if (s_check_holds_ram) {
@@ -360,7 +361,7 @@ static void prv_abandon_check(void) {
   }
   s_check_state = AudioCompanionMemoryCheckUnavailable;
   pbl_mutex_unlock(&s_trial_lock);
-  PBL_LOG_WRN("Audio companion memory check: could not be queued");
+  PBL_LOG_WRN("Audio companion memory check: could not start");
 }
 
 static void prv_check_work(void *data) {
@@ -441,6 +442,13 @@ static void prv_check_work(void *data) {
   }
 }
 
+bool audio_companion_memory_trial_check_running(void) {
+  pbl_mutex_lock(&s_trial_lock, PBL_FOREVER);
+  const bool running = (s_check_state == AudioCompanionMemoryCheckRunning);
+  pbl_mutex_unlock(&s_trial_lock);
+  return running;
+}
+
 bool audio_companion_memory_trial_start_check(void) {
   pbl_mutex_lock(&s_trial_lock, PBL_FOREVER);
   if (s_check_state == AudioCompanionMemoryCheckRunning) {
@@ -454,6 +462,13 @@ bool audio_companion_memory_trial_start_check(void) {
   s_check_busy_ticks = 0;
   s_check_words = 0;
   pbl_mutex_unlock(&s_trial_lock);
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
+  // Asked only now that this one reads as running (dual_mic_test.c, prv_take_ram_locked)
+  if (dual_mic_test_holds_clip()) {
+    prv_abandon_check();
+    return false;
+  }
+#endif
   if (!pbl_sys_work_call(prv_check_work, NULL)) {
     prv_abandon_check();
     return false;

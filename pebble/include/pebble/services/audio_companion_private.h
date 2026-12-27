@@ -185,12 +185,17 @@ typedef enum {
 #define AUDIO_COMPANION_CAPABILITY_RECEIVER_OPTIONS (1u << 8)
 //! The two-microphone test (DUAL_MIC_*). Only in builds made for it.
 #define AUDIO_COMPANION_CAPABILITY_DUAL_MIC_TEST (1u << 9)
+//! The watch can record its second microphone beside the first, for a receiver that asks for it
+//! with AUDIO_COMPANION_RECEIVER_FEATURE_SECOND_MIC.
+#define AUDIO_COMPANION_CAPABILITY_SECOND_MIC (1u << 10)
 
 //! RECEIVER_OPTIONS `features` bits. The options belong to the session and start at zero.
 //! Send WATCH_STATS.
 #define AUDIO_COMPANION_RECEIVER_FEATURE_WATCH_STATS (1u << 0)
 //! The receiver places audio by STREAM_TIME; only then may the watch hold audio back.
 #define AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME (1u << 1)
+//! A frame may carry the second microphone's Speex frame right after the first's.
+#define AUDIO_COMPANION_RECEIVER_FEATURE_SECOND_MIC (1u << 2)
 
 //! WATCH_STATS `flags` bits.
 #define AUDIO_COMPANION_WATCH_STATS_FLAG_SPOOL_EXTERNAL (1u << 0)
@@ -199,6 +204,8 @@ typedef enum {
 #define AUDIO_COMPANION_WATCH_STATS_FLAG_CAPTURING      (1u << 3)
 #define AUDIO_COMPANION_WATCH_STATS_FLAG_HOLDING        (1u << 4)
 #define AUDIO_COMPANION_WATCH_STATS_FLAG_TRIAL_ON       (1u << 5)
+//! Capture is running on both microphones.
+#define AUDIO_COMPANION_WATCH_STATS_FLAG_SECOND_MIC (1u << 6)
 
 #define AUDIO_COMPANION_WATCH_STATS_VERSION (1)
 

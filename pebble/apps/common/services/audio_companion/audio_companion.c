@@ -74,6 +74,10 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! a minute and a half.
 #define DRAIN_PERIOD_MS             (400)
 #define DRAIN_PUSH_THRESHOLD_FRAMES (20)
+//! How often a backlog is serviced while a burst or a catch-up sends it. Frames arriving ask for
+//! slices of their own, but in quiet none do, and at the period above a held stretch of both
+//! microphones (two frames to a notification) would go out hardly faster than it was recorded.
+#define DRAIN_BACKLOG_PERIOD_MS (100)
 //! Cap the BLE notifications sent in a single drain callback, and let the repeating drain timer
 //! pace the next slice rather than re-posting immediately.
 //!
@@ -504,8 +508,26 @@ static uint64_t s_stream_start_monotonic_ms; //!< uptime captured at stream birt
 //! stops so the encoder's buffers, and the PSRAM they live in, are not kept through mic-off
 //! stretches.
 static bool s_holds_speex_ref;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+//! Both microphones' samples, interleaved, while capture runs on both. Owned by
+//! prv_apply_capture(); written by the mic source only while capture runs.
+static int16_t *s_both_mics_buffer;
+//! Capture could not start on both, so it runs on one until it next starts.
+static bool s_second_mic_failed;
+#endif
+
+//! Frees what recording the second microphone takes. The microphone must be stopped: it writes into
+//! the buffer.
+static void prv_release_second_mic(void) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+  pbl_free(s_both_mics_buffer);
+  s_both_mics_buffer = NULL;
+  voice_speex_second_deinit();
+#endif
+}
 
 static void prv_release_speex_ref(void) {
+  prv_release_second_mic();
   if (s_holds_speex_ref) {
     s_holds_speex_ref = false;
     voice_speex_deinit();
@@ -697,6 +719,9 @@ static struct pbl_delayed_work s_hold_timer = PBL_DELAYED_WORK_INITIALIZER(prv_h
 //! The bound receiver has said it places audio by STREAM_TIME. Outlives the link: it is while the
 //! receiver is away that audio waits, and only such a receiver can place what waited.
 static bool s_receiver_places_by_stream_time;
+//! The receiver wants the second microphone too (RECEIVER_OPTIONS). Outlives the session as the
+//! line above does, so a phone out of range does not restart the microphone.
+static bool s_receiver_wants_second_mic;
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
 static bool s_spool_holds_ram;  //!< the spool's chunks are in the external RAM, which we keep on
 static bool s_spool_ram_failed; //!< it would not power on or attach; not asked again this stream
@@ -1511,6 +1536,7 @@ static bool prv_maybe_alert_loss_locked(void) {
 
 static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *context);
 static void prv_mic_preempted(void *context);
+static void prv_begin_gap_pause_locked(uint8_t gap_reason);
 
 //! Record that capture should be running. The mic driver is only touched later, by
 //! prv_apply_capture(), which the caller must invoke once it has dropped s_lock.
@@ -1565,6 +1591,53 @@ static void prv_sync_mic_hold(void) {
 #endif
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+//! What the spool may hold, in percent of its room, before it takes the first microphone only. Past
+//! HOLD_SPOOL_BURST_PERCENT, so a hold always ends before the second is given up.
+#define SECOND_MIC_SPOOL_MAX_PERCENT (60)
+
+//! Whether capture should be running on both microphones and is not, or the other way around. Only
+//! what the receiver asks for changes it; everything that comes and goes leaves the second
+//! microphone's frames out instead (prv_second_mic_fits_locked), without a break in the audio.
+static bool prv_capture_wants_other_mics_locked(void) {
+  return (s_receiver_wants_second_mic && !s_second_mic_failed) != (s_both_mics_buffer != NULL);
+}
+
+//! Starts capture on both microphones. False leaves nothing behind.
+static bool prv_start_both_mics(size_t frame_samples) {
+  if (!voice_speex_second_init()) {
+    return false;
+  }
+  const size_t samples = frame_samples * MIC_MANAGER_DUAL_MIC_CHANNELS;
+  s_both_mics_buffer = pbl_malloc(samples * sizeof(int16_t));
+  if (s_both_mics_buffer != NULL &&
+      mic_manager_acquire_channels(MicClientBackground, MIC_MANAGER_DUAL_MIC_CHANNELS,
+                                   prv_mic_data_handler, NULL, s_both_mics_buffer, samples,
+                                   prv_mic_preempted, NULL)) {
+    return true;
+  }
+  prv_release_second_mic();
+  return false;
+}
+
+//! Whether the next frame can carry the second microphone. The first is the recording, so the
+//! second goes in only where it cannot cost the first anything: with the spool in the external RAM
+//! and well short of full, and the watch keeping up.
+static bool prv_second_mic_fits_locked(void) {
+  if (s_both_mics_buffer == NULL || !s_receiver_wants_second_mic || mic_source_is_behind()) {
+    return false;
+  }
+  AudioCompanionSpoolStats spool;
+  audio_companion_spool_get_stats(&spool);
+  return spool.external && (uint64_t)spool.current_bytes * 100 <
+                               (uint64_t)spool.capacity_bytes * SECOND_MIC_SPOOL_MAX_PERCENT;
+}
+#else
+static bool prv_capture_wants_other_mics_locked(void) {
+  return false;
+}
+#endif
+
 static void prv_apply_capture(void) {
   if (!s_initialized) {
     return;
@@ -1575,7 +1648,19 @@ static void prv_apply_capture(void) {
   for (;;) {
     pbl_mutex_lock(&s_lock, PBL_FOREVER);
     const bool want = s_capture_wanted;
+    const bool restart = want && s_mic_started && prv_capture_wants_other_mics_locked();
+    if (restart) {
+      // The first frame after it counts the break. A quiet stretch ends first, as before any pause.
+      prv_record_silence_gap_locked();
+      prv_begin_gap_pause_locked(AudioCompanionGapReasonMicConflict);
+    }
     pbl_mutex_unlock(&s_lock);
+
+    if (restart) {
+      mic_manager_release(MicClientBackground);
+      prv_note_mic_stopped();
+      PBL_LOG_INFO("Audio companion: capture restarting for the second microphone");
+    }
 
     if (want == s_mic_started) {
       if (!want) {
@@ -1599,13 +1684,23 @@ static void prv_apply_capture(void) {
     }
 
     bool started = false;
+    prv_release_second_mic(); // left from a capture another client took the microphone from
     if (!s_holds_speex_ref) {
       s_holds_speex_ref = voice_speex_init();
     }
     if (s_holds_speex_ref) {
       int16_t *frame_buffer = voice_speex_get_frame_buffer();
       const size_t frame_samples = voice_speex_get_frame_size();
-      if (frame_buffer && frame_samples > 0) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+      pbl_mutex_lock(&s_lock, PBL_FOREVER);
+      const bool both = s_receiver_wants_second_mic;
+      pbl_mutex_unlock(&s_lock);
+      if (both && frame_buffer && frame_samples > 0) {
+        started = prv_start_both_mics(frame_samples);
+      }
+      s_second_mic_failed = both && !started;
+#endif
+      if (!started && frame_buffer && frame_samples > 0) {
         started = mic_manager_acquire(MicClientBackground, prv_mic_data_handler, NULL, frame_buffer,
                                       frame_samples, prv_mic_preempted, NULL);
       }
@@ -2549,6 +2644,21 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
     return;
   }
   const size_t expected_samples = (size_t)voice_speex_get_frame_size();
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+  int16_t *second_samples = NULL;
+  if (samples == s_both_mics_buffer && sample_count == 2 * expected_samples) {
+    // Take the two apart: the first into the encoder's own buffer, as when it records alone, and
+    // the second down to the front of this one.
+    int16_t *const first = voice_speex_get_frame_buffer();
+    for (size_t i = 0; i < expected_samples; i++) {
+      first[i] = samples[2 * i];
+      samples[i] = samples[2 * i + 1];
+    }
+    second_samples = samples;
+    samples = first;
+    sample_count = expected_samples;
+  }
+#endif
   if (sample_count != expected_samples) {
     pbl_mutex_unlock(&s_lock);
     return;
@@ -2589,6 +2699,7 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
   const bool post_ptt_send = ptt && prv_ptt_capture_frame_locked(encoded, (uint16_t)encoded_bytes);
 #endif
 
+  int frame_bytes = encoded_bytes;
   bool schedule_park = false;
   bool post_loss_alert = false;
   bool spooled = false;
@@ -2597,11 +2708,22 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
     schedule_park = prv_note_offline_frame_locked();
   } else if (recording) {
     spooled = true;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+    if (second_samples && prv_second_mic_fits_locked()) {
+      // Behind the first in the same frame, so a gap, a resend or a checkpoint covers both and
+      // the two can never slip against each other. Without room for it, the frame is the first's.
+      const int second_bytes = voice_speex_second_encode_frame(
+          second_samples, encoded + frame_bytes, sizeof(encoded) - frame_bytes);
+      if (second_bytes > 0) {
+        frame_bytes += second_bytes;
+      }
+    }
+#endif
     const uint32_t sequence = s_next_sequence++;
     const uint64_t sample_index = s_next_sample_index;
     s_next_sample_index += expected_samples;
     s_captured_frames++;
-    audio_companion_spool_push(sequence, sample_index, encoded, (uint16_t)encoded_bytes);
+    audio_companion_spool_push(sequence, sample_index, encoded, (uint16_t)frame_bytes);
 
     if (prv_session_ready_locked()) {
       // Keep any drain already requested by silence suppression: exiting suppression must flush
@@ -2636,7 +2758,7 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
 
   if (spooled) {
     // Outside s_lock: the trial has a lock of its own, and nothing it does is the recording's.
-    audio_companion_memory_trial_note_frame((size_t)encoded_bytes);
+    audio_companion_memory_trial_note_frame((size_t)frame_bytes);
   }
   if (schedule_drain) {
     prv_post_drain_cb();
@@ -3027,7 +3149,10 @@ static bool s_drain_timer_running;
 static void prv_drain_timer_cb(struct pbl_work *work) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   if (s_drain_timer_running) {
-    pbl_delayed_work_schedule_next(&s_drain_timer, pbl_ms_to_ticks(DRAIN_PERIOD_MS));
+    const bool backlog = (s_bursting || s_catch_up_burst) &&
+                         audio_companion_spool_frames_pending_send() >= DRAIN_BURST_BACKLOG_FRAMES;
+    pbl_delayed_work_schedule_next(
+        &s_drain_timer, pbl_ms_to_ticks(backlog ? DRAIN_BACKLOG_PERIOD_MS : DRAIN_PERIOD_MS));
   }
   pbl_mutex_unlock(&s_lock);
   prv_post_drain_cb();
@@ -3256,6 +3381,11 @@ static void prv_send_watch_stats_locked(AudioCompanionWatchStatsReason reason, b
   if (prv_hold_wanted_locked() && (s_hold_started_s != 0 || s_bursting)) {
     flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_HOLDING; // held delivery in effect, bursts included
   }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+  if (s_owns_mic && s_both_mics_buffer) {
+    flags |= AUDIO_COMPANION_WATCH_STATS_FLAG_SECOND_MIC;
+  }
+#endif
   AudioCompanionWatchStatsMsg stats = {
     .uptime_s = now_s,
     .kernel_heap_free_bytes = audio_companion_spool_heap_free_bytes(),
@@ -4068,6 +4198,8 @@ static void prv_handle_control_msg_locked(const AudioCompanionControlMsg *msg) {
                    (unsigned)s_session.max_hold_seconds);
       s_receiver_places_by_stream_time =
           (s_session.features & AUDIO_COMPANION_RECEIVER_FEATURE_STREAM_TIME) != 0;
+      s_receiver_wants_second_mic =
+          (s_session.features & AUDIO_COMPANION_RECEIVER_FEATURE_SECOND_MIC) != 0;
       prv_send_ack_locked(msg->receiver_options.request_token, AudioCompanionAckStatusOk);
       prv_update_spool_backing_locked();
       prv_update_hold_locked();
@@ -4397,6 +4529,9 @@ void audio_companion_fill_info(uint8_t *buf, size_t *length_in_out) {
 #endif
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
   capabilities |= AUDIO_COMPANION_CAPABILITY_DUAL_MIC_TEST;
+#endif
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+  capabilities |= AUDIO_COMPANION_CAPABILITY_SECOND_MIC;
 #endif
   const AudioCompanionInfo info = {
     .info_version = 2,
@@ -5019,6 +5154,7 @@ void audio_companion_forget_receiver(void) {
   audio_companion_auth_forget_receiver();
   s_moments_count = 0;
   s_receiver_places_by_stream_time = false; // the next receiver speaks for itself
+  s_receiver_wants_second_mic = false;
   prv_end_stream_locked(AudioCompanionStopReasonPolicy);
   if (s_session.authorized) {
     s_session.authorized = false;
@@ -5094,6 +5230,10 @@ struct pbl_delayed_work *audio_companion_test_get_ptt_quiet_timer(void) {
 #endif
 
 void audio_companion_test_reset(void) {
+  prv_release_second_mic();
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+  s_second_mic_failed = false;
+#endif
   s_holds_speex_ref = false;
   audio_companion_spool_reset();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
@@ -5109,6 +5249,7 @@ void audio_companion_test_reset(void) {
   s_stats_last_sent_s = 0;
   s_stream_time_last_sent_s = 0;
   s_receiver_places_by_stream_time = false;
+  s_receiver_wants_second_mic = false;
   s_pause_flush_until_s = 0;
   s_stream_end_reason = 0;
   s_receiver_flags_pause = false;

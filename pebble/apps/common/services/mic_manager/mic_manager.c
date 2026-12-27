@@ -115,21 +115,23 @@ static MicManagerPreemptedCb prv_take_mic_locked(void **preempt_context) {
   return preempted_cb;
 }
 
-static bool prv_start_source(MicClient client, MicDataHandlerCB handler, void *context,
+static bool prv_start_source(uint8_t channels, MicDataHandlerCB handler, void *context,
                              int16_t *buffer, size_t buffer_len) {
-#ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
-  if (client == MicClientDualMicTest) {
-    return mic_source_start_channels(handler, context, buffer, buffer_len,
-                                     MIC_MANAGER_DUAL_MIC_CHANNELS);
-  }
+  if (channels != MIC_MANAGER_CHANNELS) {
+#if defined(CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC) || \
+    defined(CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST)
+    return mic_source_start_channels(handler, context, buffer, buffer_len, channels);
+#else
+    return false;
 #endif
+  }
   return mic_source_start(handler, context, buffer, buffer_len);
 }
 
-static bool prv_start_locked(MicClient client, MicDataHandlerCB handler, void *context,
-                             int16_t *buffer, size_t buffer_len, MicManagerPreemptedCb on_preempted,
-                             void *preempt_context) {
-  if (!prv_start_source(client, handler, context, buffer, buffer_len)) {
+static bool prv_start_locked(MicClient client, uint8_t channels, MicDataHandlerCB handler,
+                             void *context, int16_t *buffer, size_t buffer_len,
+                             MicManagerPreemptedCb on_preempted, void *preempt_context) {
+  if (!prv_start_source(channels, handler, context, buffer, buffer_len)) {
     PBL_LOG_WRN("Mic failed to start for client %u", client);
     return false;
   }
@@ -146,6 +148,13 @@ static bool prv_start_locked(MicClient client, MicDataHandlerCB handler, void *c
 bool mic_manager_acquire(MicClient client, MicDataHandlerCB handler, void *context, int16_t *buffer,
                          size_t buffer_len, MicManagerPreemptedCb on_preempted,
                          void *preempt_context) {
+  return mic_manager_acquire_channels(client, MIC_MANAGER_CHANNELS, handler, context, buffer,
+                                      buffer_len, on_preempted, preempt_context);
+}
+
+bool mic_manager_acquire_channels(MicClient client, uint8_t channels, MicDataHandlerCB handler,
+                                  void *context, int16_t *buffer, size_t buffer_len,
+                                  MicManagerPreemptedCb on_preempted, void *preempt_context) {
   if ((client == MicClientNone) || !handler || !buffer || (buffer_len == 0)) {
     return false;
   }
@@ -165,8 +174,8 @@ bool mic_manager_acquire(MicClient client, MicDataHandlerCB handler, void *conte
       s_state.dictation_active;
   if ((s_state.owner == MicClientNone) &&
       (!held_for_other || (client == MicClientVoiceDictation))) {
-    const bool rv = prv_start_locked(client, handler, context, buffer, buffer_len, on_preempted,
-                                     preempt_context);
+    const bool rv = prv_start_locked(client, channels, handler, context, buffer, buffer_len,
+                                     on_preempted, preempt_context);
     prv_unlock();
     return rv;
   }
@@ -196,8 +205,8 @@ bool mic_manager_acquire(MicClient client, MicDataHandlerCB handler, void *conte
 
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   s_state.preempting = false;
-  const bool rv =
-      prv_start_locked(client, handler, context, buffer, buffer_len, on_preempted, preempt_context);
+  const bool rv = prv_start_locked(client, channels, handler, context, buffer, buffer_len,
+                                   on_preempted, preempt_context);
   prv_unlock();
   return rv;
 }

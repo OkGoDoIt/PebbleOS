@@ -114,8 +114,10 @@ void audio_companion_memory_trial_capture_stopped(void);
 //! One frame went into the spool. Called on the task that dispatches microphone frames.
 void audio_companion_memory_trial_note_frame(size_t encoded_bytes);
 
-//! Starts the hand-run check. False if one is already running.
+//! Starts the hand-run check. False if one is already running, or a two-microphone clip has the
+//! memory it would write over.
 bool audio_companion_memory_trial_start_check(void);
+bool audio_companion_memory_trial_check_running(void);
 
 void audio_companion_memory_trial_get_status(AudioCompanionMemoryTrialStatus *status_out);
 

@@ -655,7 +655,10 @@ pebble_unit_test(test_voice_speex
 pebble_unit_test(test_voice_speex_high_rate
   SOURCE test_voice_speex.c
   SOURCES pebble/apps/common/services/voice/voice_speex.c kernel/scratch.c
-  DEFINES CONFIG_SCRATCH_HEAP_SIZE=1048576 CONFIG_VOICE_SPEEX_HIGH_RATE=1
+  DEFINES
+    CONFIG_SCRATCH_HEAP_SIZE=1048576
+    CONFIG_VOICE_SPEEX_HIGH_RATE=1
+    CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC=1
   LIBS speex
   INCLUDES third_party/speex third_party/speex/speex/include
 )
@@ -971,6 +974,7 @@ pebble_unit_test(test_audio_companion_ptt
     CONFIG_SERVICE_AUDIO_COMPANION=1
     CONFIG_VOICE_SPEEX_HIGH_RATE=1
     CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
+    CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC=1
     ${audio_companion_extram_defines}
     ${audio_companion_memory_trial_defines}
 )
@@ -983,6 +987,7 @@ pebble_unit_test(test_audio_companion_dual_mic
     pebble/apps/common/services/audio_companion/audio_companion.c
     pebble/apps/common/services/mic_manager/mic_manager.c
     pebble/apps/common/services/audio_companion/dual_mic_test.c
+    pebble/apps/common/services/audio_companion/memory_trial.c
     subsys/crc/crc32.c
     pebble/apps/common/services/audio_companion/protocol.c
     pebble/apps/common/services/audio_companion/reboot_trace.c
@@ -991,9 +996,12 @@ pebble_unit_test(test_audio_companion_dual_mic
     CONFIG_WATCHDOG=1
     CONFIG_SERVICE_AUDIO_COMPANION=1
     CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
+    CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC=1
     CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST=1
-    DUAL_MIC_TEST_EXTRAM_OFFSET=81920
+    # Two seconds of clip from the start of the memory trial's check block, as on the watch
+    DUAL_MIC_TEST_EXTRAM_OFFSET=4096
     ${audio_companion_extram_defines}
+    ${audio_companion_memory_trial_defines}
 )
 
 pebble_unit_test(test_audio_companion_assistant_view

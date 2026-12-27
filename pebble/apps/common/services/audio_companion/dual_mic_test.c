@@ -15,6 +15,7 @@
 #include <pbl/util/math.h>
 
 #include <pebble/services/audio_companion/dual_mic_test.h>
+#include <pebble/services/audio_companion/memory_trial.h>
 #include <pebble/services/audio_companion/spool.h>
 #include <pebble/services/mic_manager.h>
 
@@ -189,6 +190,12 @@ static bool prv_take_ram_locked(void) {
   if (s_holds_ram) {
     return true;
   }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
+  // Each says it is starting before it looks for the other, so they never both go ahead
+  if (audio_companion_memory_trial_check_running()) {
+    return false;
+  }
+#endif
   if (pbl_ram_get(EXTRAM) != 0) {
     return false;
   }
@@ -233,8 +240,9 @@ static void prv_start(void *unused) {
   pbl_delayed_work_reschedule(&pbl_sys_workq, &s_limit_timer, PBL_MSEC(limit_ms));
   pbl_mutex_unlock(&s_test_lock);
 
-  if (!mic_manager_acquire(MicClientDualMicTest, prv_frame_handler, NULL, frame, FRAME_SAMPLES,
-                           prv_preempted, NULL)) {
+  if (!mic_manager_acquire_channels(MicClientDualMicTest, MIC_MANAGER_DUAL_MIC_CHANNELS,
+                                    prv_frame_handler, NULL, frame, FRAME_SAMPLES, prv_preempted,
+                                    NULL)) {
     prv_finish(NULL); // nothing was recorded, so it ends as failed
     return;
   }
@@ -389,6 +397,13 @@ uint8_t dual_mic_test_handle_request(const AudioCompanionDualMicTestMsg *msg, bo
   }
   pbl_mutex_unlock(&s_test_lock);
   return status;
+}
+
+bool dual_mic_test_holds_clip(void) {
+  pbl_mutex_lock(&s_test_lock, PBL_FOREVER);
+  const bool holds = s_start_pending || s_holds_ram;
+  pbl_mutex_unlock(&s_test_lock);
+  return holds;
 }
 
 void dual_mic_test_link_lost(void) {

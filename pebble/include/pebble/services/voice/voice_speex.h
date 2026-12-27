@@ -76,6 +76,32 @@ int16_t *voice_speex_get_frame_buffer(void);
  */
 int voice_speex_encode_frame(int16_t *samples, uint8_t *encoded_data, size_t max_encoded_size);
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+/**
+ * @brief Make a second encoder with the same settings, for a second microphone.
+ *
+ * It has one user, no reference count, and no frame buffer of its own to capture into. It takes
+ * memory only while enough stays free for the rest of the watch.
+ *
+ * @return true if it can be used, also when it already existed.
+ */
+bool voice_speex_second_init(void);
+
+/** @brief Free the second encoder, if there is one. */
+void voice_speex_second_deinit(void);
+
+/**
+ * @brief Encode one mono frame with the second encoder. See voice_speex_encode_frame().
+ *
+ * @param[in,out] samples voice_speex_get_frame_size() samples, modified in place.
+ * @param[out] encoded_data Encoded output.
+ * @param max_encoded_size Size of @p encoded_data in bytes.
+ * @return Number of encoded bytes, or -1 on error.
+ */
+int voice_speex_second_encode_frame(int16_t *samples, uint8_t *encoded_data,
+                                    size_t max_encoded_size);
+#endif
+
 /**
  * @brief Check whether the encoder is initialized.
  *

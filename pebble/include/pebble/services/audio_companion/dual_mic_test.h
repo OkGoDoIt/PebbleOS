@@ -19,10 +19,11 @@
 //! on whichever task took it. The service may hold its lock when it calls in here; nothing here
 //! calls the service, the microphone or Bluetooth with the test's own lock held.
 
-//! Where a clip goes in the external RAM: after the memory trial's ring and check block
-//! (memory_trial.c), before the spool (spool.h). 48 s of both microphones fit between them.
+//! Where a clip goes in the external RAM: after the memory trial's ring, before the spool (spool.h).
+//! The trial's hand-run check uses the same memory (memory_trial.c), so only one of the two runs at
+//! a time. 48 s of both microphones fit.
 #ifndef DUAL_MIC_TEST_EXTRAM_OFFSET
-#define DUAL_MIC_TEST_EXTRAM_OFFSET (5U * 1024U * 1024U)
+#define DUAL_MIC_TEST_EXTRAM_OFFSET (1U * 1024U * 1024U)
 #endif
 #define DUAL_MIC_TEST_MAX_SECONDS (48U)
 
@@ -30,6 +31,9 @@
 //! @param can_record whether the service allows the microphone to be used now
 //! @return an AudioCompanionAckStatus
 uint8_t dual_mic_test_handle_request(const AudioCompanionDualMicTestMsg *msg, bool can_record);
+
+//! Whether a clip is being recorded or kept, or is about to be.
+bool dual_mic_test_holds_clip(void);
 
 //! The link to the receiver ended: stop sending. A clip is kept for its return.
 void dual_mic_test_link_lost(void);

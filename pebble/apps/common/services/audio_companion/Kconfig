@@ -98,6 +98,18 @@ config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
       It is off until switched on from Settings, and switches itself off
       after any fault restart until it is switched on there again.
 
+config SERVICE_AUDIO_COMPANION_SECOND_MIC
+    bool "Record both microphones"
+    default y
+    depends on SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
+    help
+      Records the second microphone beside the first, all the time, for a
+      receiver that asks for it: each frame carries both, encoded apart
+      (PROTOCOL.md 5.1). It takes about twice the encoding, radio time and
+      spool of one, and 12 KB more of the kernel heap while recording. The first microphone comes first: the second is left
+      out while the spool is on the heap or filling, and while the watch is
+      too busy to encode both.
+
 config SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
     bool "Two-microphone test recordings"
     default y

@@ -233,6 +233,8 @@ static bool s_mic_running;
 static bool s_mic_start_succeeds;
 static MicDataHandlerCB s_mic_handler;
 static void *s_mic_context;
+static int s_mic_channels;
+static int s_mic_starts;
 
 static uint32_t s_rand32_value;
 
@@ -523,7 +525,11 @@ int16_t *voice_speex_get_frame_buffer(void) {
   return s_voice_frame_buffer;
 }
 
+//! What each encoder was last given, so a test can tell the microphones apart.
+static int16_t s_first_mic_sample;
+
 int voice_speex_encode_frame(int16_t *samples, uint8_t *encoded_data, size_t max_encoded_size) {
+  s_first_mic_sample = samples[AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES - 1];
   pbl_test_assert(max_encoded_size >= (size_t)s_encoded_length);
   memset(encoded_data, 0, s_encoded_length);
   encoded_data[0] = 0x53;
@@ -537,6 +543,37 @@ int voice_speex_encode_frame(int16_t *samples, uint8_t *encoded_data, size_t max
   return s_encoded_length;
 }
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+static bool s_second_encoder_exists;
+static bool s_second_encoder_fits = true;
+static uint32_t s_second_encoded_frames;
+static int16_t s_second_mic_sample;
+static bool s_mic_behind;
+
+bool voice_speex_second_init(void) {
+  s_second_encoder_exists = s_second_encoder_exists || s_second_encoder_fits;
+  return s_second_encoder_exists;
+}
+
+void voice_speex_second_deinit(void) {
+  s_second_encoder_exists = false;
+}
+
+int voice_speex_second_encode_frame(int16_t *samples, uint8_t *encoded_data,
+                                    size_t max_encoded_size) {
+  pbl_test_assert(s_second_encoder_exists);
+  pbl_test_assert(max_encoded_size >= (size_t)s_encoded_length);
+  s_second_mic_sample = samples[AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES - 1];
+  memset(encoded_data, 0x2a, s_encoded_length);
+  s_second_encoded_frames++;
+  return s_encoded_length;
+}
+
+bool mic_source_is_behind(void) {
+  return s_mic_behind;
+}
+#endif
+
 bool mic_source_start(MicDataHandlerCB data_handler, void *context, int16_t *audio_buffer,
                       size_t audio_buffer_len) {
   prv_assert_service_lock_not_held();
@@ -547,6 +584,8 @@ bool mic_source_start(MicDataHandlerCB data_handler, void *context, int16_t *aud
   s_mic_handler = data_handler;
   s_mic_context = context;
   s_mic_running = true;
+  s_mic_channels = 1;
+  s_mic_starts++;
   return true;
 }
 
@@ -554,8 +593,6 @@ bool mic_source_start(MicDataHandlerCB data_handler, void *context, int16_t *aud
 void dual_mic_test_reset(void);
 struct pbl_delayed_work *dual_mic_test_get_send_timer(void);
 
-static int16_t *s_dual_mic_buffer;
-static size_t s_dual_mic_buffer_len;
 static const struct pbl_audio s_fake_mic;
 const struct pbl_audio *const MIC = &s_fake_mic;
 
@@ -564,12 +601,18 @@ int pbl_audio_get_caps(const struct pbl_audio *audio, enum pbl_audio_dir dir,
   *caps = (struct pbl_audio_caps){.max_channels = 2, .gain_default_mdb = 30000};
   return 0;
 }
+#endif
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+static int16_t *s_dual_mic_buffer;
+static size_t s_dual_mic_buffer_len;
+static bool s_mic_both_start_succeeds = true;
 
 bool mic_source_start_channels(MicDataHandlerCB handler, void *context, int16_t *buffer,
                                size_t buffer_len, uint8_t channels) {
   prv_assert_service_lock_not_held();
   pbl_test_assert_eq(channels, 2);
-  if (!s_mic_start_succeeds || s_mic_running) {
+  if (!s_mic_start_succeeds || !s_mic_both_start_succeeds || s_mic_running) {
     return false;
   }
   s_mic_handler = handler;
@@ -577,6 +620,8 @@ bool mic_source_start_channels(MicDataHandlerCB handler, void *context, int16_t 
   s_dual_mic_buffer = buffer;
   s_dual_mic_buffer_len = buffer_len;
   s_mic_running = true;
+  s_mic_channels = 2;
+  s_mic_starts++;
   return true;
 }
 #endif
@@ -899,6 +944,15 @@ PBL_TEST_SETUP(audio_companion) {
   s_encoded_frames = 0;
   s_mic_running = false;
   s_mic_start_succeeds = true;
+  s_mic_channels = 0;
+  s_mic_starts = 0;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+  s_second_encoder_exists = false;
+  s_second_encoder_fits = true;
+  s_second_encoded_frames = 0;
+  s_mic_behind = false;
+  s_mic_both_start_succeeds = true;
+#endif
   s_mic_handler = NULL;
   s_mic_context = NULL;
   s_rand32_value = 0x12345678;
@@ -5737,6 +5791,288 @@ PBL_TEST(audio_companion, external_spool_keeps_capturing_an_hour_away) {
   pbl_test_assert(!s_mic_running);
 }
 
+// ---- Both microphones, all the time ----
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+#define TEST_BOTH_MICS_FEATURES \
+  (TEST_ALL_RECEIVER_FEATURES | AUDIO_COMPANION_RECEIVER_FEATURE_SECOND_MIC)
+#define TEST_FIRST_MIC  (700)
+#define TEST_SECOND_MIC (-300)
+
+static void prv_feed_both_mics(uint32_t frames) {
+  for (uint32_t i = 0; i < frames; i++) {
+    pbl_test_assert(s_mic_running);
+    pbl_test_assert_eq(s_mic_channels, 2);
+    pbl_test_assert_eq(s_dual_mic_buffer_len, 2 * AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES);
+    for (size_t j = 0; j < s_dual_mic_buffer_len; j++) {
+      s_dual_mic_buffer[j] = (j & 1) ? TEST_SECOND_MIC : TEST_FIRST_MIC;
+    }
+    s_mic_handler(s_dual_mic_buffer, s_dual_mic_buffer_len, s_mic_context);
+  }
+  fake_system_task_callbacks_invoke_pending();
+}
+
+//! Recording to an app that asks for both microphones, after the restart that asking causes.
+static void prv_start_recording_both_mics(void) {
+  prv_start_recording_after_boot();
+  pbl_test_assert_eq(s_mic_channels, 1);
+  prv_send_receiver_options(0x41, TEST_BOTH_MICS_FEATURES, 0);
+  pbl_test_assert_eq(s_mic_channels, 2);
+  pbl_test_assert(prv_spool_is_external());
+}
+
+//! The size every frame of the captured STREAM_DATA has, or -1 when they differ or there are none.
+static int prv_sent_frame_size(void) {
+  int size = -1;
+  for (uint32_t i = 0; i < s_data_count; i++) {
+    const uint8_t *data = s_data_notifications[i].data;
+    if (data[0] != AudioCompanionDataMsgIdStreamData) {
+      continue;
+    }
+    AudioCompanionStreamDataHeader header;
+    memcpy(&header, data, sizeof(header));
+    size_t at = sizeof(header);
+    for (uint8_t f = 0; f < header.frame_count; f++) {
+      uint16_t length;
+      memcpy(&length, data + at, sizeof(length));
+      if (size >= 0 && size != length) {
+        return -1;
+      }
+      size = length;
+      at += sizeof(length) + length;
+    }
+    pbl_test_assert_eq(at, s_data_notifications[i].length);
+  }
+  return size;
+}
+
+PBL_TEST(audio_companion, both_mics_are_recorded_only_for_a_receiver_that_asks) {
+  uint8_t buf[AUDIO_COMPANION_INFO_SIZE];
+  size_t length = sizeof(buf);
+  audio_companion_fill_info(buf, &length);
+  AudioCompanionInfo info;
+  memcpy(&info, buf, sizeof(info));
+  pbl_test_assert(info.watch_capabilities & AUDIO_COMPANION_CAPABILITY_SECOND_MIC);
+
+  prv_start_recording_after_boot();
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(s_mic_channels, 1);
+  pbl_test_assert(!s_second_encoder_exists);
+  pbl_test_assert_eq(prv_sent_frame_size(), s_encoded_length);
+}
+
+PBL_TEST(audio_companion, both_mics_travel_in_one_frame) {
+  prv_start_recording_after_boot();
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  s_uptime_seconds += 1;
+  s_data_count = 0;
+  prv_send_receiver_options(0x41, TEST_BOTH_MICS_FEATURES, 0);
+  pbl_test_assert_eq(s_mic_starts, 2);
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+
+  // The first encoder heard the first microphone and the second the other
+  pbl_test_assert_eq(s_first_mic_sample, TEST_FIRST_MIC);
+  pbl_test_assert_eq(s_second_mic_sample, TEST_SECOND_MIC);
+  pbl_test_assert_eq(s_second_encoded_frames, TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(prv_sent_frame_size(), 2 * s_encoded_length);
+  const CapturedNotification *data = prv_find_data_msg(AudioCompanionDataMsgIdStreamData);
+  const uint8_t *frame = data->data + sizeof(AudioCompanionStreamDataHeader) + sizeof(uint16_t);
+  pbl_test_assert_eq(frame[0], 0x53);
+  pbl_test_assert_eq(frame[s_encoded_length], 0x2a);
+
+  // The restart is an honest gap in one recording, as long as it took, and the count carries on
+  AudioCompanionStreamGapMsg gap;
+  pbl_test_assert(prv_last_gap_with_reason(AudioCompanionGapReasonMicConflict, &gap));
+  pbl_test_assert_eq(gap.first_missing_sequence, TEST_DRAIN_PUSH_FRAMES);
+  AudioCompanionStreamDataHeader header;
+  memcpy(&header, data->data, sizeof(header));
+  pbl_test_assert_eq(header.first_sequence, TEST_DRAIN_PUSH_FRAMES + gap.missing_frame_count);
+  pbl_test_assert(!prv_find_data_msg(AudioCompanionDataMsgIdStreamStart));
+
+  prv_send_receiver_options(0x42, TEST_BOTH_MICS_FEATURES, 0);
+  pbl_test_assert(prv_last_watch_stats().flags & AUDIO_COMPANION_WATCH_STATS_FLAG_SECOND_MIC);
+  pbl_test_assert_eq(s_mic_starts, 2); // asked again, nothing to change
+}
+
+PBL_TEST(audio_companion, both_mics_carry_on_while_the_phone_is_away) {
+  prv_start_recording_both_mics();
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+  const int starts = s_mic_starts;
+  audio_companion_handle_disconnect();
+  fake_system_task_callbacks_invoke_pending();
+  prv_feed_both_mics(100);
+  pbl_test_assert_eq(s_second_encoded_frames, TEST_DRAIN_PUSH_FRAMES + 100);
+
+  // Back, and the microphone never stopped for it
+  prv_subscribe(true, true);
+  prv_authenticate();
+  prv_send_receiver_options(0x43, TEST_BOTH_MICS_FEATURES, 0);
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(s_mic_starts, starts);
+
+  // An older app takes over: one microphone again
+  prv_send_receiver_options(0x44, TEST_ALL_RECEIVER_FEATURES, 0);
+  pbl_test_assert_eq(s_mic_channels, 1);
+  pbl_test_assert(!s_second_encoder_exists);
+  prv_run_drain_until_idle();
+  s_data_count = 0;
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(prv_sent_frame_size(), s_encoded_length);
+}
+
+PBL_TEST(audio_companion, second_mic_gives_way_before_the_first_loses_anything) {
+  prv_start_recording_both_mics();
+  s_encoded_length = 42;
+  audio_companion_handle_disconnect();
+  fake_system_task_callbacks_invoke_pending();
+
+  // Too busy to encode both: the first alone, and both again once it has caught up
+  prv_feed_both_mics(1);
+  s_mic_behind = true;
+  prv_feed_both_mics(5);
+  pbl_test_assert_eq(s_second_encoded_frames, 1);
+  s_mic_behind = false;
+  prv_feed_both_mics(1);
+  pbl_test_assert_eq(s_second_encoded_frames, 2);
+
+  // The phone stays away: past 60 % of the spool only the first goes in, and nothing is dropped
+  AudioCompanionSpoolStats spool;
+  do {
+    prv_feed_both_mics(10);
+    audio_companion_spool_get_stats(&spool);
+  } while (spool.current_bytes * 100 < spool.capacity_bytes * 60);
+  const uint32_t second_frames = s_second_encoded_frames;
+  const uint32_t first_frames = s_encoded_frames;
+  prv_feed_both_mics(500);
+  pbl_test_assert_eq(s_second_encoded_frames, second_frames);
+  pbl_test_assert_eq(s_encoded_frames, first_frames + 500);
+  audio_companion_spool_get_stats(&spool);
+  pbl_test_assert_eq(spool.dropped_overflow_frames, 0);
+}
+
+PBL_TEST(audio_companion, second_mic_stays_out_of_a_spool_on_the_heap) {
+  s_last_reboot_reason = RebootReasonCode_Watchdog;
+  s_last_reboot_reason_full.code = RebootReasonCode_Watchdog;
+  audio_companion_test_reset();
+  mic_manager_init();
+  audio_companion_init();
+  prv_start_recording_after_boot();
+  prv_send_receiver_options(0x41, TEST_BOTH_MICS_FEATURES, 0);
+  pbl_test_assert(!prv_spool_is_external());
+  s_data_count = 0;
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(s_second_encoded_frames, 0);
+  pbl_test_assert_eq(prv_sent_frame_size(), s_encoded_length);
+}
+
+PBL_TEST(audio_companion, one_mic_records_when_both_cannot) {
+  for (int cause = 0; cause < 2; cause++) {
+    s_second_encoder_fits = cause != 0;
+    s_mic_both_start_succeeds = cause != 1;
+    prv_start_recording_after_boot();
+    prv_send_receiver_options(0x41, TEST_BOTH_MICS_FEATURES, 0);
+    pbl_test_assert_eq(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+    pbl_test_assert_eq(s_mic_channels, 1);
+    pbl_test_assert(!s_second_encoder_exists);
+    const int starts = s_mic_starts;
+    prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+    prv_send_receiver_options(0x42, TEST_BOTH_MICS_FEATURES, 0);
+    pbl_test_assert_eq(s_mic_starts, starts); // not tried over and over
+
+    // The next time the microphone starts, both are tried again
+    s_second_encoder_fits = true;
+    s_mic_both_start_succeeds = true;
+    audio_companion_set_enabled(false);
+    fake_system_task_callbacks_invoke_pending();
+    pbl_test_assert(!s_mic_running);
+    audio_companion_set_enabled(true);
+    fake_system_task_callbacks_invoke_pending();
+    pbl_test_assert_eq(s_mic_channels, 2);
+    audio_companion_set_enabled(false);
+    fake_system_task_callbacks_invoke_pending();
+    pbl_test_assert(!s_second_encoder_exists);
+    audio_companion_handle_disconnect();
+    fake_system_task_callbacks_invoke_pending();
+  }
+}
+
+PBL_TEST(audio_companion, both_mics_come_back_after_dictation) {
+  prv_start_recording_both_mics();
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+  static int16_t s_dictation_frame[AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES];
+  pbl_test_assert(mic_manager_acquire(MicClientVoiceDictation, prv_other_mic_handler, NULL,
+                                      s_dictation_frame, AUDIO_COMPANION_DEFAULT_FRAME_SAMPLES,
+                                      NULL, NULL));
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(s_mic_channels, 1);
+  pbl_test_assert(!s_second_encoder_exists); // its memory is dictation's to use
+  mic_manager_release(MicClientVoiceDictation);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(mic_manager_get_owner(), MicClientBackground);
+  pbl_test_assert_eq(s_mic_channels, 2);
+  s_uptime_seconds += 1;
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(s_second_encoded_frames, 2 * TEST_DRAIN_PUSH_FRAMES);
+}
+
+PBL_TEST(audio_companion, a_burst_in_quiet_still_goes_out_quickly) {
+  prv_start_recording_both_mics();
+  s_encoded_length = 42;
+  prv_send_receiver_options(0x40, TEST_BOTH_MICS_FEATURES, TEST_HOLD_S);
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+  s_data_count = 0;
+  prv_feed_both_mics(400);
+  TimerID drain = audio_companion_test_get_drain_timer();
+  pbl_test_assert(!audio_companion_test_drain_timer_running());
+
+  // The hold ends in a quiet room, so no frames come to ask for slices: the timer sends it all
+  pbl_test_assert(stub_new_timer_fire(audio_companion_test_get_hold_timer()));
+  fake_system_task_callbacks_invoke_pending();
+  prv_send_receiver_health(0x45);
+  pbl_test_assert(stub_new_timer_fire(drain));
+  pbl_test_assert_eq(stub_new_timer_timeout(drain), 100);
+  fake_system_task_callbacks_invoke_pending();
+  uint32_t slices = 0;
+  while (audio_companion_spool_frames_pending_send() > 0) {
+    s_data_count = 0;
+    pbl_test_assert(stub_new_timer_fire(drain));
+    fake_system_task_callbacks_invoke_pending();
+    pbl_test_assert(++slices < 40);
+  }
+  AudioCompanionSpoolStats spool;
+  audio_companion_spool_get_stats(&spool);
+  pbl_test_assert_eq(spool.frames_pending_send, 0);
+}
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_PTT
+PBL_TEST(audio_companion, a_question_is_the_first_mic_alone) {
+  prv_start_recording_both_mics();
+  s_control_count = 0;
+  s_data_count = 0;
+  pbl_test_assert(audio_companion_ptt_arm(BUTTON_ID_SELECT, AudioCompanionPttTriggerInApp));
+  audio_companion_ptt_commit();
+  fake_system_task_callbacks_invoke_pending();
+  prv_feed_both_mics(TEST_DRAIN_PUSH_FRAMES);
+  uint32_t question_frames = 0;
+  for (uint32_t i = 0; i < s_data_count; i++) {
+    const uint8_t *data = s_data_notifications[i].data;
+    if (data[0] != AudioCompanionDataMsgIdPttAudio) {
+      continue;
+    }
+    AudioCompanionPttAudioHeader header;
+    memcpy(&header, data, sizeof(header));
+    pbl_test_assert_eq(s_data_notifications[i].length,
+                       sizeof(header) +
+                           header.frame_count * (sizeof(uint16_t) + (size_t)s_encoded_length));
+    question_frames += header.frame_count;
+  }
+  pbl_test_assert(question_frames > 0);
+  pbl_test_assert_eq(prv_sent_frame_size(), 2 * s_encoded_length); // the recording keeps both
+}
+#endif
+#endif
+
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
 // ---- Two-microphone test ----
 
@@ -6091,6 +6427,26 @@ PBL_TEST(audio_companion, a_still_watch_does_not_nag_for_the_mic_during_a_dual_m
   prv_feed_dual_frames(TEST_FRAMES_A_SECOND);
   pbl_test_assert_eq(mic_manager_get_owner(), MicClientBackground);
   pbl_test_assert_eq(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
+}
+
+PBL_TEST(audio_companion, dual_mic_clip_and_the_memory_check_never_share_the_memory) {
+  prv_start_recording_after_boot_for(false);
+  prv_record_dual_clip(1);
+  // The clip is kept where the check would write
+  pbl_test_assert(!audio_companion_memory_trial_start_check());
+  pbl_test_assert(!audio_companion_memory_trial_check_running());
+  prv_dual_mic_request(0x52, AudioCompanionDualMicOpDiscard, 0, TEST_CLIP_ID, 0, 0);
+
+  // Without a clip the check runs, and with it done a clip can be recorded there again
+  pbl_test_assert(audio_companion_memory_trial_start_check());
+  while (audio_companion_memory_trial_check_running()) {
+    fake_system_task_callbacks_invoke_pending();
+  }
+  AudioCompanionMemoryTrialStatus status;
+  audio_companion_memory_trial_get_status(&status);
+  pbl_test_assert_eq(status.check_state, AudioCompanionMemoryCheckPassed);
+  prv_record_dual_clip(1);
+  pbl_test_assert_eq(prv_last_dual_mic_state().phase, AudioCompanionDualMicPhaseReady);
 }
 
 PBL_TEST(audio_companion, dual_mic_transfer_backs_off_and_gives_up_on_a_full_link) {

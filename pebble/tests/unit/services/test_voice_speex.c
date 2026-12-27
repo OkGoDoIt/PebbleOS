@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <pbl/kernel/heap.h>
 #include <pbl/kernel/scratch.h>
 
 #include <fake_mutex.h>
@@ -41,6 +42,21 @@ void pbl_free(void *ptr) {
   }
   free(ptr);
 }
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+static unsigned int s_heap_free = 60000;
+
+struct pbl_heap *pbl_malloc_heap(void) {
+  return nullptr;
+}
+
+void pbl_heap_stats(struct pbl_heap *heap, unsigned int *used, unsigned int *free,
+                    unsigned int *max_free) {
+  *used = 0;
+  *free = s_heap_free;
+  *max_free = s_heap_free;
+}
+#endif
 
 static unsigned int prv_allocations(void) {
   return fake_ram_allocations();
@@ -142,3 +158,57 @@ PBL_TEST(voice_speex, scratch_stack_holds_the_encoder) {
 
   voice_speex_deinit();
 }
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+static void prv_tone(int16_t *frame, int n, int start, int period) {
+  for (int i = 0; i < n; ++i) {
+    frame[i] = ((start + i) % period < period / 2) ? 1500 : -1500;
+  }
+}
+
+PBL_TEST(voice_speex, second_encoder_leaves_the_first_as_it_was) {
+  enum { kFrames = 40, kBytes = VOICE_SPEEX_BIT_RATE / 50 / 8 };
+  static uint8_t s_alone[kFrames][kBytes];
+  static uint8_t s_beside[kFrames][kBytes];
+  static uint8_t s_second[kFrames][kBytes];
+  static uint8_t s_second_as_first[kFrames][kBytes];
+  int16_t second[320];
+
+  for (int pass = 0; pass < 3; ++pass) {
+    pbl_test_assert(voice_speex_init());
+    if (pass == 1) {
+      pbl_test_assert(voice_speex_second_init());
+      pbl_test_assert(voice_speex_second_init()); // already there
+    }
+    int16_t *const frame = voice_speex_get_frame_buffer();
+    for (int i = 0; i < kFrames; ++i) {
+      prv_tone(frame, 320, i * 320, pass == 2 ? 90 : 128);
+      uint8_t *const out =
+          pass == 0 ? s_alone[i] : pass == 1 ? s_beside[i] : s_second_as_first[i];
+      pbl_test_assert_eq(voice_speex_encode_frame(frame, out, kBytes), kBytes);
+      if (pass == 1) {
+        prv_tone(second, 320, i * 320, 90);
+        pbl_test_assert_eq(voice_speex_second_encode_frame(second, s_second[i], kBytes), kBytes);
+      }
+    }
+    voice_speex_second_deinit(); // nothing to do when there is none
+    voice_speex_deinit();
+  }
+  // Each microphone's audio is what it would be if it recorded alone
+  pbl_test_assert_mem_eq(s_beside, s_alone, sizeof(s_alone));
+  pbl_test_assert_mem_eq(s_second, s_second_as_first, sizeof(s_second));
+}
+
+PBL_TEST(voice_speex, second_encoder_leaves_memory_for_the_watch) {
+  pbl_test_assert(voice_speex_init());
+  const int allocations = s_kernel_allocations;
+  s_heap_free = 16000;
+  pbl_test_assert(!voice_speex_second_init());
+  pbl_test_assert_eq(s_kernel_allocations, allocations);
+  s_heap_free = 60000;
+  pbl_test_assert(voice_speex_second_init());
+  voice_speex_second_deinit();
+  pbl_test_assert_eq(s_kernel_allocations, allocations);
+  voice_speex_deinit();
+}
+#endif
