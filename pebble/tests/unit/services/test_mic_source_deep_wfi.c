@@ -95,6 +95,23 @@ bool pbl_sys_work_try_call(pbl_work_call_fn_t cb, void *data) {
 void pbl_task_wdt_feed_self(void) {
 }
 
+struct pbl_workq pbl_sys_workq;
+static struct pbl_work *s_boosted;
+
+bool pbl_work_submit_boosted(struct pbl_workq *q, struct pbl_work *work) {
+  pbl_test_assert_ptr_eq(q, &pbl_sys_workq);
+  const bool queued = s_boosted == nullptr;
+  s_boosted = work;
+  return queued;
+}
+
+static void prv_run_boosted(void) {
+  struct pbl_work *const work = s_boosted;
+  pbl_test_assert(work);
+  s_boosted = nullptr;
+  work->fn(work);
+}
+
 static void prv_dispatch_one(void) {
   pbl_test_assert(s_queued > 0);
   pbl_work_call_fn_t cb = s_callbacks[0];
@@ -123,6 +140,7 @@ PBL_TEST_SETUP(mic_source_deep_wfi) {
   s_queued = s_delivered = s_released = 0;
   s_max_free = 16384;
   s_start_result = 0;
+  s_boosted = nullptr;
   memset(s_first_samples, 0, sizeof(s_first_samples));
 }
 
@@ -163,6 +181,47 @@ PBL_TEST(mic_source_deep_wfi, yields_between_bounded_dispatch_batches) {
   prv_dispatch_one();
   pbl_test_assert_eq(s_delivered, 12);
   pbl_test_assert_eq(s_queued, 0);
+}
+
+PBL_TEST(mic_source_deep_wfi, a_queue_past_half_runs_above_apps_until_it_has_caught_up) {
+  pbl_test_assert(mic_source_start(prv_frame, nullptr, s_frame, 320));
+  // An app has the processor: the ordinary work is queued and does not run. Four periods are half.
+  for (int i = 0; i < 4; i++) {
+    prv_period(i);
+  }
+  pbl_test_assert(!s_boosted);
+  pbl_test_assert(!mic_source_is_behind());
+  prv_period(4);
+  pbl_test_assert(s_boosted);
+  for (int i = 5; i < 8; i++) {
+    prv_period(i);
+  }
+  pbl_test_assert(mic_source_is_behind());
+
+  prv_run_boosted();
+  pbl_test_assert_eq(s_delivered, 8);
+  pbl_test_assert(!mic_source_is_behind());
+  prv_run_boosted(); // half was left, so it stays above the app for the rest
+  pbl_test_assert_eq(s_delivered, 16);
+  pbl_test_assert(!s_boosted);
+  for (int i = 0; i < 16; i++) {
+    pbl_test_assert_eq(s_first_samples[i], i / 2); // in order, none twice
+  }
+
+  // The ordinary work finds nothing left, and the next period is ordinary again.
+  prv_dispatch_one();
+  pbl_test_assert_eq(s_delivered, 16);
+  prv_period(8);
+  pbl_test_assert(!s_boosted);
+  pbl_test_assert_eq(s_queued, 1);
+
+  // Work left from a capture that stopped delivers nothing.
+  for (int i = 0; i < 5; i++) {
+    prv_period(i);
+  }
+  mic_source_stop();
+  prv_run_boosted();
+  pbl_test_assert_eq(s_delivered, 16);
 }
 
 PBL_TEST(mic_source_deep_wfi, queued_work_cannot_deliver_stopped_capture) {

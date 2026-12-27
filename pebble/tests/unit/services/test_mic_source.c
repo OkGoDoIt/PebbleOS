@@ -126,6 +126,16 @@ bool pbl_sys_work_try_call(pbl_work_call_fn_t cb, void *data) {
   return true;
 }
 
+struct pbl_workq pbl_sys_workq;
+static struct pbl_work *s_boosted;
+
+bool pbl_work_submit_boosted(struct pbl_workq *q, struct pbl_work *work) {
+  pbl_test_assert_ptr_eq(q, &pbl_sys_workq);
+  const bool queued = s_boosted == nullptr;
+  s_boosted = work;
+  return queued;
+}
+
 // Runs the queued callbacks, one round: what they queue stays queued.
 static int prv_run_work(void) {
   pbl_work_call_fn_t work[MAX_WORK];

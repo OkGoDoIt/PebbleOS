@@ -70,6 +70,17 @@ static volatile uint32_t s_dropped_frames;
 static volatile uint32_t s_xruns;
 
 static void prv_dispatch(void *data);
+static void prv_catch_up(struct pbl_work *work);
+
+//! SysWorkq runs below apps, so one that keeps the processor busy leaves the queue to fill. The
+//! frames then run boosted, above apps, until they have caught up.
+static PBL_WORK_DEFINE(s_catch_up_work, prv_catch_up);
+
+//! Whether more than @p quarters of the queue is waiting.
+static bool prv_fuller_than(uint32_t quarters) {
+  return circular_buffer_get_read_space_remaining(&s_src.fifo) * 4U >
+         s_src.fifo.buffer_size * quarters;
+}
 
 static void prv_schedule_from_isr(void) {
   // A drop is retried on the next period; losing samples beats a full queue
@@ -95,16 +106,17 @@ static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir di
   (void)circular_buffer_write(&s_src.fifo, period, bytes);
   (void)pbl_audio_period_ready(audio, dir, period);
 
-  if (!s_src.dispatch_pending &&
-      circular_buffer_get_read_space_remaining(&s_src.fifo) >= s_src.buffer_len * sizeof(int16_t)) {
+  if (prv_fuller_than(2U)) {
+    (void)pbl_work_submit_boosted(&pbl_sys_workq, &s_catch_up_work);
+  } else if (!s_src.dispatch_pending &&
+             circular_buffer_get_read_space_remaining(&s_src.fifo) >= s_src.buffer_len * sizeof(int16_t)) {
     prv_schedule_from_isr();
   }
 }
 
-static void prv_dispatch(void *data) {
-  bool more = false;
-
-  pbl_mutex_lock(&s_src.lock, PBL_FOREVER);
+//! Hands over a batch of frames.
+//! @return true if a whole frame still waits.
+static bool prv_run_frames_locked(void) {
   // Under the lock: the last client's frames may have been longer than this one's
   const uint16_t frame_bytes = s_src.buffer_len * sizeof(int16_t);
 
@@ -126,9 +138,24 @@ static void prv_dispatch(void *data) {
   }
 
   pbl_irq_lock();
-  more = s_src.running && circular_buffer_get_read_space_remaining(&s_src.fifo) >= frame_bytes;
-  s_src.dispatch_pending = more;
+  const bool more =
+      s_src.running && circular_buffer_get_read_space_remaining(&s_src.fifo) >= frame_bytes;
   pbl_irq_unlock();
+  return more;
+}
+
+static void prv_catch_up(struct pbl_work *work) {
+  pbl_mutex_lock(&s_src.lock, PBL_FOREVER);
+  if (prv_run_frames_locked()) {
+    (void)pbl_work_submit_boosted(&pbl_sys_workq, &s_catch_up_work);
+  }
+  pbl_mutex_unlock(&s_src.lock);
+}
+
+static void prv_dispatch(void *data) {
+  pbl_mutex_lock(&s_src.lock, PBL_FOREVER);
+  const bool more = prv_run_frames_locked();
+  s_src.dispatch_pending = more;
 
   if (more && !pbl_sys_work_try_call(prv_dispatch, nullptr)) {
     s_src.dispatch_pending = false;
@@ -249,6 +276,13 @@ void mic_source_stop(void) {
     prv_free_locked();
   }
   pbl_mutex_unlock(&s_src.lock);
+}
+
+bool mic_source_is_behind(void) {
+  pbl_irq_lock();
+  const bool behind = s_src.running && prv_fuller_than(3U);
+  pbl_irq_unlock();
+  return behind;
 }
 
 void mic_source_get_drop_stats(struct mic_source_drop_stats *stats) {

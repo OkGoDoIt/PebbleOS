@@ -27,8 +27,8 @@
 //! Channels of the frames clients receive.
 #define MIC_MANAGER_CHANNELS 1
 
-//! Channels of the frames MicClientDualMicTest receives, interleaved; the first is the microphone
-//! every other client hears.
+//! Channels of the frames of a client that asks for both microphones, interleaved; the first is
+//! the microphone every other client hears.
 #define MIC_MANAGER_DUAL_MIC_CHANNELS 2
 
 //! Handler for a full frame of captured audio, called on SysWorkq.
@@ -74,6 +74,12 @@ bool mic_manager_acquire(MicClient client, MicDataHandlerCB handler, void *conte
                          size_t buffer_len, MicManagerPreemptedCb on_preempted,
                          void *preempt_context);
 
+//! As mic_manager_acquire(), recording @p channels microphones: MIC_MANAGER_CHANNELS or
+//! MIC_MANAGER_DUAL_MIC_CHANNELS. @p buffer_len counts the samples of every channel.
+bool mic_manager_acquire_channels(MicClient client, uint8_t channels, MicDataHandlerCB handler,
+                                  void *context, int16_t *buffer, size_t buffer_len,
+                                  MicManagerPreemptedCb on_preempted, void *preempt_context);
+
 //! Holds the idle mic for an app client whose start is pending, so other apps see it as busy.
 //! Only that client or dictation may then acquire it. Cleared by acquire or release.
 //! @return true if the mic was idle and unreserved
@@ -109,3 +115,7 @@ struct mic_source_drop_stats {
 };
 
 void mic_source_get_drop_stats(struct mic_source_drop_stats *stats);
+
+//! Whether the queue to the client is nearly full: the watch is too busy to keep up, and audio is
+//! lost next. For a client's data handler, to leave out work it can do without.
+bool mic_source_is_behind(void);
