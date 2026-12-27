@@ -250,6 +250,26 @@ void timeline_layout_init_info(TimelineLayoutInfo *info, TimelineItem *item, tim
 void timeline_layout_deinit(TimelineLayout *timeline_layout);
 
 /**
+ * @brief Get the primary text of the pin and peek views.
+ *
+ * @param layout Layout.
+ * @return Text, empty if the pin has none.
+ */
+const char *timeline_layout_get_primary_text(const TimelineLayout *layout);
+
+/**
+ * @brief Get the text a peek shows below the primary text: how long until the pin starts, then its
+ * secondary text.
+ *
+ * @param layout Layout.
+ * @param[out] buffer Holds the text if it has to be written.
+ * @param buffer_size Size of @p buffer.
+ * @return Text, in @p buffer or in the attributes of the pin; empty if there is none.
+ */
+const char *timeline_layout_get_peek_secondary_text(const TimelineLayout *layout, char *buffer,
+                                                    size_t buffer_size);
+
+/**
  * @brief Get the frame of the pin icon.
  *
  * @param bounds Bounds of the layout.

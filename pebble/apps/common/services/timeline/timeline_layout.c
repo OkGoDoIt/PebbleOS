@@ -542,22 +542,36 @@ static const char *prv_get_secondary_text(const TimelineLayout *layout) {
              ?: attribute_get_string(attributes, layout->impl->attributes.secondary_id, "");
 }
 
+const char *timeline_layout_get_primary_text(const TimelineLayout *layout) {
+  const AttributeList *attributes = layout->layout_layer.attributes;
+  const char *text =
+      layout->impl->get_primary_text ? layout->impl->get_primary_text(layout) : nullptr;
+  return text
+             ?: attribute_get_string(attributes, AttributeIdShortTitle, nullptr)
+             ?: attribute_get_string(attributes, layout->impl->attributes.primary_id, "");
+}
+
+const char *timeline_layout_get_peek_secondary_text(const TimelineLayout *layout, char *buffer,
+                                                    size_t buffer_size) {
+  if (pbl_realtime() >= layout->info->timestamp) {
+    return prv_get_secondary_text(layout);
+  }
+  clock_get_until_time(buffer, buffer_size, layout->info->timestamp, 24 /* max_relative_hrs */);
+  return buffer;
+}
+
 static void prv_peek_time_text_update(const LayoutLayer *layout_ref,
                                       const LayoutNodeTextDynamicConfig *config, char *buffer,
                                       bool render) {
   const TimelineLayout *layout = (TimelineLayout *)layout_ref;
-  if (pbl_realtime() < layout->info->timestamp) {
-    clock_get_until_time(buffer, config->buffer_size, layout->info->timestamp,
-                         24 /* max_relative_hrs */);
-  } else {
-    strncpy(buffer, prv_get_secondary_text(layout), config->buffer_size);
+  const char *text = timeline_layout_get_peek_secondary_text(layout, buffer, config->buffer_size);
+  if (text != buffer) {
+    strncpy(buffer, text, config->buffer_size);
     buffer[config->buffer_size - 1] = '\0';
   }
 }
 
 static GTextNode *prv_create_pin_view_node(TimelineLayout *layout) {
-  const AttributeList *attributes = layout->layout_layer.attributes;
-
   const size_t num_vertical_nodes = 3;
   GTextNodeVertical *vertical_node = graphics_text_node_create_vertical(num_vertical_nodes);
   const bool is_future = (layout->info->scroll_direction == TimelineScrollDirectionDown);
@@ -614,12 +628,7 @@ static GTextNode *prv_create_pin_view_node(TimelineLayout *layout) {
 
     GTextNodeText *primary_node = (GTextNodeText *)layout_create_text_node_from_config(
         &layout->layout_layer, &s_primary_config.extent.node);
-    const char *primary_text =
-        layout->impl->get_primary_text ? layout->impl->get_primary_text(layout) : nullptr;
-    primary_node->text =
-        primary_text
-            ?: attribute_get_string(attributes, AttributeIdShortTitle, nullptr)
-            ?: attribute_get_string(attributes, layout->impl->attributes.primary_id, "");
+    primary_node->text = timeline_layout_get_primary_text(layout);
     if (!is_peek) {
       primary_node->alignment = prv_get_pin_text_alignment();
     }
