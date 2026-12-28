@@ -3701,9 +3701,9 @@ static void prv_update_spool_backing_locked(void) {
 //! Capture is pausing for a reason of the watch's own. What the spool still holds goes out to a
 //! listening receiver first, and the drain stops itself once it is empty (prv_drain_locked).
 static void prv_pause_drain_locked(void) {
-  if (prv_session_ready_locked() && s_stream_active &&
-      (audio_companion_spool_frames_pending_send() > 0 ||
-       audio_companion_spool_has_pending_gap())) {
+  const bool waiting = s_stream_active && (audio_companion_spool_frames_pending_send() > 0 ||
+                                           audio_companion_spool_has_pending_gap());
+  if (waiting && prv_session_ready_locked()) {
     if (!s_drain_timer_running) {
       prv_start_drain_timer_locked();
     }
@@ -3713,7 +3713,11 @@ static void prv_pause_drain_locked(void) {
     return;
   }
   prv_stop_drain_timer_locked();
-  prv_finish_flush_locked();
+  if (!waiting) {
+    prv_finish_flush_locked();
+  }
+  // Otherwise the receiver went, as when its app closes while the phone keeps the link. Ending the
+  // stream here would discard what is held; it goes out when the receiver returns.
 }
 
 //! A stop that would end the stream with audio still held: send it first, then end the stream
@@ -3742,8 +3746,7 @@ static bool prv_end_stream_after_flush_locked(uint8_t stop_reason) {
   return true;
 }
 
-//! A pause's flush has finished, given up, or lost its receiver: end a stream that was waiting
-//! for it.
+//! A pause's flush has finished or given up: end a stream that was waiting for it.
 static void prv_finish_flush_locked(void) {
   if (s_stream_end_reason == 0) {
     return;

@@ -5962,6 +5962,84 @@ PBL_TEST(audio_companion, what_cannot_be_sent_at_a_stop_is_reported_lost) {
   pbl_test_assert(prv_find_data_msg(AudioCompanionDataMsgIdStreamStop));
 }
 
+//! No unsent frame was dropped or called lost. The few sent but never confirmed go out again.
+static void prv_assert_the_rest_was_sent(uint32_t frames) {
+  pbl_test_assert_eq(prv_data_frames_sent(), frames + TEST_DRAIN_PUSH_FRAMES);
+  for (uint32_t i = 0; i < s_data_count; i++) {
+    if (s_data_notifications[i].data[0] == AudioCompanionDataMsgIdStreamGap) {
+      AudioCompanionStreamGapMsg gap;
+      memcpy(&gap, s_data_notifications[i].data, sizeof(gap));
+      pbl_test_assert(gap.reason != AudioCompanionGapReasonSpoolOverflow);
+    }
+  }
+}
+
+//! Recording is stopped with 300 frames held, and the receiver leaves before they are out. It
+//! returns still wanting no recording and says so again: the frames, then the end of the stream.
+static void prv_assert_a_stop_survives(void (*receiver_leaves)(void)) {
+  prv_start_holding();
+  prv_feed_frames(300);
+  uint8_t pause[sizeof(AudioCompanionPauseRequestMsg)];
+  size_t length = 0;
+  prv_build_pause(pause, &length, 0x43, AudioCompanionPauseReasonUser);
+  s_notify_data_succeeds = false;
+  prv_send_control(pause, length);
+  pbl_test_assert(!s_mic_running);
+  receiver_leaves();
+  fake_system_task_callbacks_invoke_pending();
+  s_notify_data_succeeds = true;
+  s_data_count = 0;
+  prv_subscribe(true, true);
+  prv_authenticate();
+  prv_send_control(pause, length);
+  prv_run_drain_until_idle();
+  pbl_test_assert(!s_mic_running);
+  prv_assert_the_rest_was_sent(300);
+  const CapturedNotification *stop = prv_find_data_msg(AudioCompanionDataMsgIdStreamStop);
+  pbl_test_assert(stop);
+  pbl_test_assert(stop > prv_find_data_msg(AudioCompanionDataMsgIdStreamData));
+  pbl_test_assert(!prv_spool_is_external());
+  pbl_test_assert(!fake_ram_in_use());
+}
+
+PBL_TEST(audio_companion, a_stop_survives_the_link_going_down) {
+  prv_assert_a_stop_survives(audio_companion_handle_disconnect);
+}
+
+static void prv_receiver_app_closes(void) {
+  prv_subscribe(false, false); // its subscriptions go; the phone keeps the link for other apps
+}
+
+PBL_TEST(audio_companion, a_stop_survives_the_app_closing_on_a_link_that_stays) {
+  prv_assert_a_stop_survives(prv_receiver_app_closes);
+}
+
+static void prv_receiver_goes_silent(void) {
+  s_uptime_seconds += 60;
+  stub_new_timer_fire(audio_companion_test_get_drain_timer());
+}
+
+PBL_TEST(audio_companion, a_stop_survives_a_receiver_presumed_gone) {
+  prv_assert_a_stop_survives(prv_receiver_goes_silent);
+}
+
+PBL_TEST(audio_companion, audio_waiting_when_recording_is_switched_off_goes_out_once_it_is_on) {
+  prv_start_holding();
+  audio_companion_handle_disconnect();
+  fake_system_task_callbacks_invoke_pending();
+  prv_feed_frames(300);
+  audio_companion_set_enabled(false);
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert(!s_mic_running);
+  audio_companion_set_enabled(true);
+  prv_subscribe(true, true);
+  prv_authenticate();
+  prv_run_drain_until_idle();
+  pbl_test_assert(s_mic_running);
+  pbl_test_assert_eq(prv_current_stream_id(), s_held_stream_id);
+  prv_assert_the_rest_was_sent(300);
+}
+
 PBL_TEST(audio_companion, a_long_backlog_is_all_sent_before_a_stop_ends_the_stream) {
   prv_start_holding();
   prv_feed_frames(1500);
