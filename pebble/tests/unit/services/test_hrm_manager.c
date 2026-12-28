@@ -109,12 +109,29 @@ static AccelDataReadyCallback s_accel_data_cb;
 static void *s_accel_data_cb_context;
 static int s_accel_consume_calls;
 static int s_accel_waiting_batches;
+// Samples the accelerometer produced, numbered from 0, that the subscription has not read yet
+static bool s_accel_stream;
+static AccelRawData *s_accel_buffer;
+static int16_t s_accel_next;
+static uint32_t s_accel_waiting;
+static uint32_t s_accel_buffered;
+
+static void prv_accel_fill(void) {
+  while (s_accel_waiting > 0 && s_accel_buffered < HRM_MANAGER_ACCEL_MANAGER_SAMPLES_PER_UPDATE) {
+    s_accel_buffer[s_accel_buffered++] = (AccelRawData){.x = s_accel_next++};
+    s_accel_waiting--;
+  }
+}
 
 AccelManagerState *sys_accel_manager_data_subscribe(AccelSamplingRate rate,
                                                     AccelDataReadyCallback data_cb, void *context,
                                                     PebbleTask handler_task) {
   s_accel_data_cb = data_cb;
   s_accel_data_cb_context = context;
+  // A subscription starts at the next sample
+  s_accel_next += s_accel_waiting + s_accel_buffered;
+  s_accel_waiting = 0;
+  s_accel_buffered = 0;
   return &s_accel_state;
 }
 
@@ -129,6 +146,9 @@ uint32_t accel_manager_set_jitterfree_sampling_rate(AccelManagerState *state,
 
 int sys_accel_manager_set_sample_buffer(AccelManagerState *state, AccelRawData *buffer,
                                         uint32_t samples_per_update) {
+  pbl_test_assert_eq(samples_per_update, HRM_MANAGER_ACCEL_MANAGER_SAMPLES_PER_UPDATE);
+  s_accel_buffer = buffer;
+  s_accel_buffered = 0;
   return 0;
 }
 
@@ -136,17 +156,43 @@ uint32_t sys_accel_manager_get_num_samples(AccelManagerState *state, uint64_t *t
                                            uint32_t *generation) {
   *timestamp_ms = 0;
   *generation = 0;
+  if (s_accel_stream) {
+    prv_accel_fill();
+    return s_accel_buffered;
+  }
   return HRM_MANAGER_ACCEL_MANAGER_SAMPLES_PER_UPDATE;
 }
 
 bool sys_accel_manager_consume_samples(AccelManagerState *state, uint32_t samples,
                                        uint32_t generation, bool *more) {
   s_accel_consume_calls++;
+  if (s_accel_stream) {
+    pbl_test_assert_eq(samples, s_accel_buffered);
+    s_accel_buffered = 0;
+    prv_accel_fill();
+    *more = s_accel_buffered == HRM_MANAGER_ACCEL_MANAGER_SAMPLES_PER_UPDATE;
+    return true;
+  }
   *more = s_accel_waiting_batches > 0;
   if (*more) {
     s_accel_waiting_batches--;
   }
   return true;
+}
+
+uint32_t accel_manager_take_samples(AccelManagerState *state, AccelRawData *out, uint32_t max) {
+  uint32_t taken = 0;
+
+  pbl_test_assert_ptr_eq(state, &s_accel_state);
+  for (prv_accel_fill(); s_accel_buffered > 0; prv_accel_fill()) {
+    for (uint32_t i = 0; i < s_accel_buffered; i++) {
+      if (taken < max) {
+        out[taken++] = s_accel_buffer[i];
+      }
+    }
+    s_accel_buffered = 0;
+  }
+  return taken;
 }
 
 // -----------------------------------------------------------------------------
@@ -254,6 +300,10 @@ PBL_TEST_SETUP(hrm_manager) {
   s_accel_data_cb_context = nullptr;
   s_accel_consume_calls = 0;
   s_accel_waiting_batches = 0;
+  s_accel_stream = false;
+  s_accel_next = 0;
+  s_accel_waiting = 0;
+  s_accel_buffered = 0;
   s_activity_prefs_spo2_is_enabled = false;
   hrm_manager_init();
   hrm_manager_enable(true);
@@ -332,6 +382,83 @@ PBL_TEST(hrm_manager, accel_event_drains_waiting_batches) {
   s_accel_data_cb(s_accel_data_cb_context);
 
   pbl_test_assert_eq(s_accel_consume_calls, 3);
+  sys_hrm_manager_unsubscribe(session_ref);
+  fake_sys_work_callbacks_invoke_pending();
+}
+
+// Lets the accelerometer sample, handling each full batch as it comes in
+static void prv_accel_run(uint32_t samples) {
+  for (uint32_t i = 0; i < samples; i++) {
+    s_accel_waiting++;
+    if (s_accel_waiting + s_accel_buffered == HRM_MANAGER_ACCEL_MANAGER_SAMPLES_PER_UPDATE) {
+      s_accel_data_cb(s_accel_data_cb_context);
+    }
+  }
+}
+
+// The front end reads get every sample once and in order, whatever part of a batch they fall in:
+// 80 samples a read (3.2 s), 25 (1 s), and sizes around a batch and up to the whole 4 s buffer
+PBL_TEST(hrm_manager, front_end_reads_get_every_accel_sample_in_order) {
+  static const uint32_t reads[] = {80, 80, 80, 25, 25, 24, 26, 1, 49, 0, 80, 99, 100, 3, 100, 80};
+  HRMSessionRef session_ref = sys_hrm_manager_app_subscribe(1, 1, PBL_SEC_PER_MIN, HRMFeature_BPM);
+  fake_sys_work_callbacks_invoke_pending();
+  s_accel_stream = true;
+  int16_t expected = 0;
+
+  for (size_t r = 0; r < PBL_ARRAY_SIZE(reads); r++) {
+    prv_accel_run(reads[r]);
+    const HRMAccelData *data = hrm_manager_get_accel_data();
+    pbl_test_assert_eq(data->num_samples, reads[r]);
+    for (uint32_t i = 0; i < data->num_samples; i++) {
+      pbl_test_assert_eq(data->data[i].x, expected++);
+    }
+    hrm_manager_release_accel_data();
+  }
+
+  sys_hrm_manager_unsubscribe(session_ref);
+  fake_sys_work_callbacks_invoke_pending();
+}
+
+// A read held up for more than the 4 s buffered keeps the oldest samples and loses the rest, and
+// the next read starts from there
+PBL_TEST(hrm_manager, late_front_end_read_drops_only_what_does_not_fit) {
+  HRMSessionRef session_ref = sys_hrm_manager_app_subscribe(1, 1, PBL_SEC_PER_MIN, HRMFeature_BPM);
+  fake_sys_work_callbacks_invoke_pending();
+  s_accel_stream = true;
+
+  prv_accel_run(HRM_MANAGER_MAX_ACCEL_SAMPLES + 13);
+  const HRMAccelData *data = hrm_manager_get_accel_data();
+  pbl_test_assert_eq(data->num_samples, HRM_MANAGER_MAX_ACCEL_SAMPLES);
+  pbl_test_assert_eq(data->data[0].x, 0);
+  pbl_test_assert_eq(data->data[HRM_MANAGER_MAX_ACCEL_SAMPLES - 1].x,
+                     HRM_MANAGER_MAX_ACCEL_SAMPLES - 1);
+  hrm_manager_release_accel_data();
+
+  prv_accel_run(5);
+  data = hrm_manager_get_accel_data();
+  pbl_test_assert_eq(data->num_samples, 5);
+  pbl_test_assert_eq(data->data[0].x, HRM_MANAGER_MAX_ACCEL_SAMPLES + 13);
+  hrm_manager_release_accel_data();
+
+  sys_hrm_manager_unsubscribe(session_ref);
+  fake_sys_work_callbacks_invoke_pending();
+}
+
+// Samples no read took before the sensor went off are not paired with the next session's frames
+PBL_TEST(hrm_manager, accel_samples_do_not_outlive_their_session) {
+  HRMSessionRef session_ref = sys_hrm_manager_app_subscribe(1, 1, PBL_SEC_PER_MIN, HRMFeature_BPM);
+  fake_sys_work_callbacks_invoke_pending();
+  s_accel_stream = true;
+  prv_accel_run(60);
+  sys_hrm_manager_unsubscribe(session_ref);
+  fake_sys_work_callbacks_invoke_pending();
+
+  session_ref = sys_hrm_manager_app_subscribe(1, 1, PBL_SEC_PER_MIN, HRMFeature_BPM);
+  fake_sys_work_callbacks_invoke_pending();
+
+  const HRMAccelData *data = hrm_manager_get_accel_data();
+  pbl_test_assert_eq(data->num_samples, 0);
+  hrm_manager_release_accel_data();
   sys_hrm_manager_unsubscribe(session_ref);
   fake_sys_work_callbacks_invoke_pending();
 }

@@ -12,6 +12,7 @@
 #include <fake_sys_work.h>
 #include <fake_work.h>
 #include <pbl_test.h>
+#include <pebble/services/accel_manager.h>
 #include <pebble/services/hrm/hrm_ppg.h>
 
 #define GREEN      PBL_SENSOR_SPEC(PBL_SENSOR_INTENSITY, PBL_SENSOR_MOD_LIGHT_GREEN)
@@ -90,6 +91,17 @@ static HRMData s_data[MAX_DATA];
 static int s_num_data;
 static HRMAccelData s_accel;
 static int s_accel_releases;
+// Samples in the accelerometer's FIFO, which a flush brings in
+static uint32_t s_accel_in_fifo;
+static int s_accel_flushes;
+
+void accel_manager_flush(void) {
+  s_accel_flushes++;
+  for (; s_accel_in_fifo > 0U; s_accel_in_fifo--) {
+    s_accel.data[s_accel.num_samples] = (AccelRawData){.x = (int16_t)s_accel.num_samples};
+    s_accel.num_samples++;
+  }
+}
 
 void hrm_manager_new_data_cb(const HRMData *data) {
   pbl_test_assert(s_num_data < MAX_DATA);
@@ -141,6 +153,8 @@ PBL_TEST_SETUP(hrm_ppg) {
   s_num_data = 0;
   s_accel = (HRMAccelData){};
   s_accel_releases = 0;
+  s_accel_in_fifo = 0U;
+  s_accel_flushes = 0;
   s_now_us = 1000000U;
   pbl_test_assert_eq(pbl_device_init(&SIM_PPG->dev), 0);
   pbl_ppg_sim_set_pulse(SIM_PPG, 60U, 15U);
@@ -245,6 +259,26 @@ PBL_TEST(hrm_ppg, frames_are_paired_with_the_accelerometer) {
     pbl_test_assert_eq(s_backend.frames[i].accel_mg[1], -i);
     pbl_test_assert_eq(s_backend.frames[i].accel_mg[2], 1000);
   }
+}
+
+PBL_TEST(hrm_ppg, frames_get_the_samples_still_in_the_accelerometer) {
+  pbl_test_assert_eq(hrm_ppg_start(HRMFeature_BPM, false), 0);
+
+  s_accel_in_fifo = 32U;
+  prv_batch();
+
+  // Once, ahead of the processing, however many batches the front end report takes
+  pbl_test_assert_eq(s_accel_flushes, 1);
+  prv_batch();
+  pbl_test_assert_eq(s_accel_flushes, 1);
+
+  fake_sys_work_callbacks_invoke_pending();
+  for (int16_t i = 0; i < 32; i++) {
+    pbl_test_assert_eq(s_backend.frames[i].accel_mg[0], i);
+  }
+
+  prv_batch();
+  pbl_test_assert_eq(s_accel_flushes, 2);
 }
 
 PBL_TEST(hrm_ppg, accelerometer_holds_its_last_sample) {

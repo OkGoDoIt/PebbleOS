@@ -13,6 +13,7 @@
 #ifdef CONFIG_SENSOR_ACCEL
 #include <errno.h>
 #include <inttypes.h>
+#include <string.h>
 
 #include <pbl/analytics/analytics.h>
 #include <pbl/drivers/sensor.h>
@@ -567,6 +568,41 @@ bool accel_manager_consume_samples(AccelManagerState *state, uint32_t samples, u
   return success;
 }
 
+uint32_t accel_manager_take_samples(AccelManagerState *state, AccelRawData *out, uint32_t max) {
+  uint32_t taken = 0U;
+
+  pbl_sensing_lock(ACCEL);
+
+  for (;;) {
+    prv_fill(state);
+    if (state->num_samples == 0U) {
+      break;
+    }
+
+    const uint32_t n = PBL_MIN((uint32_t)state->num_samples, max - taken);
+    if (n > 0U) {
+      memcpy(&out[taken], state->raw_buffer, n * sizeof(*out));
+      taken += n;
+    }
+    state->num_samples = 0U;
+  }
+
+  // An event already out stays out: its consume finds an empty buffer and arms the next one
+  prv_arm(state);
+
+  pbl_sensing_unlock(ACCEL);
+
+  return taken;
+}
+
+void accel_manager_flush(void) {
+  const int ret = pbl_sensor_flush(ACCEL);
+
+  if (ret != 0 && ret != -ENOTSUP) {
+    PBL_LOG_WRN("Could not flush the accelerometer (%d)", ret);
+  }
+}
+
 void accel_manager_enable(bool on) {
   pbl_sensing_suspend(ACCEL, !on);
 }
@@ -871,6 +907,13 @@ PBL_SYSCALL(bool, sys_accel_manager_consume_samples, (VAL, AccelManagerState *, 
             (VAL, uint32_t, samples), (VAL, uint32_t, generation), (OUT, bool *, more)) {
   *more = false;
   return false;
+}
+
+uint32_t accel_manager_take_samples(AccelManagerState *state, AccelRawData *out, uint32_t max) {
+  return 0;
+}
+
+void accel_manager_flush(void) {
 }
 
 void accel_manager_enable(bool on) {

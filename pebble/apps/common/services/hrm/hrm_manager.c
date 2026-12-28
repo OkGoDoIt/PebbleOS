@@ -27,6 +27,7 @@
 #include <pbl/util/units.h>
 
 #include <pebble/applib/health_service.h>
+#include <pebble/services/accel_manager.h>
 #include <pebble/services/battery/battery_charger.h>
 #include <pebble/services/hrm/hrm_manager.h>
 #include <pebble/services/hrm/hrm_manager_private.h>
@@ -158,6 +159,8 @@ static void prv_handle_accel_data(void *data) {
     return;
   }
 
+  s_manager_state.accel_updates++;
+
   bool more;
   do {
     uint64_t timestamp_ms;
@@ -205,6 +208,8 @@ static void prv_accel_subscribe(void) {
   pbl_mutex_lock(&s_manager_state.accel_data_lock, PBL_FOREVER);
   s_manager_state.accel_state = accel_state;
   s_manager_state.accel_subscription = subscription;
+  // Samples of the last session, which no front end read took
+  s_manager_state.accel_data.num_samples = 0;
   pbl_mutex_unlock(&s_manager_state.accel_data_lock);
   sys_accel_manager_set_sample_buffer(accel_state, s_manager_state.accel_manager_buffer,
                                       HRM_MANAGER_ACCEL_MANAGER_SAMPLES_PER_UPDATE);
@@ -321,6 +326,7 @@ static bool prv_sensor_enable(HRMFeature features, bool low_latency) {
   s_manager_state.active_features = features;
   s_manager_state.enabled_features = features;
   s_manager_state.sensor_on_since_ticks = pbl_uptime_ticks();
+  s_manager_state.sensor_on_logged_ticks = s_manager_state.sensor_on_since_ticks;
   s_manager_state.unserved_timeout_logged = false;
   // Re-apply the current activity scene so a sensor power-cycle never drops back to the default
   // (least motion-tolerant) HR model while an activity is in progress.
@@ -330,9 +336,42 @@ static bool prv_sensor_enable(HRMFeature features, bool low_latency) {
   return true;
 }
 
+// Must hold s_manager_state.lock, with the sensor on
+static void prv_count_on_time(void) {
+  const uint64_t now_ticks = pbl_uptime_ticks();
+  s_manager_state.sensor_on_ticks += now_ticks - s_manager_state.sensor_on_logged_ticks;
+  s_manager_state.sensor_on_logged_ticks = now_ticks;
+}
+
+// For comparing two builds from the watch's log: how long the sensor ran, how often the
+// accelerometer woke the system for it, and whether the front end got 25 samples a second
+static void prv_log_cost(void) {
+  pbl_mutex_lock(&s_manager_state.lock, PBL_FOREVER);
+  if (s_manager_state.enabled_features != 0) {
+    prv_count_on_time();
+  }
+  const uint32_t on_s = (uint32_t)(s_manager_state.sensor_on_ticks / PBL_TICK_HZ);
+  s_manager_state.sensor_on_ticks = 0;
+  pbl_mutex_unlock(&s_manager_state.lock);
+
+  pbl_mutex_lock(&s_manager_state.accel_data_lock, PBL_FOREVER);
+  const uint32_t updates = s_manager_state.accel_updates;
+  const uint32_t samples = s_manager_state.accel_samples;
+  s_manager_state.accel_updates = 0;
+  s_manager_state.accel_samples = 0;
+  pbl_mutex_unlock(&s_manager_state.accel_data_lock);
+
+  PBL_LOG_INFO("Sensor on %" PRIu32 " s, accel updates %" PRIu32 ", samples %" PRIu32, on_s,
+               updates, samples);
+}
+PBL_ANALYTICS_COLLECTOR_DEFINE(prv_log_cost);
+
 // Take the sensor offline and release the accel subscription. Must hold s_manager_state.lock.
 static void prv_sensor_disable(void) {
   hrm_ppg_stop();
+  if (s_manager_state.enabled_features != 0) {
+    prv_count_on_time();
+  }
   // Stop tracking HRM on-time
   PBL_ANALYTICS_TIMER_STOP(hrm_on_time_ms);
   s_manager_state.active_features = 0;
@@ -1152,11 +1191,19 @@ void hrm_manager_enable(bool on) {
 }
 
 HRMAccelData *hrm_manager_get_accel_data(void) {
+  HRMAccelData *data = &s_manager_state.accel_data;
+
   pbl_mutex_lock(&s_manager_state.accel_data_lock, PBL_FOREVER);
-  return &s_manager_state.accel_data;
+  if (s_manager_state.accel_state) {
+    data->num_samples +=
+        accel_manager_take_samples(s_manager_state.accel_state, &data->data[data->num_samples],
+                                   PBL_ARRAY_SIZE(data->data) - data->num_samples);
+  }
+  return data;
 }
 
 void hrm_manager_release_accel_data(void) {
+  s_manager_state.accel_samples += s_manager_state.accel_data.num_samples;
   s_manager_state.accel_data.num_samples = 0; // Reset buffer
   pbl_mutex_unlock(&s_manager_state.accel_data_lock);
 }

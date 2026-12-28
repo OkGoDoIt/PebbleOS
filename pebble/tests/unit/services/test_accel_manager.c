@@ -702,6 +702,102 @@ PBL_TEST(accel_manager, a_consume_on_new_timers_hands_over_a_waiting_batch) {
   pbl_test_assert_eq(s_posted_events, 1);
 }
 
+//! Samples taken before a batch fills, and the batches after them, make up the whole stream
+PBL_TEST(accel_manager, a_take_returns_a_partial_batch_and_the_stream_goes_on) {
+  AccelRawData buffer[25];
+  AccelRawData out[100];
+  AccelManagerState *state = prv_subscribe_on_new_timers();
+  sys_accel_manager_set_sample_buffer(state, buffer, 25);
+
+  for (int16_t i = 0; i < 7; i++) {
+    prv_feed_xyz(i, 0, 0);
+  }
+  pbl_test_assert_eq(accel_manager_take_samples(state, out, 100), 7);
+  pbl_test_assert_eq(accel_manager_take_samples(state, out + 7, 93), 0);
+  pbl_test_assert_eq(s_posted_events, 0);
+
+  // The next batch is a full one from here
+  for (int16_t i = 7; i < 31; i++) {
+    prv_feed_xyz(i, 0, 0);
+  }
+  pbl_test_assert_eq(s_posted_events, 0);
+  prv_feed_xyz(31, 0, 0);
+  pbl_test_assert_eq(s_posted_events, 1);
+  pbl_test_assert_eq(accel_manager_take_samples(state, out + 7, 93), 25);
+
+  for (int16_t i = 0; i < 32; i++) {
+    pbl_test_assert_eq(out[i].x, i);
+  }
+}
+
+//! A take ahead of the event already out gets its batch and what waits behind it; the event then
+//! finds nothing and the next batch posts again
+PBL_TEST(accel_manager, a_take_with_an_event_out_leaves_nothing_behind) {
+  AccelRawData buffer[25];
+  AccelRawData out[100];
+  AccelManagerState *state = prv_subscribe_on_new_timers();
+  sys_accel_manager_set_sample_buffer(state, buffer, 25);
+  for (int16_t i = 0; i < 60; i++) {
+    prv_feed_xyz(i, 0, 0);
+  }
+  pbl_test_assert_eq(s_posted_events, 1);
+
+  pbl_test_assert_eq(accel_manager_take_samples(state, out, 100), 60);
+  for (int16_t i = 0; i < 60; i++) {
+    pbl_test_assert_eq(out[i].x, i);
+  }
+
+  uint64_t timestamp_ms;
+  uint32_t generation;
+  pbl_test_assert_eq(sys_accel_manager_get_num_samples(state, &timestamp_ms, &generation), 0);
+  pbl_test_assert(!prv_consume(state));
+  prv_feed(25);
+  pbl_test_assert_eq(s_posted_events, 2);
+}
+
+//! A take fills its output to the last sample and drops the later ones
+PBL_TEST(accel_manager, a_take_stops_at_its_capacity) {
+  AccelRawData buffer[25];
+  AccelRawData out[101] = {[100] = {.x = -1}};
+  AccelManagerState *state = prv_subscribe_on_new_timers();
+  sys_accel_manager_set_sample_buffer(state, buffer, 25);
+  for (int16_t i = 0; i < 110; i++) {
+    prv_feed_xyz(i, 0, 0);
+  }
+
+  pbl_test_assert_eq(accel_manager_take_samples(state, out, 100), 100);
+  pbl_test_assert_eq(out[0].x, 0);
+  pbl_test_assert_eq(out[99].x, 99);
+  pbl_test_assert_eq(out[100].x, -1);
+
+  prv_feed_xyz(110, 0, 0);
+  pbl_test_assert_eq(accel_manager_take_samples(state, out, 100), 1);
+  pbl_test_assert_eq(out[0].x, 110);
+}
+
+//! Taking from one subscription leaves the batches of another whole
+PBL_TEST(accel_manager, a_take_leaves_other_subscribers_alone) {
+  AccelRawData buffer[25];
+  AccelRawData other_buffer[30];
+  AccelRawData out[100];
+  AccelManagerState *other = prv_subscribe_on(PebbleTask_SysWorkq);
+  sys_accel_manager_set_sample_buffer(other, other_buffer, 30);
+  AccelManagerState *state = prv_subscribe_on_new_timers();
+  sys_accel_manager_set_sample_buffer(state, buffer, 25);
+
+  for (int16_t i = 0; i < 30; i++) {
+    prv_feed_xyz(i, 0, 0);
+    if (i % 8 == 0) {
+      accel_manager_take_samples(state, out, 100);
+    }
+  }
+
+  pbl_test_assert_eq(fake_sys_work_count_callbacks(), 1);
+  for (int16_t i = 0; i < 30; i++) {
+    pbl_test_assert_eq(other_buffer[i].x, i);
+  }
+}
+
 PBL_TEST(accel_manager, rotation_inverts_batched_samples) {
   AccelRawData buffer[1];
   uint64_t timestamp_ms;

@@ -1,11 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <inttypes.h>
 #include <stdint.h>
 
 #include <pbl/analytics/analytics.h>
 #include <pbl/kernel/idle.h>
 #include <pbl/kernel/time.h>
+#include <pbl/logging/logging.h>
 #include <pbl/util/math.h>
 
 // CPU statistics
@@ -57,6 +59,13 @@ static void prv_collect_cpu_stats(void) {
   PBL_ANALYTICS_SET_UNSIGNED(cpu_sleep0_pct, prv_pct100(delta.idle_us[0], delta.total_us));
   PBL_ANALYTICS_SET_UNSIGNED(cpu_sleep1_pct, prv_pct100(delta.idle_us[1], delta.total_us));
   PBL_ANALYTICS_SET_UNSIGNED(cpu_sleep2_pct, prv_pct100(delta.idle_us[2], delta.total_us));
+
+  // In hundredths of a percent, for comparing the power use of two builds from the watch's log
+  PBL_LOG_ALWAYS(
+      "CPU: running %" PRIu16 ", sleep0 %" PRIu16 ", sleep1 %" PRIu16 ", sleep2 %" PRIu16,
+      prv_pct100(prv_running_us(&delta), delta.total_us),
+      prv_pct100(delta.idle_us[0], delta.total_us), prv_pct100(delta.idle_us[1], delta.total_us),
+      prv_pct100(delta.idle_us[2], delta.total_us));
 
   prv_snapshot(&s_last);
 }
