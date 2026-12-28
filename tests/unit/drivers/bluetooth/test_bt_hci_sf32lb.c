@@ -60,6 +60,23 @@ static int s_doorbells;
 static int s_idle_blocks;
 static uint64_t s_now_ms;
 
+/* The doorbell of the host, as the mailbox keeps it: one in flight, and maybe one behind it */
+static bool s_in_flight;
+static bool s_queued;
+static int s_resends;
+static int s_irq_locks;
+
+/* The timer and the works of the driver, run by hand */
+static struct pbl_timer *s_timer;
+static uint64_t s_timer_due_ms;
+static struct pbl_work *s_stall_work;
+static struct pbl_delayed_work *s_report;
+static uint64_t s_report_due_ms;
+static int s_reports;
+static int s_sram_gets;
+/* What the LCPU does as it is woken */
+static void (*s_on_wake)(void);
+
 static const struct pbl_mbox_client *s_clients[4];
 static const struct pbl_mbox_chan s_chans[4];
 enum {
@@ -112,6 +129,13 @@ const struct pbl_mem_region *pbl_rproc_sf32lb_get_sram(const struct pbl_rproc *r
 
 void pbl_rproc_sf32lb_sram_get(const struct pbl_rproc *rproc) {
   s_sram_users++;
+  s_sram_gets++;
+  if (s_on_wake != nullptr) {
+    void (*fn)(void) = s_on_wake;
+
+    s_on_wake = nullptr;
+    fn();
+  }
 }
 
 void pbl_rproc_sf32lb_sram_put(const struct pbl_rproc *rproc) {
@@ -144,12 +168,92 @@ int pbl_mbox_request(const struct pbl_mbox_chan *chan, const struct pbl_mbox_cli
 
 void pbl_mbox_free(const struct pbl_mbox_chan *chan) {
   s_clients[chan - s_chans] = nullptr;
+  if (chan == &s_chans[CHAN_TX]) {
+    s_in_flight = false;
+    s_queued = false;
+  }
 }
 
 int pbl_mbox_send(const struct pbl_mbox_chan *chan, const void *msg) {
   pbl_test_assert(chan == &s_chans[CHAN_TX]);
   s_doorbells++;
+  s_queued = s_in_flight;
+  s_in_flight = true;
   return 0;
+}
+
+bool pbl_mbox_is_busy(const struct pbl_mbox_chan *chan) {
+  return s_in_flight;
+}
+
+int pbl_mbox_resend(const struct pbl_mbox_chan *chan) {
+  pbl_test_assert(chan == &s_chans[CHAN_TX]);
+  pbl_test_assert(s_clients[CHAN_TX] != nullptr);
+  /* The LCPU is awake to hear it */
+  pbl_test_assert(s_sram_users > 0);
+  if (!s_in_flight) {
+    return -ENOENT;
+  }
+  s_resends++;
+  return 0;
+}
+
+void pbl_irq_lock(void) {
+  s_irq_locks++;
+}
+
+void pbl_irq_unlock(void) {
+  pbl_test_assert(s_irq_locks > 0);
+  s_irq_locks--;
+}
+
+static uint64_t prv_ticks_to_ms(pbl_timeout_t delay) {
+  return ((uint64_t)delay.ticks * 1000U + CONFIG_KERNEL_TICK_HZ - 1U) / CONFIG_KERNEL_TICK_HZ;
+}
+
+void pbl_timer_init(struct pbl_timer *timer, pbl_timer_fn_t fn) {
+  *timer = (struct pbl_timer)PBL_TIMER_INITIALIZER(fn);
+}
+
+void pbl_timer_start(struct pbl_timer *timer, pbl_timeout_t delay) {
+  s_timer = timer;
+  s_timer_due_ms = s_now_ms + prv_ticks_to_ms(delay);
+}
+
+void pbl_timer_stop(struct pbl_timer *timer) {
+  s_timer = nullptr;
+}
+
+bool pbl_timer_is_active(const struct pbl_timer *timer) {
+  return s_timer == timer;
+}
+
+bool pbl_work_submit(struct pbl_workq *q, struct pbl_work *work) {
+  pbl_test_assert(q == &pbl_sys_workq_high);
+  s_stall_work = work;
+  return true;
+}
+
+bool pbl_work_cancel(struct pbl_work *work) {
+  s_stall_work = nullptr;
+  return true;
+}
+
+bool pbl_delayed_work_reschedule(struct pbl_workq *q, struct pbl_delayed_work *dwork,
+                                 pbl_timeout_t delay) {
+  s_report = nullptr;
+  return !pbl_delayed_work_schedule(q, dwork, delay);
+}
+
+bool pbl_delayed_work_schedule(struct pbl_workq *q, struct pbl_delayed_work *dwork,
+                               pbl_timeout_t delay) {
+  pbl_test_assert(q == &pbl_sys_workq);
+  if (s_report != nullptr) {
+    return false;
+  }
+  s_report = dwork;
+  s_report_due_ms = s_now_ms + prv_ticks_to_ms(delay);
+  return true;
 }
 
 void pbl_idle_state_block(pbl_idle_state_id_t state) {
@@ -166,6 +270,62 @@ uint64_t pbl_uptime_ms(void) {
 
 void pbl_sleep_ms(uint32_t ms) {
   s_now_ms += ms;
+}
+
+static void prv_run_stall_work(void) {
+  struct pbl_work *work = s_stall_work;
+
+  pbl_test_assert(work != nullptr);
+  s_stall_work = nullptr;
+  pbl_test_assert_eq(s_irq_locks, 0);
+  work->fn(work);
+}
+
+static void prv_timer_expire(void) {
+  struct pbl_timer *timer = s_timer;
+
+  pbl_test_assert(timer != nullptr);
+  s_timer = nullptr;
+  timer->fn(timer);
+}
+
+/* Time goes by, with the works run as they come */
+static void prv_pass_ms(uint32_t ms) {
+  for (uint64_t end = s_now_ms + ms; s_now_ms < end;) {
+    s_now_ms++;
+    if (s_timer != nullptr && s_now_ms >= s_timer_due_ms) {
+      const int gets = s_sram_gets;
+
+      prv_timer_expire();
+      /* The interrupt waits for nothing */
+      pbl_test_assert_eq(s_sram_gets, gets);
+    }
+    if (s_stall_work != nullptr) {
+      prv_run_stall_work();
+    }
+    if (s_report != nullptr && s_now_ms >= s_report_due_ms) {
+      struct pbl_delayed_work *dwork = s_report;
+
+      s_report = nullptr;
+      dwork->work.fn(&dwork->work);
+    }
+  }
+}
+
+static void prv_count_report(void) {
+  s_reports++;
+}
+
+static void prv_assert_stalls(uint32_t stalls, uint32_t taken, uint32_t empty, uint32_t recovered,
+                              uint32_t rings) {
+  struct pbl_bt_hci_sf32lb_stalls got;
+
+  pbl_bt_hci_sf32lb_get_stalls(BT, &got);
+  pbl_test_assert_eq(got.stalls, stalls);
+  pbl_test_assert_eq(got.taken, taken);
+  pbl_test_assert_eq(got.empty, empty);
+  pbl_test_assert_eq(got.recovered, recovered);
+  pbl_test_assert_eq(got.rings, rings);
 }
 
 /* The host */
@@ -318,6 +478,20 @@ static size_t prv_lcpu_read(uint8_t *data, size_t len) {
   return prv_take(0U, &s_ipc.bytes[20], TX_SIZE, (struct ring *)s_ipc.bytes, data, len);
 }
 
+/* The LCPU takes the doorbell, and the mailbox finds out */
+static void prv_lcpu_take(void) {
+  pbl_test_assert(s_in_flight);
+  s_in_flight = s_queued;
+  s_queued = false;
+  s_clients[CHAN_TX]->tx_done(s_clients[CHAN_TX], nullptr, 0);
+}
+
+static void prv_lcpu_drain(void) {
+  uint8_t data[TX_SIZE];
+
+  (void)prv_lcpu_read(data, sizeof(data));
+}
+
 static size_t prv_uplink_read(uint8_t *data, size_t len) {
   return prv_take(0U, &s_sram.bytes[UP_POOL], POOL_SIZE, prv_ring(UPLINK), data, len);
 }
@@ -364,6 +538,16 @@ PBL_TEST_SETUP(bt_hci_sf32lb) {
   s_doorbells = 0;
   s_idle_blocks = 0;
   s_now_ms = 0U;
+  s_in_flight = false;
+  s_queued = false;
+  s_resends = 0;
+  s_irq_locks = 0;
+  s_timer = nullptr;
+  s_stall_work = nullptr;
+  s_report = nullptr;
+  s_reports = 0;
+  s_sram_gets = 0;
+  s_on_wake = nullptr;
   s_rx_len = 0U;
   s_rx_room = SIZE_MAX;
 
@@ -378,6 +562,10 @@ PBL_TEST_TEARDOWN(bt_hci_sf32lb) {
   /* Left running, idle */
   pbl_test_assert_eq(s_starts, 1);
   pbl_test_assert_eq(s_idle_blocks, 0);
+  /* And nothing wakes the system up */
+  pbl_test_assert(s_timer == nullptr);
+  pbl_test_assert(s_stall_work == nullptr);
+  pbl_test_assert_eq(s_irq_locks, 0);
 }
 
 PBL_TEST(bt_hci_sf32lb, open_boots_the_lcpu) {
@@ -518,7 +706,7 @@ PBL_TEST(bt_hci_sf32lb, sends_packets) {
   pbl_test_assert(memcmp(&got[1], cmd, sizeof(cmd)) == 0);
 
   /* The LCPU took it all: the system may sleep */
-  s_clients[CHAN_TX]->tx_done(s_clients[CHAN_TX], nullptr, 0);
+  prv_lcpu_take();
   pbl_test_assert_eq(s_idle_blocks, 0);
 }
 
@@ -527,12 +715,12 @@ PBL_TEST(bt_hci_sf32lb, rings_again_for_what_is_left) {
   uint8_t got[8];
 
   pbl_test_assert_eq(prv_send(0x01U, cmd, sizeof(cmd)), 0);
-  s_clients[CHAN_TX]->tx_done(s_clients[CHAN_TX], nullptr, 0);
+  prv_lcpu_take();
   pbl_test_assert_eq(s_doorbells, 2);
   pbl_test_assert_eq(s_idle_blocks, 1);
 
   (void)prv_lcpu_read(got, sizeof(got));
-  s_clients[CHAN_TX]->tx_done(s_clients[CHAN_TX], nullptr, 0);
+  prv_lcpu_take();
   pbl_test_assert_eq(s_idle_blocks, 0);
 }
 
@@ -548,7 +736,7 @@ PBL_TEST(bt_hci_sf32lb, writes_no_packet_that_does_not_fit) {
 
   pbl_test_assert_eq(prv_send(0x02U, data, 200U), 0);
   pbl_test_assert_eq(prv_lcpu_read(got, sizeof(got)), 201);
-  s_clients[CHAN_TX]->tx_done(s_clients[CHAN_TX], nullptr, 0);
+  prv_lcpu_take();
 }
 
 PBL_TEST(bt_hci_sf32lb, nothing_without_a_connection) {
@@ -760,4 +948,321 @@ PBL_TEST(bt_hci_sf32lb, a_reset_of_the_controller_ends_the_audio) {
   pbl_test_assert_eq(prv_ring(DOWNLINK)->wr_idx, 0);
   prv_ring_doorbell(CHAN_AUDIO_RX);
   pbl_test_assert_eq(s_rx_len, 0);
+}
+
+static const uint8_t s_cmd[] = {0x03U, 0x0cU, 0x00U};
+
+/* The first packet after a boot is given longer: have it done with */
+static void prv_first_packet(void) {
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_lcpu_drain();
+  prv_lcpu_take();
+  pbl_test_assert(s_timer == nullptr);
+}
+
+PBL_TEST(bt_hci_sf32lb, waits_for_the_lcpu_to_come_up) {
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_pass_ms(499U);
+  prv_assert_stalls(0U, 0U, 0U, 0U, 0U);
+  prv_pass_ms(2U);
+  prv_assert_stalls(1U, 0U, 0U, 0U, 1U);
+  prv_lcpu_drain();
+  prv_lcpu_take();
+}
+
+PBL_TEST(bt_hci_sf32lb, a_queued_doorbell_missed_with_nothing_to_read_is_rung_again) {
+  prv_first_packet();
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  /* Both read for the first doorbell; the second is rung as the first is done, and missed */
+  prv_lcpu_drain();
+  prv_lcpu_take();
+  pbl_test_assert(s_in_flight);
+  pbl_test_assert_eq(s_idle_blocks, 1);
+  prv_pass_ms(120U);
+  prv_assert_stalls(1U, 0U, 1U, 0U, 1U);
+  prv_lcpu_take();
+  prv_assert_stalls(1U, 0U, 1U, 1U, 1U);
+  pbl_test_assert(!s_in_flight);
+  pbl_test_assert_eq(s_idle_blocks, 0);
+}
+
+PBL_TEST(bt_hci_sf32lb, a_stall_that_lasts_is_reported_before_the_host_gives_up) {
+  prv_first_packet();
+  pbl_bt_hci_sf32lb_set_stall_cb(BT, prv_count_report);
+
+  /* A short one uses up the report of the minute */
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_pass_ms(60U);
+  prv_lcpu_drain();
+  prv_lcpu_take();
+  prv_pass_ms(1U);
+  pbl_test_assert_eq(s_reports, 1);
+
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_pass_ms(300U);
+  pbl_test_assert_eq(s_reports, 1);
+  prv_pass_ms(1200U);
+  pbl_test_assert_eq(s_reports, 2);
+
+  /* Its end is not left for the minute either */
+  prv_lcpu_drain();
+  prv_lcpu_take();
+  prv_pass_ms(1001U);
+  pbl_test_assert_eq(s_reports, 3);
+}
+
+PBL_TEST(bt_hci_sf32lb, a_late_retry_leaves_an_lcpu_that_reads_alone) {
+  static uint8_t data[100];
+  uint8_t got[50];
+
+  prv_first_packet();
+  pbl_test_assert_eq(prv_send(0x02U, data, sizeof(data)), 0);
+  s_now_ms += 51U;
+  prv_timer_expire();
+  /* It reads on, some, before the thread gets to run */
+  (void)prv_lcpu_read(got, sizeof(got));
+  prv_lcpu_take();
+  prv_run_stall_work();
+  prv_assert_stalls(1U, 0U, 0U, 1U, 0U);
+  pbl_test_assert_eq(s_resends, 0);
+  pbl_test_assert(s_timer != nullptr);
+  pbl_test_assert_eq(s_sram_users, 0);
+  prv_lcpu_drain();
+  prv_lcpu_take();
+}
+
+PBL_TEST(bt_hci_sf32lb, nothing_is_watched_once_the_lcpu_took_it_all) {
+  for (int i = 0; i < 20; i++) {
+    pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+    pbl_test_assert(s_timer != nullptr);
+    prv_pass_ms(2U);
+    prv_lcpu_drain();
+    prv_lcpu_take();
+    pbl_test_assert(s_timer == nullptr);
+    pbl_test_assert_eq(s_idle_blocks, 0);
+    prv_pass_ms(200U);
+  }
+
+  prv_assert_stalls(0U, 0U, 0U, 0U, 0U);
+  pbl_test_assert(s_report == nullptr);
+  pbl_test_assert_eq(s_resends, 0);
+}
+
+PBL_TEST(bt_hci_sf32lb, rings_again_for_a_missed_doorbell) {
+  uint8_t got[8];
+
+  prv_first_packet();
+  pbl_bt_hci_sf32lb_set_stall_cb(BT, prv_count_report);
+  s_sram_gets = 0;
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_pass_ms(49U);
+  pbl_test_assert_eq(s_resends, 0);
+  /* The next packet waits behind the doorbell, and does not put the retry off */
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_pass_ms(2U);
+  pbl_test_assert_eq(s_resends, 1);
+  pbl_test_assert_eq(s_sram_gets, 1);
+  /* Kept awake until it takes it */
+  pbl_test_assert_eq(s_sram_users, 1);
+  prv_assert_stalls(1U, 0U, 0U, 0U, 1U);
+
+  /* Both packets, whole */
+  pbl_test_assert_eq(prv_lcpu_read(got, sizeof(got)), 8);
+  pbl_test_assert(memcmp(&got[1], s_cmd, sizeof(s_cmd)) == 0);
+  pbl_test_assert(memcmp(&got[5], s_cmd, sizeof(s_cmd)) == 0);
+  prv_lcpu_take();
+  prv_assert_stalls(1U, 0U, 0U, 1U, 1U);
+  pbl_test_assert_eq(s_sram_users, 0);
+  /* And the doorbell of the second */
+  prv_lcpu_take();
+  prv_assert_stalls(1U, 0U, 0U, 1U, 1U);
+  pbl_test_assert_eq(s_idle_blocks, 0);
+  pbl_test_assert(s_timer == nullptr);
+  prv_pass_ms(1U);
+  pbl_test_assert_eq(s_reports, 1);
+}
+
+PBL_TEST(bt_hci_sf32lb, rings_less_and_less_for_doorbells_missed_again) {
+  prv_first_packet();
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+
+  /* Six rings before the host gives up, at 50, 100, 200, 400, 800 and 1600 ms */
+  prv_pass_ms(1999U);
+  pbl_test_assert_eq(s_resends, 6);
+  /* Then every second. One stall, however long. */
+  prv_pass_ms(10000U);
+  pbl_test_assert(s_resends >= 15 && s_resends <= 17);
+  prv_assert_stalls(1U, 0U, 0U, 0U, (uint32_t)s_resends);
+
+  prv_lcpu_drain();
+  prv_lcpu_take();
+  prv_assert_stalls(1U, 0U, 0U, 1U, (uint32_t)s_resends);
+
+  /* The next one starts over */
+  s_resends = 0;
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_pass_ms(101U);
+  pbl_test_assert_eq(s_resends, 2);
+  prv_lcpu_drain();
+  prv_lcpu_take();
+}
+
+PBL_TEST(bt_hci_sf32lb, waking_the_lcpu_may_be_enough) {
+  prv_first_packet();
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  s_on_wake = prv_lcpu_drain;
+  prv_pass_ms(51U);
+  prv_assert_stalls(1U, 0U, 0U, 1U, 0U);
+  pbl_test_assert_eq(s_resends, 0);
+  prv_lcpu_take();
+  pbl_test_assert(s_timer == nullptr);
+}
+
+PBL_TEST(bt_hci_sf32lb, tells_a_doorbell_taken_without_a_read) {
+  prv_first_packet();
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  for (int i = 0; i < 51; i++) {
+    prv_lcpu_take();
+    prv_pass_ms(1U);
+  }
+  prv_assert_stalls(1U, 1U, 0U, 0U, 1U);
+  prv_lcpu_drain();
+  prv_lcpu_take();
+  prv_assert_stalls(1U, 1U, 0U, 1U, 1U);
+}
+
+PBL_TEST(bt_hci_sf32lb, a_missed_doorbell_with_nothing_to_read_lets_the_system_sleep) {
+  prv_first_packet();
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_pass_ms(1U);
+  /* Read, for an earlier doorbell */
+  prv_lcpu_drain();
+  prv_pass_ms(120U);
+  prv_assert_stalls(1U, 0U, 1U, 0U, 1U);
+  prv_lcpu_take();
+  prv_assert_stalls(1U, 0U, 1U, 1U, 1U);
+  pbl_test_assert_eq(s_idle_blocks, 0);
+}
+
+PBL_TEST(bt_hci_sf32lb, a_busy_lcpu_is_not_stalled) {
+  static uint8_t data[255];
+  uint8_t got[256];
+
+  prv_first_packet();
+  /* Never empty, and at each expiry the index is back where it was: 1024 bytes, two laps. The
+   * doorbells tell it moved. */
+  pbl_test_assert_eq(prv_send(0x02U, data, sizeof(data)), 0);
+  for (int i = 0; i < 100; i++) {
+    pbl_test_assert_eq(prv_send(0x02U, data, sizeof(data)), 0);
+    pbl_test_assert_eq(prv_lcpu_read(got, sizeof(got)), sizeof(got));
+    prv_lcpu_take();
+    if (i % 4 == 3) {
+      prv_pass_ms(50U);
+    }
+  }
+  prv_assert_stalls(0U, 0U, 0U, 0U, 0U);
+  prv_lcpu_drain();
+  prv_lcpu_take();
+}
+
+PBL_TEST(bt_hci_sf32lb, reports_stalls_once_a_minute) {
+  prv_first_packet();
+  pbl_bt_hci_sf32lb_set_stall_cb(BT, prv_count_report);
+
+  for (int i = 0; i < 100; i++) {
+    pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+    prv_pass_ms(60U);
+    prv_lcpu_drain();
+    prv_lcpu_take();
+    prv_pass_ms(40U);
+  }
+  prv_assert_stalls(100U, 0U, 0U, 100U, 100U);
+  pbl_test_assert_eq(s_reports, 1);
+
+  prv_pass_ms(60000U);
+  pbl_test_assert_eq(s_reports, 2);
+  /* And not at all with nothing new */
+  prv_pass_ms(300000U);
+  pbl_test_assert_eq(s_reports, 2);
+}
+
+PBL_TEST(bt_hci_sf32lb, close_ends_the_watch) {
+  prv_first_packet();
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_pass_ms(120U);
+  pbl_test_assert_eq(s_resends, 2);
+
+  pbl_test_assert_eq(pbl_bt_hci_close(BT), 0);
+  pbl_test_assert(s_timer == nullptr);
+  pbl_test_assert_eq(s_idle_blocks, 0);
+  prv_pass_ms(5000U);
+  pbl_test_assert_eq(s_resends, 2);
+  /* The LCPU did not recover from it, and the count outlives the restart */
+  prv_assert_stalls(1U, 0U, 0U, 0U, 2U);
+
+  pbl_test_assert_eq(pbl_bt_hci_open(BT, prv_rx_cb, nullptr), 0);
+  prv_pass_ms(5000U);
+  pbl_test_assert_eq(s_resends, 2);
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  prv_pass_ms(10U);
+  prv_lcpu_drain();
+  prv_lcpu_take();
+  prv_assert_stalls(1U, 0U, 0U, 0U, 2U);
+}
+
+static void prv_close_hci(void) {
+  pbl_test_assert_eq(pbl_bt_hci_close(BT), 0);
+}
+
+static void prv_restart_hci(void) {
+  prv_close_hci();
+  pbl_test_assert_eq(pbl_bt_hci_open(BT, prv_rx_cb, nullptr), 0);
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+}
+
+PBL_TEST(bt_hci_sf32lb, close_while_the_lcpu_is_woken) {
+  prv_first_packet();
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  s_on_wake = prv_close_hci;
+  prv_pass_ms(60U);
+  pbl_test_assert_eq(s_resends, 0);
+  pbl_test_assert(s_timer == nullptr);
+  pbl_test_assert_eq(s_sram_users, 0);
+
+  pbl_test_assert_eq(pbl_bt_hci_open(BT, prv_rx_cb, nullptr), 0);
+}
+
+PBL_TEST(bt_hci_sf32lb, restart_while_the_lcpu_is_woken) {
+  prv_first_packet();
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  s_on_wake = prv_restart_hci;
+  prv_pass_ms(60U);
+  /* The new packet gets its own time */
+  pbl_test_assert_eq(s_resends, 0);
+  pbl_test_assert(s_timer != nullptr);
+  pbl_test_assert_eq(s_sram_users, 0);
+  prv_lcpu_drain();
+  prv_lcpu_take();
+  prv_assert_stalls(1U, 0U, 0U, 0U, 0U);
+}
+
+PBL_TEST(bt_hci_sf32lb, an_expiry_that_races_with_the_drain_does_nothing) {
+  struct pbl_timer *timer;
+
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  timer = s_timer;
+  prv_lcpu_drain();
+  prv_lcpu_take();
+  timer->fn(timer);
+  pbl_test_assert(s_timer == nullptr);
+  pbl_test_assert(s_stall_work == nullptr);
+
+  /* Nor one of a watch started again */
+  pbl_test_assert_eq(prv_send(0x01U, s_cmd, sizeof(s_cmd)), 0);
+  timer->fn(timer);
+  pbl_test_assert(s_stall_work == nullptr);
+  prv_assert_stalls(0U, 0U, 0U, 0U, 0U);
+  prv_lcpu_drain();
+  prv_lcpu_take();
 }

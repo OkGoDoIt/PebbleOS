@@ -122,4 +122,27 @@ void pbl_mbox_free(const struct pbl_mbox_chan *chan);
  */
 int pbl_mbox_send(const struct pbl_mbox_chan *chan, const void *msg);
 
+/**
+ * @brief Check whether a message is in flight, i.e. sent and not taken by the remote yet.
+ *
+ * From @c tx_done, tells whether one queued behind the message done is in flight now.
+ *
+ * @param chan Channel.
+ * @return Whether one is.
+ */
+bool pbl_mbox_is_busy(const struct pbl_mbox_chan *chan);
+
+/**
+ * @brief Send the message in flight again.
+ *
+ * For a remote that missed it, e.g. a doorbell rung as it went to sleep: such a message stays in
+ * flight for good, and holds back the ones after it. A message queued behind it stays queued, and
+ * @c tx_done still reports once. From any context.
+ *
+ * @param chan Channel, requested.
+ * @return 0 on success, -EINVAL if the channel is not requested, -ENOENT if nothing is in flight,
+ *         -ENOTSUP if the provider cannot, or a negative errno from the provider.
+ */
+int pbl_mbox_resend(const struct pbl_mbox_chan *chan);
+
 /** @} */

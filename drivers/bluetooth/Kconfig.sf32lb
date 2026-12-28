@@ -6,6 +6,8 @@ config BT_HCI_SF32LB
     default y
     depends on DT_HAS_SIFLI_SF32LB52_LCPU_ENABLED || DT_HAS_SIFLI_SF32LB57_LCPU_ENABLED
     select BT_HCI_BREDR
+    select KERNEL_SYS_WORKQ
+    select KERNEL_SYS_WORKQ_HIGH
     select REMOTEPROC
     select SOCINFO if SOC_HAS_UNIQUE_ID
     help

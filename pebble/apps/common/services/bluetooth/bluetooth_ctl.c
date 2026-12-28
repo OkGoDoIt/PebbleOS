@@ -20,6 +20,7 @@
 #include <pebble/services/bluetooth/dis.h>
 #include <pebble/services/bluetooth/gateway.h>
 #include <pebble/services/bluetooth/handsfree.h>
+#include <pebble/services/bluetooth/lcpu_stalls.h>
 #include <pebble/services/bluetooth/link.h>
 #include <pebble/services/bluetooth/local_id.h>
 #include <pebble/services/bluetooth/pairability.h>
@@ -187,6 +188,9 @@ void bt_ctl_init(void) {
 #endif
 #ifdef CONFIG_SETTINGS
   s_airplane_mode = bt_settings_get_airplane_mode();
+#endif
+#ifdef CONFIG_SERVICE_BLUETOOTH_LCPU_STALLS
+  bt_lcpu_stalls_init();
 #endif
   s_initialized = true;
 }

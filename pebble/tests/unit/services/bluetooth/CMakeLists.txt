@@ -68,6 +68,22 @@ pebble_unit_test(test_bt_settings
   PLATFORMS emery
 )
 
+pebble_unit_test(test_bt_lcpu_stalls
+  MODULES settings
+  SOURCES
+    pebble/apps/common/services/bluetooth/lcpu_stalls.c
+    tests/unit/support/fakes/fake_rtc.c
+    pebble/tests/unit/support/fakes/fake_tz_storage.c
+    tests/unit/support/stubs/stubs_nimble_port.c
+  INCLUDES
+    third_party/nimble/port/include
+    third_party/nimble/mynewt-nimble/nimble/include
+    third_party/nimble/mynewt-nimble/nimble/host/include
+    third_party/nimble/mynewt-nimble/nimble/transport/include
+    third_party/nimble/mynewt-nimble/porting/nimble/include
+  PLATFORMS emery
+)
+
 pebble_unit_test(test_bt_local_id
   SOURCES
     pebble/apps/common/services/bluetooth/local_id.c

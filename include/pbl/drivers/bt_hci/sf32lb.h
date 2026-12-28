@@ -9,6 +9,8 @@
 #include <pbl/drivers/bt_hci/driver.h>
 #include <pbl/drivers/mbox.h>
 #include <pbl/drivers/remoteproc.h>
+#include <pbl/kernel/timer.h>
+#include <pbl/kernel/work.h>
 
 /**
  * @defgroup drivers_bt_hci_sf32lb SiFli SF32LB LCPU
@@ -19,8 +21,26 @@
  * the controller keeps the audio of a synchronous connection off HCI, in a pair of rings of its
  * own, which the driver turns into H4 synchronous data and back. The identity address in the
  * eFUSE, where there is one, is given to the controller as it boots.
+ *
+ * The LCPU can miss a doorbell. It then leaves what was sent unread, and as a doorbell in flight
+ * holds back the next ones, nothing is sent until the host gives up on the controller. The driver
+ * watches for that while the LCPU has something to take, wakes it and rings again.
  * @{
  */
+
+/** @brief Times the LCPU stopped taking what the host sends, since boot. */
+struct pbl_bt_hci_sf32lb_stalls {
+  /** Stalls: neither a read nor an answered doorbell for a while. */
+  uint32_t stalls;
+  /** Of those, the ones where the LCPU had taken a doorbell, without reading. */
+  uint32_t taken;
+  /** Of those, the ones with nothing left to read, only the doorbell to take. */
+  uint32_t empty;
+  /** Stalls that ended with the LCPU taking it all or reading on. */
+  uint32_t recovered;
+  /** Doorbells rung again. */
+  uint32_t rings;
+};
 
 /** @cond INTERNAL_HIDDEN */
 #define PBL_BT_HCI_SF32LB_PKT_MAX (1U + 3U + 255U)
@@ -54,6 +74,22 @@ struct pbl_bt_hci_sf32lb_state {
   uint8_t sco_tx[3U + 255U];
   uint16_t sco_tx_len;
   bool idle;
+  struct pbl_timer stall_timer;
+  struct pbl_work stall_work;
+  struct pbl_delayed_work stall_report;
+  void (*stall_cb)(void);
+  struct pbl_bt_hci_sf32lb_stalls stalls;
+  uint64_t stall_reported_ms;
+  uint32_t stall_rd;
+  uint8_t stall_rings;
+  bool stall_watch;
+  bool stall_read;
+  bool stall_taken;
+  bool stalled;
+  bool stall_long;
+  bool stall_awake;
+  bool stall_first;
+  bool stall_reported;
 };
 /** @endcond */
 
@@ -66,6 +102,26 @@ struct pbl_bt_hci_sf32lb {
   /** LCPU. */
   const struct pbl_rproc *lcpu;
 };
+
+/**
+ * @brief Get the count of stalls of the LCPU since boot, closed and open.
+ *
+ * @param hci Controller, of this driver.
+ * @param[out] stalls Counts.
+ */
+void pbl_bt_hci_sf32lb_get_stalls(const struct pbl_bt_hci *hci,
+                                  struct pbl_bt_hci_sf32lb_stalls *stalls);
+
+/**
+ * @brief Set a function to call when the counts changed, e.g. to store them.
+ *
+ * It runs on @ref pbl_sys_workq, once a stall ends and at most once a minute. A stall that lasts,
+ * and may end in a reboot, is told of before it ends, at most once a second.
+ *
+ * @param hci Controller, of this driver.
+ * @param cb Function, or @c nullptr for none.
+ */
+void pbl_bt_hci_sf32lb_set_stall_cb(const struct pbl_bt_hci *hci, void (*cb)(void));
 
 /** @cond INTERNAL_HIDDEN */
 extern const struct pbl_bt_hci_ops pbl_bt_hci_sf32lb_ops;

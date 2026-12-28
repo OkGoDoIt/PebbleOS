@@ -63,6 +63,8 @@ struct pbl_mbox_controller_ops {
   int (*send_data)(const struct pbl_mbox_controller *ctrl, uint8_t idx, const void *msg);
   /** Whether the remote took the last message on a channel, for polled completion. */
   bool (*last_tx_done)(const struct pbl_mbox_controller *ctrl, uint8_t idx);
+  /** Withdraw a message the remote did not take, for it to be sent again. Optional. */
+  void (*cancel_tx)(const struct pbl_mbox_controller *ctrl, uint8_t idx);
 };
 
 /** @brief Mailbox controller. */

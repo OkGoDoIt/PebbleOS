@@ -49,6 +49,7 @@ static int s_send_ret;
 static int s_sends;
 static const void *s_sent;
 static bool s_hw_done[NUM_CHANS];
+static int s_cancels;
 
 static int prv_xlate(const struct pbl_mbox_controller *ctrl, const struct pbl_mbox_chan *chan) {
   return (int)chan->cells[0];
@@ -74,7 +75,21 @@ static bool prv_last_tx_done(const struct pbl_mbox_controller *ctrl, uint8_t idx
   return s_hw_done[idx];
 }
 
+static void prv_cancel_tx(const struct pbl_mbox_controller *ctrl, uint8_t idx) {
+  pbl_test_assert(s_irq_depth > 0);
+  s_cancels++;
+}
+
 static const struct pbl_mbox_controller_ops s_ops = {
+  .xlate = prv_xlate,
+  .startup = prv_startup,
+  .shutdown = prv_shutdown,
+  .send_data = prv_send_data,
+  .last_tx_done = prv_last_tx_done,
+  .cancel_tx = prv_cancel_tx,
+};
+
+static const struct pbl_mbox_controller_ops s_no_cancel_ops = {
   .xlate = prv_xlate,
   .startup = prv_startup,
   .shutdown = prv_shutdown,
@@ -88,7 +103,7 @@ const struct pbl_mbox_controller s_ctrl =
 
 PBL_MBOX_CONTROLLER_STATE_DEFINE(s_irq_ctrl, 1);
 const struct pbl_mbox_controller s_irq_ctrl =
-    PBL_MBOX_CONTROLLER_INIT(s_irq_ctrl, "mbox-irq", nullptr, nullptr, &s_ops, 0);
+    PBL_MBOX_CONTROLLER_INIT(s_irq_ctrl, "mbox-irq", nullptr, nullptr, &s_no_cancel_ops, 0);
 
 static const struct pbl_mbox_chan s_chan0 = PBL_MBOX_CHAN(&s_ctrl, 0);
 static const struct pbl_mbox_chan s_chan1 = PBL_MBOX_CHAN(&s_ctrl, 1);
@@ -138,6 +153,7 @@ PBL_TEST_SETUP(mbox) {
   s_send_ret = 0;
   s_sends = 0;
   s_sent = nullptr;
+  s_cancels = 0;
   s_rx = 0;
   s_rx_msg = nullptr;
   s_tx_done = 0;
@@ -316,6 +332,46 @@ PBL_TEST(mbox, polled_completion) {
   pbl_test_assert_eq(s_tx_done, 2);
   pbl_test_assert_ptr_eq(s_timer, nullptr);
   pbl_test_assert_eq(s_timer_starts, 3);
+}
+
+PBL_TEST(mbox, a_missed_message_is_sent_again) {
+  prv_up();
+  pbl_test_assert_eq(pbl_mbox_resend(&s_chan0), -ENOENT);
+  pbl_test_assert_eq(pbl_mbox_resend(&s_chan1), -EINVAL);
+  pbl_test_assert_eq(pbl_mbox_resend(&s_chan_bad), -EINVAL);
+
+  pbl_test_assert_eq(pbl_mbox_send(&s_chan0, &s_msg_a), 0);
+  pbl_test_assert_eq(pbl_mbox_send(&s_chan0, &s_msg_b), 0);
+  pbl_test_assert(pbl_mbox_is_busy(&s_chan0));
+  prv_timer_fire();
+
+  /* The one in flight, not the one behind it */
+  pbl_test_assert_eq(pbl_mbox_resend(&s_chan0), 0);
+  pbl_test_assert_eq(s_cancels, 1);
+  pbl_test_assert_eq(s_sends, 2);
+  pbl_test_assert_ptr_eq(s_sent, &s_msg_a);
+  pbl_test_assert_eq(s_tx_done, 0);
+
+  /* Each is done once */
+  s_hw_done[0] = true;
+  prv_timer_fire();
+  pbl_test_assert_eq(s_tx_done, 1);
+  pbl_test_assert_ptr_eq(s_tx_done_msg, &s_msg_a);
+  pbl_test_assert_ptr_eq(s_sent, &s_msg_b);
+  pbl_test_assert(pbl_mbox_is_busy(&s_chan0));
+  prv_timer_fire();
+  pbl_test_assert(!pbl_mbox_is_busy(&s_chan0));
+  pbl_test_assert_eq(s_tx_done, 2);
+  pbl_test_assert_ptr_eq(s_timer, nullptr);
+  pbl_test_assert_eq(pbl_mbox_resend(&s_chan0), -ENOENT);
+}
+
+PBL_TEST(mbox, resend_needs_a_provider_that_can) {
+  pbl_test_assert_eq(pbl_device_init(&s_irq_ctrl.dev), 0);
+  pbl_test_assert_eq(pbl_mbox_request(&s_irq_chan, &s_quiet_cl), 0);
+  pbl_test_assert_eq(pbl_mbox_send(&s_irq_chan, &s_msg_a), 0);
+  pbl_test_assert_eq(pbl_mbox_resend(&s_irq_chan), -ENOTSUP);
+  pbl_test_assert_eq(s_sends, 1);
 }
 
 PBL_TEST(mbox, irq_controller_does_not_poll) {
