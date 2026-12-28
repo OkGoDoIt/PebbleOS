@@ -11,6 +11,7 @@
 #include <pbl_test.h>
 #include <pebble/services/evented_timer.h>
 #include <pebble/services/notifications/ancs/ancs.h>
+#include <pebble/services/notifications/ancs/ancs_missed_removals.h>
 #include <pebble/services/notifications/ancs/ancs_notifications.h>
 #include <pebble/services/phone_call_util.h>
 
@@ -51,6 +52,7 @@ PebblePhoneCaller *phone_call_util_create_caller(const char *number, const char 
 #include <fake_work.h>
 
 #define ANCS_OP_RESPONSE_TIMEOUT_SECONDS 10
+#define ANCS_QUESTION_TIMEOUT_SECONDS    35
 
 static uint32_t prv_wallclock_work_count(uint32_t unit_s) {
   uint32_t count = 0;
@@ -67,13 +69,48 @@ bool shell_prefs_get_language_english(void) {
   return false;
 }
 
+static bool s_mirroring;
+
+bool alerts_preferences_get_notification_dismissal_sync(void) {
+  return s_mirroring;
+}
+
+#define LIST_TIMER_ID  1
+#define RETRY_TIMER_ID 2
+
+//! Set while a retry waits, with s_block_event_callback.
+static EventedTimerCallback s_retry_timer_cb;
+
+static EventedTimerCallback s_list_timer_cb;
+
 static bool s_block_event_callback = false;
 EventedTimerID evented_timer_register(uint32_t timeout_ms, bool repeating,
                                       EventedTimerCallback callback, void *callback_data) {
+  if (timeout_ms == ANCS_MISSED_REMOVALS_LIST_TIMEOUT_MS) {
+    s_list_timer_cb = callback;
+    return LIST_TIMER_ID;
+  }
   if (!s_block_event_callback) {
     callback(callback_data);
+    return EVENTED_TIMER_INVALID_ID;
   }
-  return 0;
+  s_retry_timer_cb = callback;
+  return RETRY_TIMER_ID;
+}
+
+void evented_timer_cancel(EventedTimerID timer) {
+  if (timer == LIST_TIMER_ID) {
+    s_list_timer_cb = nullptr;
+  } else if (timer == RETRY_TIMER_ID) {
+    s_retry_timer_cb = nullptr;
+  }
+}
+
+static void prv_fire_retry_timer(void) {
+  EventedTimerCallback callback = s_retry_timer_cb;
+  s_retry_timer_cb = nullptr;
+  pbl_test_assert(callback != nullptr);
+  callback(nullptr);
 }
 
 static int s_num_ancs_disconnected;
@@ -344,6 +381,9 @@ static int prv_handle_write(uint8_t chr, const uint8_t *buffer, uint16_t length)
 #define TEST_SIZE  (FILESYSTEM_FILE_TEST_SPACE_END - FILESYSTEM_FILE_TEST_SPACE_BEGIN)
 
 PBL_TEST_SETUP(ancs) {
+  s_mirroring = false;
+  s_list_timer_cb = nullptr;
+  s_retry_timer_cb = nullptr;
   s_hold_main_calls = false;
   s_held_main_call = nullptr;
   s_block_event_callback = false;
@@ -365,6 +405,7 @@ PBL_TEST_SETUP(ancs) {
 
 PBL_TEST_TEARDOWN(ancs) {
   ancs_destroy();
+  pbl_test_assert(s_list_timer_cb == nullptr);
   pbl_test_assert_eq(prv_wallclock_work_count(1), 0);
   pbl_test_assert_eq(prv_wallclock_work_count(60), 0);
   fake_wallclock_work_cleanup();
@@ -606,6 +647,20 @@ PBL_TEST(ancs, alive_check_rejected_warns_user_once) {
   fake_gattc_service_written(ChrControlPoint, 0xA2);
 }
 
+// A notification that comes during the alive check is got after it.
+PBL_TEST(ancs, notification_during_alive_check) {
+  prv_check_ancs_alive();
+  s_num_requested_notif_attributes = 0;
+  prv_send_notification((uint8_t *)&s_complete_dict);
+  pbl_test_assert_eq(prv_get_queue_depth(), 1);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 0);
+
+  fake_gattc_service_written(ChrControlPoint, 0xA2);
+
+  pbl_test_assert_eq(prv_get_queue_depth(), 0);
+  pbl_test_assert_eq(fake_kernel_services_notifications_ancs_notifications_count(), 1);
+}
+
 PBL_TEST(ancs, notification_dismissal) {
   NSNotification ns_notification = {
     .event_id = PBL_BT_ANCS_EVENT_REMOVED,
@@ -772,6 +827,50 @@ PBL_TEST(ancs, reset_after_retry) {
   pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
 }
 
+// The alive check falls due while a request that failed waits to be made again: it comes after it.
+PBL_TEST(ancs, alive_check_due_during_retry) {
+  s_block_event_callback = true;
+  s_gatt_client_op_write_should_fail_once = true;
+  prv_send_notification((uint8_t *)&s_complete_dict);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateRetrying);
+  prv_is_ancs_alive_launcher_task_cb(nullptr);
+
+  prv_fire_retry_timer();
+
+  pbl_test_assert_eq(fake_kernel_services_notifications_ancs_notifications_count(), 1);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateAliveCheck);
+  fake_gattc_service_written(ChrControlPoint, 0xA2);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+}
+
+// The same, but the request fails again: the check still comes.
+PBL_TEST(ancs, alive_check_due_during_failing_retry) {
+  s_block_event_callback = true;
+  s_gatt_client_op_write_should_fail_unlimited = true;
+  prv_send_notification((uint8_t *)&s_complete_dict);
+  prv_is_ancs_alive_launcher_task_cb(nullptr);
+
+  prv_fire_retry_timer();
+
+  pbl_test_assert_eq(prv_get_queue_depth(), 0);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateAliveCheck);
+  // It could not be written either, so it goes unanswered and recovers from that
+  fake_wallclock_work_advance(1, 5);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+}
+
+// The retry ends with the session: it has nothing to do with what the next one asks.
+PBL_TEST(ancs, retry_does_not_outlast_the_session) {
+  s_block_event_callback = true;
+  s_gatt_client_op_write_should_fail_once = true;
+  prv_send_notification((uint8_t *)&s_complete_dict);
+  pbl_test_assert(s_retry_timer_cb != nullptr);
+
+  ancs_destroy();
+  pbl_test_assert(s_retry_timer_cb == nullptr);
+  ancs_create(1);
+}
+
 // Services of the phone that change leave the session alone if ANCS is still where it was: the
 // client then reports nothing.
 PBL_TEST(ancs, services_changed_elsewhere) {
@@ -913,6 +1012,187 @@ PBL_TEST(ancs, pre_existing_window_ends_after_10_s) {
   fake_rtc_increment_ticks(10 * PBL_TICK_HZ);
   prv_send_pre_existing_complete_dict();
   pbl_test_assert_eq(fake_notification_storage_get_store_count(), 1);
+}
+
+// Notifications cleared on the phone while disconnected. What is decided from the answers is in
+// test_ancs_missed_removals.c.
+
+static const Uuid s_kept_id = {0x01};
+static const Uuid s_cleared_id = {0x02};
+#define CLEARED_UID 0xC1EA0001
+
+//! Reconnects with two stored notifications, of which the phone only has s_complete_dict.
+static void prv_reconnect_after_clearing(void) {
+  const uint32_t kept_uid = ((GetNotificationAttributesMsg *)s_complete_dict)->notification_uid;
+  s_mirroring = true;
+  fake_notification_storage_add_header(&s_kept_id, kept_uid, COMPLETE_DICT_TIME, true);
+  fake_notification_storage_add_header(&s_cleared_id, CLEARED_UID, COMPLETE_DICT_TIME - 60, true);
+
+  prv_reconnect(COMPLETE_DICT_TIME + 10 * 60, COMPLETE_DICT_TIME + 20 * 60);
+  fake_gattc_service_subscribed(ChrNotificationSource, true, 0);
+  prv_send_pre_existing_complete_dict();
+  s_num_requested_notif_attributes = 0;
+}
+
+static void prv_fire_list_timer(void) {
+  EventedTimerCallback callback = s_list_timer_cb;
+  s_list_timer_cb = nullptr;
+  if (callback != nullptr) {
+    callback(nullptr);
+  }
+}
+
+static bool prv_is_cleared_dismissed(void) {
+  pbl_test_assert_eq(fake_notification_storage_get_header_status(&s_kept_id), 0);
+  return fake_notification_storage_get_header_status(&s_cleared_id) == TimelineItemStatusDismissed;
+}
+
+// The date of the one still there came with its attributes: a single question does.
+PBL_TEST(ancs, cleared_while_away_is_dismissed) {
+  prv_reconnect_after_clearing();
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 0);
+  prv_fire_list_timer();
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateCheckRemovals);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 1);
+  pbl_test_assert(!prv_is_cleared_dismissed());
+
+  fake_gattc_service_written(ChrControlPoint, 0xA2);
+
+  pbl_test_assert(prv_is_cleared_dismissed());
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 1);
+  pbl_test_assert_eq(fake_kernel_services_notifications_acted_upon_count(), 1);
+}
+
+PBL_TEST(ancs, cleared_while_away_stays_without_mirroring) {
+  prv_reconnect_after_clearing();
+  s_mirroring = false;
+  ancs_handle_services_changed();
+  fake_gattc_service_discovered(0);
+  prv_subscribe_data_source();
+  fake_gattc_service_subscribed(ChrNotificationSource, true, 0);
+  prv_send_pre_existing_complete_dict();
+  pbl_test_assert(s_list_timer_cb == nullptr);
+  pbl_test_assert(!prv_is_cleared_dismissed());
+}
+
+// What the watch has to do for the user comes before the questions
+PBL_TEST(ancs, new_notification_comes_before_the_next_question) {
+  prv_reconnect_after_clearing();
+  prv_fire_list_timer();
+  prv_send_notification((uint8_t *)&s_message_dict);
+  pbl_test_assert_eq(prv_get_queue_depth(), 1);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 1);
+
+  fake_gattc_service_written(ChrControlPoint, 0xA2);
+
+  pbl_test_assert_eq(prv_get_queue_depth(), 0);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 2);
+  pbl_test_assert(prv_is_cleared_dismissed());
+}
+
+// Without an answer it gives up, and what waited is not lost
+PBL_TEST(ancs, unanswered_question_times_out) {
+  prv_reconnect_after_clearing();
+  prv_fire_list_timer();
+  prv_send_notification((uint8_t *)&s_message_dict);
+
+  // Not while the answer may still come: it would be taken for that of the next request
+  fake_wallclock_work_advance(1, ANCS_QUESTION_TIMEOUT_SECONDS - 1);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateCheckRemovals);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 1);
+  fake_wallclock_work_advance(1, 1);
+
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+  pbl_test_assert_eq(prv_get_queue_depth(), 0);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 2);
+  pbl_test_assert(!prv_is_cleared_dismissed());
+}
+
+// The late answer to a request that timed out could be taken for that of a question
+PBL_TEST(ancs, request_timeout_keeps_all) {
+  prv_reconnect_after_clearing();
+  prv_send_unanswered_notification(0xD0000001);
+  prv_fire_list_timer();
+  fake_wallclock_work_advance(1, ANCS_OP_RESPONSE_TIMEOUT_SECONDS);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 1);
+  pbl_test_assert(!prv_is_cleared_dismissed());
+}
+
+PBL_TEST(ancs, refused_question_gives_up) {
+  prv_reconnect_after_clearing();
+  s_gatt_client_op_write_should_fail_once = true;
+  prv_fire_list_timer();
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+  pbl_test_assert(!prv_is_cleared_dismissed());
+
+  // Not tried again
+  prv_send_notification((uint8_t *)&s_message_dict);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 1);
+}
+
+PBL_TEST(ancs, disconnection_ends_the_questions) {
+  prv_reconnect_after_clearing();
+  prv_fire_list_timer();
+  ancs_handle_services_changed();
+  fake_gattc_service_discovered(-ENOENT);
+  fake_gattc_service_written(ChrControlPoint, 0xA2);
+  pbl_test_assert(!prv_is_cleared_dismissed());
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+
+  // While the phone was still telling of its notifications
+  ancs_handle_services_changed();
+  fake_gattc_service_discovered(0);
+  prv_subscribe_data_source();
+  fake_gattc_service_subscribed(ChrNotificationSource, true, 0);
+  prv_send_pre_existing_complete_dict();
+  ancs_destroy();
+  pbl_test_assert(s_list_timer_cb == nullptr);
+  pbl_test_assert(!prv_is_cleared_dismissed());
+  ancs_create(1);
+}
+
+// Too many events at once for Main: one of them may have told of the stored notification.
+PBL_TEST(ancs, dropped_notification_event_keeps_all) {
+  prv_reconnect_after_clearing();
+  NSNotification ns_notification = {
+    .event_id = PBL_BT_ANCS_EVENT_REMOVED,
+    .category_id = PBL_BT_ANCS_CATEGORY_SOCIAL,
+    .category_count = 1,
+    .uid = 0xEE000000,
+  };
+  s_hold_main_calls = true;
+  for (int i = 0; i < 129; i++) {
+    prv_fake_receiving_ns_notification(sizeof(ns_notification), (uint8_t *)&ns_notification);
+  }
+  while (s_held_main_call != nullptr) {
+    void (*callback)(void *data) = s_held_main_call;
+    s_held_main_call = nullptr;
+    callback(nullptr);
+  }
+  s_hold_main_calls = false;
+
+  prv_fire_list_timer();
+  pbl_test_assert_eq(s_num_requested_notif_attributes, 0);
+  pbl_test_assert(!prv_is_cleared_dismissed());
+}
+
+// An alive check that is due comes between two questions
+PBL_TEST(ancs, alive_check_between_questions) {
+  prv_reconnect_after_clearing();
+  prv_fire_list_timer();
+  prv_is_ancs_alive_launcher_task_cb(nullptr);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateCheckRemovals);
+
+  fake_gattc_service_written(ChrControlPoint, 0xA2);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateAliveCheck);
+  pbl_test_assert(!prv_is_cleared_dismissed());
+
+  fake_gattc_service_written(ChrControlPoint, 0xA2);
+  pbl_test_assert_eq(prv_get_state(), ANCSClientStateIdle);
+  pbl_test_assert(prv_is_cleared_dismissed());
 }
 
 // No Longer Supported
