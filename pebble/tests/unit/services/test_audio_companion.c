@@ -166,6 +166,7 @@ bool audio_companion_test_stream_reannounce_pending(void);
 bool audio_companion_test_drain_timer_running(void);
 struct pbl_delayed_work *audio_companion_test_get_drain_timer(void);
 struct pbl_delayed_work *audio_companion_test_get_hold_timer(void);
+struct pbl_delayed_work *audio_companion_test_get_catch_up_timer(void);
 
 // The Info snapshot now carries the running firmware version; the host build has no metadata.
 void version_get_major_minor_patch(unsigned int *major, unsigned int *minor,
@@ -785,6 +786,16 @@ static void prv_feed_silence_frames(uint32_t count) {
     prv_feed_frame_with_sample(0);
   }
   fake_system_task_callbacks_invoke_pending();
+}
+
+//! Quiet as it passes on a watch, each slice sent before the next is recorded. Fed in one go it
+//! would be a backlog, which asks for the fast link.
+static void prv_feed_silence_as_recorded(uint32_t count) {
+  while (count > 0) {
+    const uint32_t slice = PBL_MIN(count, 20);
+    prv_feed_silence_frames(slice);
+    count -= slice;
+  }
 }
 
 // ---- Silence-detector harness ----
@@ -1527,7 +1538,7 @@ PBL_TEST(audio_companion, reconnect_uses_short_catch_up_burst) {
 
   pbl_test_assert_eq(audio_companion_get_state(), AudioCompanionServiceStateStreaming);
   pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MIN);
-  pbl_test_assert_eq(s_response_time_period_secs, PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS);
+  pbl_test_assert_eq(s_response_time_period_secs, PBL_BT_RESPONSE_TIME_FOREVER);
 
   stub_new_timer_invoke(1);
   fake_system_task_callbacks_invoke_pending();
@@ -2267,7 +2278,7 @@ PBL_TEST(audio_companion, silence_suppression_sends_gap_only_when_audio_resumes)
 
   // Light keeps the whole arming window of quiet before it stops sending, so quiet speech at the
   // head of a stretch is never clipped.
-  prv_feed_silence_frames(1005);
+  prv_feed_silence_as_recorded(1005);
   const uint8_t encoded_before_resume = s_encoded_counter;
   pbl_test_assert(encoded_before_resume > 0);
   // The connection interval is deliberately NOT relaxed on the suppression edge any more -- that
@@ -2301,7 +2312,7 @@ PBL_TEST(audio_companion, light_silence_suppression_resumes_on_quiet_speech) {
   prv_subscribe(true, true);
   prv_authenticate();
 
-  prv_feed_silence_frames(1005);
+  prv_feed_silence_as_recorded(1005);
   const uint8_t encoded_before_resume = s_encoded_counter;
   pbl_test_assert(encoded_before_resume > 0);
   pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
@@ -3084,9 +3095,11 @@ PBL_TEST(audio_companion, aggressive_uses_a_short_window_and_a_higher_resume) {
 //! Continuous audio, silence, and resumed speech share the slow BLE profile.
 PBL_TEST(audio_companion, quiet_does_not_change_the_connection_profile) {
   prv_start_capture_with_mode(AudioCompanionSilenceModeLight);
-  prv_feed_frames_at_level(TEST_QUIET_LEVEL, TEST_LIGHT_WINDOW_FRAMES);
+  for (int i = 0; i < TEST_LIGHT_WINDOW_FRAMES / TEST_DRAIN_PUSH_FRAMES; i++) {
+    prv_feed_frames_at_level(TEST_QUIET_LEVEL, TEST_DRAIN_PUSH_FRAMES);
+    pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+  }
   pbl_test_assert_eq((bool)(prv_diag().silence_suppressing), true);
-  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
 
   prv_feed_frames_at_level(TEST_QUIET_LEVEL, TEST_30_SECONDS_OF_FRAMES);
   pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
@@ -5764,6 +5777,81 @@ PBL_TEST(audio_companion, a_hold_sends_nothing_until_it_ends) {
   pbl_test_assert(stats_msg.flags & AUDIO_COMPANION_WATCH_STATS_FLAG_HOLDING);
   pbl_test_assert_eq(stats_msg.bursts, 1);
   pbl_test_assert(stats_msg.longest_hold_s >= 60);
+}
+
+static void prv_fire_catch_up_timer(void) {
+  pbl_test_assert(stub_new_timer_fire(audio_companion_test_get_catch_up_timer()));
+  fake_system_task_callbacks_invoke_pending();
+}
+
+PBL_TEST(audio_companion, a_long_burst_keeps_the_fast_link_until_it_is_out) {
+  prv_start_holding();
+  prv_feed_frames(400);
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+  s_uptime_seconds += TEST_HOLD_S;
+  s_notify_data_succeeds = false; // the phone takes nothing for now
+  pbl_test_assert(stub_new_timer_fire(audio_companion_test_get_hold_timer()));
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MIN);
+  pbl_test_assert_eq(s_response_time_period_secs, PBL_BT_RESPONSE_TIME_FOREVER);
+  pbl_test_assert_eq(stub_new_timer_timeout(audio_companion_test_get_catch_up_timer()),
+                     PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS * 1000);
+
+  // It used to be given up after ten seconds, with nearly all of it still to send.
+  for (int i = 0; i < 6; i++) {
+    s_uptime_seconds += PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS;
+    prv_send_receiver_health(0x50 + i);
+    prv_fire_catch_up_timer();
+    pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MIN);
+  }
+
+  s_notify_data_succeeds = true;
+  s_data_count = 0;
+  prv_run_drain_until_idle();
+  pbl_test_assert_eq(audio_companion_spool_frames_pending_send(), 0);
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+  pbl_test_assert(!stub_new_timer_is_scheduled(audio_companion_test_get_catch_up_timer()));
+}
+
+PBL_TEST(audio_companion, falling_ten_seconds_behind_asks_for_the_fast_link) {
+  prv_start_recording_after_boot();
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+
+  // Sent as recorded, and the phone takes less than that.
+  s_notify_data_succeeds = false;
+  prv_feed_frames(499);
+  stub_new_timer_fire(audio_companion_test_get_drain_timer());
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+  prv_feed_frames(1);
+  stub_new_timer_fire(audio_companion_test_get_drain_timer());
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MIN);
+  prv_fire_catch_up_timer();
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MIN);
+
+  s_notify_data_succeeds = true;
+  s_data_count = 0;
+  prv_run_drain_until_idle();
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+}
+
+PBL_TEST(audio_companion, a_receiver_gone_in_a_catch_up_gives_the_fast_link_back) {
+  prv_start_recording_after_boot();
+  prv_feed_frames(TEST_DRAIN_PUSH_FRAMES);
+  prv_run_drain_until_idle();
+  s_notify_data_succeeds = false;
+  prv_feed_frames(600);
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MIN);
+
+  s_uptime_seconds += 16;
+  stub_new_timer_fire(audio_companion_test_get_drain_timer());
+  fake_system_task_callbacks_invoke_pending();
+  pbl_test_assert_eq(audio_companion_get_state(), AudioCompanionServiceStateAuthorizedIdle);
+  pbl_test_assert_eq(s_response_time_state, PBL_BT_RESPONSE_TIME_MAX);
+  pbl_test_assert(!stub_new_timer_is_scheduled(audio_companion_test_get_catch_up_timer()));
 }
 
 PBL_TEST(audio_companion, a_burst_the_receiver_never_answers_is_presumed_gone) {

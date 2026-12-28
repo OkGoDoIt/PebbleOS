@@ -306,5 +306,5 @@ void audio_companion_assistant_set_notifier(const AudioCompanionAssistantNotifie
 void audio_companion_assistant_shell_view(const AudioCompanionAssistantView *view);
 #endif
 
-//! How long to request the fast link for backlog catch-up.
+//! How often a backlog catch-up checks that it still needs the fast link.
 #define PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS 10U

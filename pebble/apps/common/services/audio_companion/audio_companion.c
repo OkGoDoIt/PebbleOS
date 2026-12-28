@@ -122,6 +122,11 @@ PBL_LOG_MODULE_DEFINE(service_audio_companion, CONFIG_SERVICE_AUDIO_COMPANION_LO
 //! cannot buy extra airtime.
 #define DRAIN_BURST_BACKLOG_FRAMES \
   (AUDIO_COMPANION_MAX_FRAMES_PER_DATA_MSG * DRAIN_MAX_BATCHES_PER_CALL)
+//! Ask for the fast link once this much waits to be sent, ten seconds of audio, whatever let it
+//! pile up. The phone may take a single notification per connection event for many minutes on end.
+//! On the relaxed link that is one per 60 ms, 33 frames a second with both microphones, two frames
+//! to a notification, against the 50 recorded: what waits then only grows.
+#define CATCH_UP_BACKLOG_FRAMES (10 * 1000 / AUDIO_COMPANION_DEFAULT_FRAME_DURATION_MS)
 //! Stop capturing if a streaming session goes this long with no control message from the
 //! receiver. The phone checkpoints every ~0.5-2 s while receiving, so a long silence means the
 //! app is gone even when the watch never saw a BLE disconnect (e.g. the receiver shares the link
@@ -1386,7 +1391,7 @@ static void prv_update_ble_responsiveness_locked(void) {
 #endif
       if (s_state == AudioCompanionServiceStateStreaming && s_catch_up_burst) {
     state = PBL_BT_RESPONSE_TIME_MIN;
-    period = PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS;
+    period = PBL_BT_RESPONSE_TIME_FOREVER; // s_catch_up_timer takes it back
   }
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
   if (s_dual_mic_transfer) {
@@ -1427,17 +1432,26 @@ static void prv_apply_ble_responsiveness(void) {
   }
 }
 
-static void prv_end_catch_up_burst_system_task_cb(void *data) {
-  pbl_mutex_lock(&s_lock, PBL_FOREVER);
-  s_catch_up_burst = false;
-  pbl_delayed_work_cancel(&s_catch_up_timer);
-  prv_update_ble_responsiveness_locked();
-  pbl_mutex_unlock(&s_lock);
-  prv_apply_pending();
+static void prv_arm_catch_up_timer_locked(void) {
+  pbl_delayed_work_reschedule(&pbl_sys_workq, &s_catch_up_timer,
+                              PBL_MSEC(PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS * 1000));
 }
 
+//! BUG: the fast link used to end here whatever still waited. With both microphones a burst of
+//! held audio takes longer than that, and the rest went out on the relaxed link, at times slower
+//! than it was recorded: a backlog of five minutes grew to fourteen within half an hour.
 static void prv_catch_up_timer_cb(struct pbl_work *work) {
-  prv_end_catch_up_burst_system_task_cb(NULL);
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  if (s_catch_up_burst) {
+    if (prv_session_ready_locked() && !prv_only_a_tail_waits_locked()) {
+      prv_arm_catch_up_timer_locked();
+    } else {
+      s_catch_up_burst = false;
+      prv_update_ble_responsiveness_locked();
+    }
+  }
+  pbl_mutex_unlock(&s_lock);
+  prv_apply_pending();
 }
 
 static void prv_begin_catch_up_burst_locked(void) {
@@ -1446,8 +1460,7 @@ static void prv_begin_catch_up_burst_locked(void) {
   }
   s_catch_up_burst = true;
   prv_update_ble_responsiveness_locked();
-  pbl_delayed_work_reschedule(&pbl_sys_workq, &s_catch_up_timer,
-                              PBL_MSEC(PBL_BT_MIN_LATENCY_MODE_TIMEOUT_AUDIO_SECS * 1000));
+  prv_arm_catch_up_timer_locked();
 }
 
 static void prv_set_state_locked(AudioCompanionServiceState state) {
@@ -3273,10 +3286,12 @@ static void prv_drain_locked(void) {
     prv_finish_flush_locked();
     return;
   }
-  if (s_catch_up_burst && audio_companion_spool_frames_pending_send() == 0) {
-    s_catch_up_burst = false;
-    pbl_delayed_work_cancel(&s_catch_up_timer);
+  if (s_catch_up_burst && prv_only_a_tail_waits_locked()) {
+    prv_cancel_catch_up_burst_locked();
     prv_update_ble_responsiveness_locked();
+  } else if (s_state == AudioCompanionServiceStateStreaming &&
+             audio_companion_spool_frames_pending_send() >= CATCH_UP_BACKLOG_FRAMES) {
+    prv_begin_catch_up_burst_locked();
   }
   if (s_silence_suppressing && audio_companion_spool_frames_pending_send() == 0 &&
       !audio_companion_spool_has_pending_gap()) {
@@ -5437,6 +5452,10 @@ struct pbl_delayed_work *audio_companion_test_get_drain_timer(void) {
 
 struct pbl_delayed_work *audio_companion_test_get_hold_timer(void) {
   return &s_hold_timer;
+}
+
+struct pbl_delayed_work *audio_companion_test_get_catch_up_timer(void) {
+  return &s_catch_up_timer;
 }
 
 struct pbl_delayed_work *audio_companion_test_get_power_save_listen_timer(void) {
