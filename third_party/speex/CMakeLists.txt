@@ -37,6 +37,16 @@ set(speex_sources
   speex/libspeex/vq.c
   speex/libspeex/window.c
 )
+# Use Speex's override points without changing the pinned submodule. Keep the speed/size
+# tradeoff local to the encoder's hot translation units, with fixed-point wraparound.
+if(CONFIG_SERVICE_AUDIO_COMPANION AND CONFIG_SOC_SF32LB52)
+  foreach(kernel cb_search filters ltp vq)
+    list(REMOVE_ITEM speex_sources speex/libspeex/${kernel}.c)
+    list(APPEND speex_sources arm/${kernel}.c)
+    set_property(SOURCE arm/${kernel}.c APPEND PROPERTY COMPILE_OPTIONS -O3 -fwrapv)
+  endforeach()
+endif()
+
 set(speex_includes
   .
   speex/include
