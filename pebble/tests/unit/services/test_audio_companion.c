@@ -617,7 +617,8 @@ int pbl_audio_get_caps(const struct pbl_audio *audio, enum pbl_audio_dir dir,
 }
 #endif
 
-#ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
+#if defined(CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC) || \
+    defined(CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST)
 static int16_t *s_dual_mic_buffer;
 static size_t s_dual_mic_buffer_len;
 static bool s_mic_both_start_succeeds = true;

@@ -100,9 +100,13 @@ config SERVICE_AUDIO_COMPANION_MEMORY_TRIAL
 
 config SERVICE_AUDIO_COMPANION_SECOND_MIC
     bool "Record both microphones"
-    default y
+    default y if !BOARD_GETAFIX
     depends on SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL
     help
+      The Round 2 defaults to just the standard microphone to save power.
+      Its recording keeps the same wideband quality and the separate
+      receiver-initiated two-microphone test can still use both.
+
       Records the second microphone beside the first, all the time, for a
       receiver that asks for it: each frame carries both, encoded apart
       (PROTOCOL.md 5.1). It takes about twice the encoding, radio time and

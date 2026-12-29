@@ -960,33 +960,47 @@ pebble_unit_test(test_audio_companion
     ${audio_companion_extram_defines}
 )
 
-# The same suite as the watch builds it, with push-to-talk, watch actions and the memory trial:
-# every recording test must hold unchanged with the second mic consumer and the trial present, and
-# the push-to-talk and trial tests run only here.
-pebble_unit_test(test_audio_companion_ptt
-  SOURCE test_audio_companion.c
-  SOURCES
-    pebble/apps/common/services/audio_companion/audio_companion.c
-    pebble/apps/common/services/mic_manager/mic_manager.c
-    pebble/apps/common/services/audio_companion/assistant_view.c
-    pebble/apps/common/services/audio_companion/memory_trial.c
-    pebble/apps/common/services/audio_companion/protocol.c
-    pebble/apps/common/services/audio_companion/reboot_trace.c
-    pebble/apps/common/services/audio_companion/spool.c
-    pebble/apps/common/services/audio_companion/watch_actions.c
-  DEFINES
-    CONFIG_WATCHDOG=1
-    CONFIG_SERVICE_AUDIO_COMPANION_PTT=1
-    CONFIG_SERVICE_AUDIO_COMPANION=1
-    CONFIG_VOICE_SPEEX_HIGH_RATE=1
-    CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
-    CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC=1
-    ${audio_companion_extram_defines}
-    ${audio_companion_memory_trial_defines}
+# Both watches record wideband, share the mic with push-to-talk, and run watch actions.
+set(audio_companion_ptt_sources
+  pebble/apps/common/services/audio_companion/audio_companion.c
+  pebble/apps/common/services/mic_manager/mic_manager.c
+  pebble/apps/common/services/audio_companion/assistant_view.c
+  pebble/apps/common/services/audio_companion/memory_trial.c
+  pebble/apps/common/services/audio_companion/protocol.c
+  pebble/apps/common/services/audio_companion/reboot_trace.c
+  pebble/apps/common/services/audio_companion/spool.c
+  pebble/apps/common/services/audio_companion/watch_actions.c
+)
+set(audio_companion_ptt_defines
+  CONFIG_WATCHDOG=1
+  CONFIG_SERVICE_AUDIO_COMPANION_PTT=1
+  CONFIG_SERVICE_AUDIO_COMPANION=1
+  CONFIG_VOICE_SPEEX_HIGH_RATE=1
+  CONFIG_SERVICE_AUDIO_COMPANION_EXTRAM_SPOOL=1
+  ${audio_companion_extram_defines}
+  ${audio_companion_memory_trial_defines}
 )
 
-# The same suite with the two-microphone test, which only test builds have: every recording test
-# must hold with it present, and its own tests run only here.
+pebble_unit_test(test_audio_companion_ptt
+  SOURCE test_audio_companion.c
+  SOURCES ${audio_companion_ptt_sources}
+  DEFINES ${audio_companion_ptt_defines} CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC=1
+)
+
+# On the Round 2, recording uses one mic but a diagnostic clip can still request both.
+pebble_unit_test(test_audio_companion_round
+  SOURCE test_audio_companion.c
+  SOURCES
+    ${audio_companion_ptt_sources}
+    pebble/apps/common/services/audio_companion/dual_mic_test.c
+    subsys/crc/crc32.c
+  DEFINES
+    ${audio_companion_ptt_defines}
+    CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST=1
+    DUAL_MIC_TEST_EXTRAM_OFFSET=4096
+)
+
+# Exercise the diagnostic clip alongside two-channel recording at the lower bitrate.
 pebble_unit_test(test_audio_companion_dual_mic
   SOURCE test_audio_companion.c
   SOURCES
