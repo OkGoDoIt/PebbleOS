@@ -36,6 +36,15 @@ config SERVICE_AUDIO_COMPANION
 
 if SERVICE_AUDIO_COMPANION
 
+config SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+    bool "Log recording work and sleep in watch bug reports"
+    default y
+    depends on SOC_SF32LB52 && BT_HCI_SF32LB && MIC_SF32LB_CAPTURE_DEEP_WFI
+    help
+      Count cycles for short recording and send stages and record totals
+      with sleep, DMA, and Bluetooth activity. Uses existing wakeups.
+      No audio, identifiers, or changes to the analytics heartbeat.
+
 config SERVICE_AUDIO_COMPANION_MUSE
     bool "Muse gadget pairing through the watch"
     default y

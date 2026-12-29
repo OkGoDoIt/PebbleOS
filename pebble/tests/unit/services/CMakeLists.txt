@@ -960,6 +960,15 @@ pebble_unit_test(test_audio_companion
     ${audio_companion_extram_defines}
 )
 
+pebble_unit_test(test_audio_companion_power
+  SOURCES
+    pebble/apps/common/services/audio_companion/power.c
+  DEFINES
+    CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS=1
+    CONFIG_SERVICE_AUDIO_COMPANION_LOG_LEVEL=0
+    CONFIG_CPU_IDLE=1
+)
+
 # Both watches record wideband, share the mic with push-to-talk, and run watch actions.
 set(audio_companion_ptt_sources
   pebble/apps/common/services/audio_companion/audio_companion.c
@@ -972,6 +981,7 @@ set(audio_companion_ptt_sources
   pebble/apps/common/services/audio_companion/watch_actions.c
 )
 set(audio_companion_ptt_defines
+  CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS=1
   CONFIG_WATCHDOG=1
   CONFIG_SERVICE_AUDIO_COMPANION_PTT=1
   CONFIG_SERVICE_AUDIO_COMPANION=1
@@ -1142,6 +1152,7 @@ pebble_unit_test(test_mic_source_deep_wfi
     pebble/apps/common/services/mic_manager/mic_source.c
   DEFINES
     CONFIG_MIC_SF32LB_CAPTURE_DEEP_WFI
+    CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS=1
     CONFIG_SERVICE_MIC_MANAGER_QUEUE_MAX_MS=320
     CONFIG_SERVICE_MIC_MANAGER_QUEUE_MIN_MS=128
     # The watch's scratch heap is the kernel heap, so the Bluetooth reserve applies.

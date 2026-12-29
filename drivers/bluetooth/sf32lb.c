@@ -182,6 +182,14 @@ static void prv_set_busy(struct pbl_bt_hci_sf32lb_state *state, bool busy) {
   }
 
   state->busy = busy;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  const uint32_t now = (uint32_t)pbl_uptime_ms();
+  if (busy) {
+    state->busy_start_ms = now;
+  } else {
+    state->busy_total_ms += now - state->busy_start_ms;
+  }
+#endif
   if (busy) {
     pbl_idle_state_block(SOC_SF32LB_IDLE_WFI);
   } else {
@@ -839,6 +847,19 @@ const struct pbl_bt_hci_ops pbl_bt_hci_sf32lb_ops = {
   .tx_end = prv_tx_end,
   .rx_resume = prv_rx_resume,
 };
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+uint32_t pbl_bt_hci_sf32lb_busy_ms(const struct pbl_bt_hci *hci) {
+  const struct pbl_bt_hci_sf32lb_state *state = prv_get(hci)->state;
+  pbl_irq_lock();
+  uint32_t total = state->busy_total_ms;
+  if (state->busy) {
+    total += (uint32_t)pbl_uptime_ms() - state->busy_start_ms;
+  }
+  pbl_irq_unlock();
+  return total;
+}
+#endif
 
 void pbl_bt_hci_sf32lb_get_stalls(const struct pbl_bt_hci *hci,
                                   struct pbl_bt_hci_sf32lb_stalls *stalls) {

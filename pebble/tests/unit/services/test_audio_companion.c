@@ -31,6 +31,20 @@
 #include <pebble/services/voice/voice_speex.h>
 #include <pebble/system/reboot_reason.h>
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+#include <services/audio_companion/power.h>
+
+// Force both individual 32-bit wraps and totals beyond a counter's range.
+uint32_t arch_cycle_get_32(void) {
+  static uint32_t cycles;
+  cycles += 20000000U;
+  return cycles;
+}
+
+void audio_companion_power_poll(void *data) {
+}
+#endif
+
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_DUAL_MIC_TEST
 #include <pbl/crc/crc.h>
 #include <pbl/drivers/audio/driver.h>
@@ -2899,6 +2913,31 @@ PBL_TEST(audio_companion, light_arms_after_exactly_one_window_of_quiet) {
   pbl_test_assert_eq(prv_diag().suppressed_silence_frames, 1);
   pbl_test_assert_eq(prv_diag().silence_runs, 1);
 }
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+PBL_TEST(audio_companion, power_windows_distinguish_skipped_frames_and_reset_only_work) {
+  prv_start_capture_with_mode(AudioCompanionSilenceModeLight);
+  struct audio_companion_work w;
+  audio_companion_take_work(&w);
+  prv_feed_frames_at_level(TEST_QUIET_LEVEL, TEST_LIGHT_WINDOW_FRAMES + 10);
+  audio_companion_take_work(&w);
+  pbl_test_assert_eq(w.input, TEST_LIGHT_WINDOW_FRAMES + 10);
+  pbl_test_assert_eq(w.quiet, 11);
+  pbl_test_assert_eq(w.first_calls, TEST_LIGHT_WINDOW_FRAMES - 1);
+  pbl_test_assert_eq(w.second_calls, 0);
+  pbl_test_assert_eq(w.primary, (uint64_t)w.first_calls * 20000000U);
+  pbl_test_assert_eq(w.max_encode_cycles, 20000000U);
+  pbl_test_assert_eq(w.secondary, 0);
+  pbl_test_assert_eq(w.stored, w.first_calls);
+  pbl_test_assert(w.batches > 0 && w.bytes > 0);
+  pbl_test_assert_eq(w.frames, prv_diag().sent_frames);
+  audio_companion_take_work(&w);
+  pbl_test_assert_eq(w.input, 0);
+  pbl_test_assert_eq(w.primary, 0);
+  pbl_test_assert_eq(w.bytes, 0);
+  pbl_test_assert_eq(prv_diag().suppressed_silence_frames, 11);
+}
+#endif
 
 //! The 88-day bug, as a regression test. One loud frame in the middle of a quiet stretch used to
 //! send the counter back to zero; now it costs one bit out of the window.
@@ -6297,6 +6336,13 @@ PBL_TEST(audio_companion, both_mics_travel_in_one_frame) {
   // The first encoder heard the first microphone and the second the other
   pbl_test_assert_eq(s_first_mic_sample, TEST_FIRST_MIC);
   pbl_test_assert_eq(s_second_mic_sample, TEST_SECOND_MIC);
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  struct audio_companion_work w;
+  audio_companion_take_work(&w);
+  pbl_test_assert_eq(w.first_calls, 2 * TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(w.second_calls, TEST_DRAIN_PUSH_FRAMES);
+  pbl_test_assert_eq(w.secondary, (uint64_t)w.second_calls * 20000000U);
+#endif
   pbl_test_assert_eq(s_second_encoded_frames, TEST_DRAIN_PUSH_FRAMES);
   pbl_test_assert_eq(prv_sent_frame_size(), 2 * s_encoded_length);
   const CapturedNotification *data = prv_find_data_msg(AudioCompanionDataMsgIdStreamData);

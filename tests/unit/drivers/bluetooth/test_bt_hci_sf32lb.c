@@ -710,6 +710,22 @@ PBL_TEST(bt_hci_sf32lb, sends_packets) {
   pbl_test_assert_eq(s_idle_blocks, 0);
 }
 
+PBL_TEST(bt_hci_sf32lb, mailbox_busy_time_includes_open_wait_once_across_wrap) {
+  const uint8_t cmd[] = {0x03U, 0x0cU, 0x00U};
+  uint8_t got[8];
+
+  s_now_ms = UINT32_MAX - 3U;
+  pbl_test_assert_eq(prv_send(0x01U, cmd, sizeof(cmd)), 0);
+  prv_pass_ms(6);
+  pbl_test_assert_eq(pbl_bt_hci_sf32lb_busy_ms(BT), 6);
+  prv_lcpu_take(); // An unanswered ring leaves the same wait open.
+  prv_pass_ms(4);
+  (void)prv_lcpu_read(got, sizeof(got));
+  prv_lcpu_take();
+  prv_pass_ms(2);
+  pbl_test_assert_eq(pbl_bt_hci_sf32lb_busy_ms(BT), 10);
+}
+
 PBL_TEST(bt_hci_sf32lb, rings_again_for_what_is_left) {
   const uint8_t cmd[] = {0x03U, 0x0cU, 0x00U};
   uint8_t got[8];

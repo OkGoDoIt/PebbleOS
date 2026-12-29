@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include "power.h"
+
 #include <pbl/kernel/work.h>
 #include <pbl/wire/wire.h>
 
@@ -43,6 +45,9 @@ static void prv_report(AudioCompanionPresenceReason reason) {
 }
 
 static void prv_check_system_task_cb(void *data) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  audio_companion_power_poll(nullptr);
+#endif
   AccelData position;
   AudioCompanionPresenceReason reason = AudioCompanionPresenceReasonNone;
   if (accel_manager_peek(&position) == 0) {

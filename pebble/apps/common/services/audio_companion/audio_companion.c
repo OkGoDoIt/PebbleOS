@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include "power.h"
+
 #include <pebble/services/audio_companion.h>
 #include <pebble/services/notifications/do_not_disturb.h>
 
@@ -2806,6 +2808,30 @@ bool audio_companion_send_watch_action_result(uint8_t action_id, uint8_t status,
 }
 #endif // CONFIG_SERVICE_AUDIO_COMPANION_PTT
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+// All updates run under s_lock. Never format or write logs on these paths.
+static struct audio_companion_work s_work;
+
+void audio_companion_take_work(struct audio_companion_work *out) {
+  pbl_mutex_lock(&s_lock, PBL_FOREVER);
+  *out = s_work;
+  s_work = (struct audio_companion_work){0};
+  out->pending = audio_companion_spool_frames_pending_send();
+  out->mode = s_silence_mode;
+  out->external = audio_companion_spool_uses_external_region();
+  pbl_mutex_unlock(&s_lock);
+}
+
+static void prv_note_encode(uint32_t start, uint64_t *total, uint32_t *calls) {
+  const uint32_t cycles = pbl_cycle_get_32() - start;
+  *total += cycles;
+  ++*calls;
+  if (cycles > s_work.max_encode_cycles) {
+    s_work.max_encode_cycles = cycles;
+  }
+}
+#endif
+
 static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *context) {
   pbl_mutex_lock(&s_lock, PBL_FOREVER);
   // Two consumers share the mic: the recording (only while it wants capture and a stream is
@@ -2821,6 +2847,9 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
     pbl_mutex_unlock(&s_lock);
     return;
   }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  const uint32_t prepare = pbl_cycle_get_32();
+#endif
   const size_t expected_samples = (size_t)voice_speex_get_frame_size();
 #ifdef CONFIG_SERVICE_AUDIO_COMPANION_SECOND_MIC
   int16_t *second_samples = NULL;
@@ -2856,6 +2885,12 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
     s_last_frame_end_ticks = now;
     suppressed = prv_maybe_suppress_silence_locked(samples, sample_count, &schedule_drain);
   }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  s_work.prepare += pbl_cycle_get_32() - prepare;
+  ++s_work.input;
+  s_work.quiet += suppressed;
+  s_work.held += recording && prv_holding_locked();
+#endif
   if (recording && suppressed && !ptt) {
     const bool park_suppressed = prv_note_offline_frame_locked();
     if (prv_holding_locked()) {
@@ -2873,7 +2908,13 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
 
   // A question is never silence-skipped: it is encoded even when the recording skips the frame.
   uint8_t encoded[AUDIO_COMPANION_MAX_ENCODED_FRAME_BYTES];
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  const uint32_t primary = pbl_cycle_get_32();
+#endif
   const int encoded_bytes = voice_speex_encode_frame(samples, encoded, sizeof(encoded));
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  prv_note_encode(primary, &s_work.primary, &s_work.first_calls);
+#endif
   if (encoded_bytes <= 0) {
     pbl_mutex_unlock(&s_lock);
     return;
@@ -2896,8 +2937,14 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
     if (second_samples && prv_second_mic_fits_locked()) {
       // Behind the first in the same frame, so a gap, a resend or a checkpoint covers both and
       // the two can never slip against each other. Without room for it, the frame is the first's.
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+      const uint32_t secondary = pbl_cycle_get_32();
+#endif
       const int second_bytes = voice_speex_second_encode_frame(
           second_samples, encoded + frame_bytes, sizeof(encoded) - frame_bytes);
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+      prv_note_encode(secondary, &s_work.secondary, &s_work.second_calls);
+#endif
       if (second_bytes > 0) {
         frame_bytes += second_bytes;
       }
@@ -2908,13 +2955,21 @@ static void prv_mic_data_handler(int16_t *samples, size_t sample_count, void *co
     const uint64_t sample_index = s_next_sample_index;
     s_next_sample_index += expected_samples;
     s_captured_frames++;
-    audio_companion_spool_push_both(sequence, sample_index, encoded, (uint16_t)encoded_bytes,
-                                    (uint16_t)frame_bytes);
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+    const uint32_t store = pbl_cycle_get_32();
+#endif
+    const bool stored = audio_companion_spool_push_both(
+        sequence, sample_index, encoded, (uint16_t)encoded_bytes, (uint16_t)frame_bytes);
+    (void)stored;
     if (s_captured_frames % SPOOL_MAKE_ROOM_FRAMES == 0 && prv_spool_at_reserve_locked()) {
       // The second microphone's audio makes way for the first's, the oldest first and no more of
       // it than the first needs.
       audio_companion_spool_drop_second();
     }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+    s_work.store += pbl_cycle_get_32() - store;
+    s_work.stored += stored;
+#endif
 
     if (prv_session_ready_locked()) {
       // Keep any drain already requested by silence suppression: exiting suppression must flush
@@ -3076,9 +3131,15 @@ static bool prv_send_data_batch_locked(void) {
   size_t payload_len = 0;
 
   const size_t budget = (max_message_bytes < sizeof(message)) ? max_message_bytes : sizeof(message);
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  const uint32_t pack = pbl_cycle_get_32();
+#endif
   if (!audio_companion_spool_peek_batch(budget, header_size, &first_sequence, &first_sample_index,
                                         &frame_count, message + header_size,
                                         sizeof(message) - header_size, &payload_len)) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+    s_work.pack += pbl_cycle_get_32() - pack;
+#endif
     return false;
   }
 
@@ -3087,7 +3148,26 @@ static bool prv_send_data_batch_locked(void) {
   // peek_batch reserved exactly header_size up front and wrote the payload right after it.
   PBL_ASSERTN(header_len == header_size && header_len + payload_len <= sizeof(message));
 
-  if (!pbl_bt_audio_companion_notify_data(message, header_len + payload_len)) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  const uint32_t submit = pbl_cycle_get_32();
+  s_work.pack += submit - pack;
+#endif
+  const bool accepted = pbl_bt_audio_companion_notify_data(message, header_len + payload_len);
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  s_work.submit += pbl_cycle_get_32() - submit;
+  if (accepted) {
+    ++s_work.batches;
+    s_work.frames += frame_count;
+    s_work.bytes += header_len + payload_len;
+    if (s_any_sent && s_highest_sent_sequence >= first_sequence) {
+      const uint32_t previous = s_highest_sent_sequence - first_sequence + 1;
+      s_work.replayed += previous < frame_count ? previous : frame_count;
+    }
+  } else {
+    ++s_work.refused;
+  }
+#endif
+  if (!accepted) {
     s_send_backpressure_events++;
     return false;
   }
@@ -4871,6 +4951,10 @@ static void prv_battery_state_changed(void *data, void *context) {
   }
   pbl_mutex_unlock(&s_lock);
   prv_apply_pending();
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  // Also collect offline, before the first presence request, on an existing battery update.
+  pbl_sys_work_call(audio_companion_power_poll, NULL);
+#endif
 }
 
 // ---- Task watchdog channel map ----
@@ -5598,6 +5682,9 @@ void audio_companion_test_reset(void) {
   s_error = false;
   s_captured_frames = 0;
   s_sent_frames = 0;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  s_work = (struct audio_companion_work){0};
+#endif
   s_send_backpressure_events = 0;
   s_mic_conflicts = 0;
   s_suppressed_silence_frames = 0;

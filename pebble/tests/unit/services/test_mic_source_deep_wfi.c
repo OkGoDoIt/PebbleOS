@@ -14,6 +14,12 @@
 #include <services/mic_manager/mic_source.h>
 #include <stubs_logging.h>
 
+uint32_t arch_cycle_get_32(void) {
+  static uint32_t cycles = UINT32_MAX - 100U;
+  cycles += 75U;
+  return cycles;
+}
+
 static const struct pbl_audio s_device;
 const struct pbl_audio *const MIC = &s_device;
 static struct pbl_audio_stream s_stream;
@@ -138,6 +144,8 @@ PBL_TEST_TEARDOWN(mic_source_deep_wfi) {
 }
 
 PBL_TEST(mic_source_deep_wfi, batches_dma_without_changing_client_frames) {
+  struct mic_source_work work;
+  mic_source_take_work(&work);
   pbl_test_assert(mic_source_start(prv_frame, nullptr, s_frame, 320));
   pbl_test_assert_eq(s_stream.period_frames, 640);
   pbl_test_assert_eq(s_stream.periods, 2);
@@ -152,6 +160,13 @@ PBL_TEST(mic_source_deep_wfi, batches_dma_without_changing_client_frames) {
   pbl_test_assert_eq(s_first_samples[2], 22);
   pbl_test_assert_eq(s_first_samples[3], 22);
   pbl_test_assert_eq(s_queued, 0);
+  mic_source_take_work(&work);
+  pbl_test_assert_eq(work.periods, 2);
+  pbl_test_assert_eq(work.period_cycles, 150);
+  pbl_test_assert_eq(work.copy_cycles, 300);
+  mic_source_take_work(&work);
+  pbl_test_assert_eq(work.periods, 0);
+  pbl_test_assert_eq(work.copy_cycles, 0);
 }
 
 PBL_TEST(mic_source_deep_wfi, yields_between_bounded_dispatch_batches) {

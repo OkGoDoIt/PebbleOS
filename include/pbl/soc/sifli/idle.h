@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <stdint.h>
+
 /**
  * @defgroup soc_sf32lb SF32LB
  * @ingroup soc
@@ -44,5 +46,16 @@ void soc_sf32lb_deep_wfi_audio_profile_acquire(void);
 
 /** @brief Release a profile taken with soc_sf32lb_deep_wfi_audio_profile_acquire(). */
 void soc_sf32lb_deep_wfi_audio_profile_release(void);
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+/** @brief Cumulative clock profile time and deep WFI outcomes, including failed RAM quiesces. */
+struct soc_sf32lb_idle_stats {
+  uint32_t audio_ms;
+  uint32_t attempts;
+  uint32_t fallbacks;
+};
+
+void soc_sf32lb_get_idle_stats(struct soc_sf32lb_idle_stats *out);
+#endif
 
 /** @} */

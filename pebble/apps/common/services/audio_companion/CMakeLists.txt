@@ -11,6 +11,9 @@ set(sources
   reboot_trace_storage.c
   spool.c
 )
+if(CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS)
+  list(APPEND sources power.c)
+endif()
 if(CONFIG_SERVICE_AUDIO_COMPANION_MUSE)
   list(APPEND sources muse_setup_relay.c)
 endif()

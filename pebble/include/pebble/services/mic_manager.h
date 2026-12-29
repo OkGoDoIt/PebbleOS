@@ -106,6 +106,17 @@ void mic_manager_set_background_free_cb(MicManagerFreeCb cb, void *context);
 //! the mic; the client clears it when the user action ends.
 void mic_manager_set_background_held(bool held);
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+struct mic_source_work {
+  uint64_t period_cycles;
+  uint64_t copy_cycles;
+  uint32_t periods;
+};
+
+//! Take and clear the queue work since the last sample. Independent of the boot loss counters.
+void mic_source_take_work(struct mic_source_work *work);
+#endif
+
 //! Audio lost before it reached any client, since boot. Neither is reported any other way.
 struct mic_source_drop_stats {
   //! Milliseconds of samples dropped because the queue to SysWorkq was full.

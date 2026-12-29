@@ -9,6 +9,7 @@
 #include <pbl/kernel/irq.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/scratch.h>
+#include <pbl/kernel/time.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
 #include <pbl/task_wdt/task_wdt.h>
@@ -90,6 +91,18 @@ static struct {
 static volatile uint32_t s_dropped_frames;
 static volatile uint32_t s_second_dropped_frames;
 static volatile uint32_t s_xruns;
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+// Only the DMA handler and the dispatcher's IRQ-locked copy touch these counters.
+static struct mic_source_work s_work;
+
+void mic_source_take_work(struct mic_source_work *work) {
+  pbl_irq_lock();
+  *work = s_work;
+  s_work = (struct mic_source_work){0};
+  pbl_irq_unlock();
+}
+#endif
 
 static void prv_dispatch(void *data);
 
@@ -173,6 +186,9 @@ static void prv_schedule_from_isr(void) {
 //! Runs from the device interrupt: queue the period, dropping the oldest samples when full.
 static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir dir, void *period,
                             const struct pbl_audio_pos *pos, void *arg) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  const uint32_t start = pbl_cycle_get_32();
+#endif
   const uint16_t bytes = PERIOD_FRAMES * sizeof(int16_t);
   const uint16_t space = circular_buffer_get_write_space_remaining(&s_src.fifo);
 
@@ -195,6 +211,10 @@ static void prv_period_done(const struct pbl_audio *audio, enum pbl_audio_dir di
   if (!s_src.dispatch_pending && prv_waiting(&s_src.fifo) >= s_src.buffer_len / s_src.channels) {
     prv_schedule_from_isr();
   }
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  s_work.period_cycles += pbl_cycle_get_32() - start;
+  ++s_work.periods;
+#endif
 }
 
 //! Runs on SysWorkq, below apps: recording takes what time they leave. When that is too little the
@@ -210,6 +230,9 @@ static void prv_dispatch(void *data) {
     pbl_irq_lock();
     const bool ready = prv_waiting(&s_src.fifo) >= samples;
     if (ready) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+      const uint32_t start = pbl_cycle_get_32();
+#endif
       if (s_src.channels == 1U) {
         prv_take(&s_src.fifo, s_src.buffer, samples * sizeof(int16_t));
       } else {
@@ -218,6 +241,9 @@ static void prv_dispatch(void *data) {
       s_src.first_at += samples;
       s_src.lost_before_frame = s_src.lost;
       s_src.lost = 0U;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+      s_work.copy_cycles += pbl_cycle_get_32() - start;
+#endif
     }
     pbl_irq_unlock();
 

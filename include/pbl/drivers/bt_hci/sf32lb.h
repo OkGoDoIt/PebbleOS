@@ -69,6 +69,10 @@ struct pbl_bt_hci_sf32lb_state {
   bool pkt_done;
   volatile uint32_t rx_pending;
   bool busy;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  uint32_t busy_start_ms;
+  uint32_t busy_total_ms;
+#endif
   uint8_t tx_type;
   uint16_t tx_left;
   uint8_t sco_tx[3U + 255U];
@@ -102,6 +106,11 @@ struct pbl_bt_hci_sf32lb {
   /** LCPU. */
   const struct pbl_rproc *lcpu;
 };
+
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+/** @brief Total ms the controller mailbox has blocked idle, including an open wait. */
+uint32_t pbl_bt_hci_sf32lb_busy_ms(const struct pbl_bt_hci *hci);
+#endif
 
 /**
  * @brief Get the count of stalls of the LCPU since boot, closed and open.

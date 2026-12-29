@@ -43,6 +43,20 @@ static uint32_t s_enabled[PBL_DIV_ROUND_UP(CONFIG_NUM_IRQS, 32)];
 //! Audio DMA users that need the deep-WFI clock profile described in idle.h.
 static uint32_t s_audio_profile_holders;
 
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+static struct soc_sf32lb_idle_stats s_idle_stats;
+static uint32_t s_audio_start_ms;
+
+void soc_sf32lb_get_idle_stats(struct soc_sf32lb_idle_stats *out) {
+  pbl_irq_lock();
+  *out = s_idle_stats;
+  if (s_audio_profile_holders) {
+    out->audio_ms += (uint32_t)pbl_uptime_ms() - s_audio_start_ms;
+  }
+  pbl_irq_unlock();
+}
+#endif
+
 //! Program the clock tree for the next deep WFI, with IRQs locked.
 static void prv_apply_deep_wfi_profile(void) {
   if (s_audio_profile_holders > 0U) {
@@ -58,6 +72,11 @@ static void prv_apply_deep_wfi_profile(void) {
 
 void soc_sf32lb_deep_wfi_audio_profile_acquire(void) {
   pbl_irq_lock();
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  if (!s_audio_profile_holders) {
+    s_audio_start_ms = (uint32_t)pbl_uptime_ms();
+  }
+#endif
   ++s_audio_profile_holders;
   prv_apply_deep_wfi_profile();
   pbl_irq_unlock();
@@ -67,6 +86,11 @@ void soc_sf32lb_deep_wfi_audio_profile_release(void) {
   pbl_irq_lock();
   PBL_ASSERTN(s_audio_profile_holders > 0U);
   --s_audio_profile_holders;
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  if (!s_audio_profile_holders) {
+    s_idle_stats.audio_ms += (uint32_t)pbl_uptime_ms() - s_audio_start_ms;
+  }
+#endif
   prv_apply_deep_wfi_profile();
   pbl_irq_unlock();
 }
@@ -104,8 +128,14 @@ PBL_SECTION_RAM static void prv_enter_wfi(void) {
 }
 
 PBL_SECTION_RAM static void prv_enter_deepwfi(void) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+  ++s_idle_stats.attempts;
+#endif
 #ifdef CONFIG_RAM
   if (pbl_ram_quiesce(EXTRAM) != 0) {
+#ifdef CONFIG_SERVICE_AUDIO_COMPANION_POWER_DIAGNOSTICS
+    ++s_idle_stats.fallbacks;
+#endif
     pbl_cpu_idle();
     return;
   }
